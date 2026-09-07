@@ -629,7 +629,12 @@ function MiddleOverlay({
 }
 
 type PaceDisplayStatus =
-  "safe" | "planExceeded" | "earlyRisk" | "exhaustionRisk" | "unavailable";
+  | "safe"
+  | "planExceeded"
+  | "collecting"
+  | "earlyRisk"
+  | "exhaustionRisk"
+  | "unavailable";
 
 function paceDisplayStatus(
   pace: PaceWindowView | undefined,
@@ -648,6 +653,7 @@ function paceDisplayStatus(
       : "exhaustionRisk";
   }
   if (pace.status === "planExceeded") return "planExceeded";
+  if (pace.forecastConfidence === "collecting") return "collecting";
   if (
     pace.forecastBasis !== "unavailable" &&
     (pace.projectedEndPercent !== null || pace.projectedExhaustionAt !== null)
@@ -684,14 +690,18 @@ function paceSummaryLabel(
         `${delta} pp ahead of plan`,
       );
     }
+    case "collecting":
+      return text(
+        language,
+        "초기 페이스 관측 중",
+        "Observing initial pace",
+      );
     case "earlyRisk":
-      return leadDuration === null
-        ? text(language, "초기화 전 소진 가능", "May run out before reset")
-        : text(
-            language,
-            `${leadDuration} 일찍 소진 가능`,
-            `May run out ${leadDuration} early`,
-          );
+      return text(
+        language,
+        "초기 속도상 조기 소진 가능",
+        "Initial pace may run out early",
+      );
     case "exhaustionRisk":
       return leadDuration === null
         ? text(
@@ -750,8 +760,8 @@ function paceContextLabel(
   if (status === "earlyRisk") {
     return text(
       language,
-      "누적 평균 · 페이스를 늦추세요",
-      "Period average · slow down",
+      "아직 변동 가능 · 사용 패턴을 더 관찰하고 있습니다",
+      "Still variable · observing the usage pattern",
     );
   }
   if (status === "exhaustionRisk") {
@@ -759,6 +769,13 @@ function paceContextLabel(
       language,
       "초기화까지 쓰려면 페이스를 늦추세요",
       "Slow down to keep usage available until reset",
+    );
+  }
+  if (status === "collecting") {
+    return text(
+      language,
+      "사용 패턴이 안정되면 소진 예측을 표시합니다",
+      "An exhaustion forecast will appear once usage stabilizes",
     );
   }
   return text(
@@ -770,7 +787,7 @@ function paceContextLabel(
 
 function paceStatusSymbol(status: PaceDisplayStatus) {
   if (status === "safe") return "✓";
-  if (status === "unavailable") return "…";
+  if (status === "collecting" || status === "unavailable") return "…";
   return "!";
 }
 
@@ -779,6 +796,13 @@ function forecastBasisLabel(
   language: Language,
 ) {
   if (!pace || pace.forecastBasis === "unavailable") return null;
+  if (pace.forecastConfidence === "collecting") {
+    return text(
+      language,
+      `관측 · ${formatObservedDuration(pace.observedSeconds, language)}`,
+      `Observing · ${formatObservedDuration(pace.observedSeconds, language)}`,
+    );
+  }
   if (pace.forecastConfidence === "provisional") {
     return text(
       language,
@@ -1349,12 +1373,19 @@ function ForecastTimeline({
       ? 100
       : pace?.projectedEndPercent;
   const basisDescription = forecastBasisDescription(pace, language);
+  const collecting = pace?.forecastConfidence === "collecting";
 
-  let accessibleDetail = text(
-    language,
-    "사용 기록이 더 필요합니다",
-    "More usage history is needed",
-  );
+  let accessibleDetail = collecting
+    ? text(
+        language,
+        `초기 사용 패턴 관측 중, ${formatObservedDuration(pace?.observedSeconds, language)} 관측`,
+        `Observing the initial usage pattern, ${formatObservedDuration(pace?.observedSeconds, language)} observed`,
+      )
+    : text(
+        language,
+        "사용 기록이 더 필요합니다",
+        "More usage history is needed",
+      );
   if (isRisk && basisDescription !== null) {
     const consequence =
       status === "earlyRisk"
@@ -1374,6 +1405,7 @@ function ForecastTimeline({
       `${status === "earlyRisk" ? "Early estimate: " : ""}maintaining ${basisDescription} means it ${consequence}`,
     );
   } else if (
+    !collecting &&
     status !== "unavailable" &&
     basisDescription !== null &&
     projectedEndPercent !== null &&
@@ -1387,11 +1419,17 @@ function ForecastTimeline({
   }
 
   const timelineLabel = isRisk
-    ? text(
-        language,
-        `${formatResetTime(exhaustionAt, language)} 소진 예상, ${formatResetTime(resetsAt, language)} 초기화, ${accessibleDetail}`,
-        `Expected exhaustion ${formatResetTime(exhaustionAt, language)}, reset ${formatResetTime(resetsAt, language)}, ${accessibleDetail}`,
-      )
+    ? status === "earlyRisk"
+      ? text(
+          language,
+          `${formatResetTime(exhaustionAt, language)} 소진 가능, ${formatResetTime(resetsAt, language)} 초기화, ${accessibleDetail}`,
+          `May run out ${formatResetTime(exhaustionAt, language)}, reset ${formatResetTime(resetsAt, language)}, ${accessibleDetail}`,
+        )
+      : text(
+          language,
+          `${formatResetTime(exhaustionAt, language)} 소진 예상, ${formatResetTime(resetsAt, language)} 초기화, ${accessibleDetail}`,
+          `Expected exhaustion ${formatResetTime(exhaustionAt, language)}, reset ${formatResetTime(resetsAt, language)}, ${accessibleDetail}`,
+        )
     : accessibleDetail;
 
   return (
@@ -1399,11 +1437,17 @@ function ForecastTimeline({
       <div className="timeline-endpoints" aria-hidden="true">
         <span className={isRisk ? "timeline-exhaustion-label" : ""}>
           {isRisk
-            ? text(
-                language,
-                `${formatResetTime(exhaustionAt, language)} 소진`,
-                `Runs out ${formatResetTime(exhaustionAt, language)}`,
-              )
+            ? status === "earlyRisk"
+              ? text(
+                  language,
+                  `${formatResetTime(exhaustionAt, language)} 소진 가능`,
+                  `May run out ${formatResetTime(exhaustionAt, language)}`,
+                )
+              : text(
+                  language,
+                  `${formatResetTime(exhaustionAt, language)} 소진`,
+                  `Runs out ${formatResetTime(exhaustionAt, language)}`,
+                )
             : null}
         </span>
         <span>

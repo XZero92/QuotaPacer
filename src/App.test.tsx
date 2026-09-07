@@ -1114,17 +1114,20 @@ describe("Codex 사용량 오버레이", () => {
     const { container } = render(<App />);
 
     expect(
-      await screen.findByText("2일 7시간 일찍 소진 가능"),
+      await screen.findByText("초기 속도상 조기 소진 가능"),
     ).toBeInTheDocument();
     expect(screen.getByText("초기 · 3시간 12분")).toBeInTheDocument();
     expect(
-      screen.getByText("누적 평균 · 페이스를 늦추세요"),
+      screen.getByText("아직 변동 가능 · 사용 패턴을 더 관찰하고 있습니다"),
     ).toBeInTheDocument();
     expect(
       screen.getByLabelText(
-        /초기 추정, 누적 평균 속도를 유지하면 초기화보다 2일 7시간 일찍 소진 가능/,
+        /소진 가능.*초기 추정, 누적 평균 속도를 유지하면 초기화보다 2일 7시간 일찍 소진 가능/,
       ),
     ).toBeInTheDocument();
+    expect(
+      container.querySelector(".timeline-exhaustion-label"),
+    ).toHaveTextContent("소진 가능");
     expect(container.querySelector(".status-earlyRisk")).toBeInTheDocument();
     expect(
       Number.parseFloat(
@@ -1135,10 +1138,12 @@ describe("Codex 사용량 오버레이", () => {
 
     mocks.listeners.get("ui://language-changed")?.({ payload: "en" });
     expect(
-      await screen.findByText("May run out 2d 7h early"),
+      await screen.findByText("Initial pace may run out early"),
     ).toBeInTheDocument();
     expect(screen.getByText("Early · 3h 12m")).toBeInTheDocument();
-    expect(screen.getByText("Period average · slow down")).toBeInTheDocument();
+    expect(
+      screen.getByText("Still variable · observing the usage pattern"),
+    ).toBeInTheDocument();
 
     mocks.listeners.get("ui://language-changed")?.({ payload: "ko" });
 
@@ -1154,6 +1159,64 @@ describe("Codex 사용량 오버레이", () => {
       container.querySelector(".status-exhaustionRisk"),
     ).toBeInTheDocument();
     expect(screen.queryByText(/초기화보다 약/)).not.toBeInTheDocument();
+  });
+
+  it("large는 장기 창 초기 게이트 전 상태를 중립적인 관측 중으로 표시한다", async () => {
+    mockStartup("large", weeklyOnly, {
+      windows: [
+        {
+          ...weeklyPace.windows[0],
+          forecastConfidence: "collecting",
+          observedSeconds: 15 * 60,
+          projectedExhaustionAt: null,
+          projectedEndPercent: null,
+          status: "unavailable",
+        },
+      ],
+      updatedAt: weeklyPace.updatedAt,
+    });
+    const { container } = render(<App />);
+
+    expect(await screen.findByText("초기 페이스 관측 중")).toBeInTheDocument();
+    expect(screen.getByText("관측 · 15분")).toBeInTheDocument();
+    expect(
+      screen.getByText("사용 패턴이 안정되면 소진 예측을 표시합니다"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("초기 사용 패턴 관측 중, 15분 관측"),
+    ).toBeInTheDocument();
+    expect(container.querySelector(".status-collecting")).toBeInTheDocument();
+    expect(container.querySelector(".timeline-marker")).not.toBeInTheDocument();
+    expect(
+      container.querySelector(".timeline-exhaustion-label"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("large는 장기 창 관측 중에도 계획 초과 판정을 유지한다", async () => {
+    mockStartup("large", weeklyOnly, {
+      windows: [
+        {
+          ...weeklyPace.windows[0],
+          forecastConfidence: "collecting",
+          observedSeconds: 60 * 60,
+          projectedExhaustionAt: null,
+          projectedEndPercent: null,
+          plannedUsedPercent: 24,
+          planDeltaPercentPoints: 2,
+          status: "planExceeded",
+        },
+      ],
+      updatedAt: weeklyPace.updatedAt,
+    });
+    const { container } = render(<App />);
+
+    expect(await screen.findByText("계획보다 2%p 빠름")).toBeInTheDocument();
+    expect(screen.getByText("관측 · 1시간")).toBeInTheDocument();
+    expect(container.querySelector(".status-planExceeded")).toBeInTheDocument();
+    expect(container.querySelector(".timeline-marker")).not.toBeInTheDocument();
+    expect(
+      container.querySelector(".timeline-exhaustion-label"),
+    ).not.toBeInTheDocument();
   });
 
   it("large 편차 게이지는 표시 범위를 벗어난 marker를 양끝에 고정한다", async () => {

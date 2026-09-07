@@ -796,6 +796,10 @@ body,
   --status-tone: var(--color-plan-warning);
 }
 
+.pace-row.status-collecting {
+  --status-tone: var(--color-unavailable);
+}
+
 .pace-row.status-exhaustionRisk {
   --status-tone: var(--color-exhaustion-danger);
 }

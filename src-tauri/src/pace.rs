@@ -13,6 +13,7 @@ const SAMPLE_INTERVAL_SECONDS: i64 = 5 * 60;
 const HISTORY_RETENTION_SECONDS: i64 = 25 * 60 * 60;
 const RECENT_LOOKBACK_SECONDS: i64 = 24 * 60 * 60;
 const MIN_RECENT_OBSERVATION_SECONDS: i64 = 6 * 60 * 60;
+const MIN_INITIAL_PERIOD_USED_PERCENT: f64 = 2.0;
 const MIN_CONFIDENT_PERIOD_USED_PERCENT: f64 = 5.0;
 const WINDOW_RESET_TOLERANCE_SECONDS: i64 = 5 * 60;
 const ALERT_CONFIRMATION_INTERVAL_SECONDS: i64 = 60;
@@ -629,14 +630,32 @@ fn period_average_forecast(
     let resets_at = window.resets_at?;
     let starts_at = resets_at - duration_seconds;
     let observed_seconds = (as_of - starts_at).clamp(0, duration_seconds);
+    if used_percent >= 100.0 {
+        return Some(project_forecast(
+            ForecastBasis::PeriodAverage,
+            ForecastConfidence::Confirmed,
+            used_percent,
+            0.0,
+            as_of,
+            resets_at,
+            observed_seconds,
+        ));
+    }
     if observed_seconds <= 0 {
         return None;
     }
-    let confidence_threshold = (duration_seconds / 100).max(15 * 60);
-    let confidence = if observed_seconds < confidence_threshold
-        || (duration_seconds >= DAY_SECONDS
-            && (observed_seconds < MIN_RECENT_OBSERVATION_SECONDS
-                || used_percent < MIN_CONFIDENT_PERIOD_USED_PERCENT))
+    let initial_threshold = (duration_seconds / 100).max(15 * 60);
+    if observed_seconds < initial_threshold || used_percent < MIN_INITIAL_PERIOD_USED_PERCENT {
+        return Some(Forecast {
+            basis: ForecastBasis::PeriodAverage,
+            confidence: ForecastConfidence::Collecting,
+            observed_seconds: Some(observed_seconds),
+            ..Forecast::default()
+        });
+    }
+    let confidence = if duration_seconds >= DAY_SECONDS
+        && (observed_seconds < MIN_RECENT_OBSERVATION_SECONDS
+            || used_percent < MIN_CONFIDENT_PERIOD_USED_PERCENT)
     {
         ForecastConfidence::Provisional
     } else {
@@ -1140,6 +1159,109 @@ mod tests {
         assert_eq!(pace.status, PaceStatus::ExhaustionRisk);
         assert_eq!(pace.projected_end_percent, Some(140.0));
         assert!(pace.projected_exhaustion_at.unwrap() < resets_at);
+    }
+
+    #[test]
+    fn long_period_average_waits_for_initial_time_and_usage() {
+        let resets_at = 7 * DAY_SECONDS;
+        let initial_threshold = (7 * DAY_SECONDS) / 100;
+        let cases = [
+            (15 * 60, 1, PaceStatus::Unavailable),
+            (initial_threshold - 1, 2, PaceStatus::Unavailable),
+            (initial_threshold, 1, PaceStatus::Unavailable),
+            (15 * 60, 3, PaceStatus::PlanExceeded),
+        ];
+
+        for (as_of, used_percent, expected_status) in cases {
+            let pace = calculate_window(
+                &weekly_window(used_percent, resets_at),
+                as_of,
+                &PaceSettings::default(),
+                &[],
+                Some(0),
+            );
+
+            assert_eq!(pace.forecast_basis, ForecastBasis::PeriodAverage);
+            assert_eq!(pace.forecast_confidence, ForecastConfidence::Collecting);
+            assert_eq!(pace.observed_seconds, Some(as_of));
+            assert_eq!(pace.projected_exhaustion_at, None);
+            assert_eq!(pace.projected_end_percent, None);
+            assert_eq!(pace.status, expected_status);
+        }
+    }
+
+    #[test]
+    fn long_period_average_starts_provisional_forecast_at_initial_gate() {
+        let resets_at = 7 * DAY_SECONDS;
+        let initial_threshold = (7 * DAY_SECONDS) / 100;
+        let pace = calculate_window(
+            &weekly_window(2, resets_at),
+            initial_threshold,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+
+        assert_eq!(pace.forecast_basis, ForecastBasis::PeriodAverage);
+        assert_eq!(pace.forecast_confidence, ForecastConfidence::Provisional);
+        assert_eq!(pace.observed_seconds, Some(initial_threshold));
+        assert!(pace.projected_exhaustion_at.is_some());
+        assert!(pace.projected_end_percent.unwrap() > 100.0);
+        assert_eq!(pace.status, PaceStatus::ExhaustionRisk);
+    }
+
+    #[test]
+    fn initial_time_gate_scales_with_long_window_duration() {
+        let cases = [
+            (DAY_SECONDS / 60, 15 * 60),
+            (3 * DAY_SECONDS / 60, 3 * DAY_SECONDS / 100),
+        ];
+
+        for (duration_minutes, initial_threshold) in cases {
+            let resets_at = duration_minutes * 60;
+            let window = short_window(duration_minutes, 2, resets_at);
+            let collecting = calculate_window(
+                &window,
+                initial_threshold - 1,
+                &PaceSettings::default(),
+                &[],
+                None,
+            );
+            let provisional = calculate_window(
+                &window,
+                initial_threshold,
+                &PaceSettings::default(),
+                &[],
+                None,
+            );
+
+            assert_eq!(
+                collecting.forecast_confidence,
+                ForecastConfidence::Collecting
+            );
+            assert_eq!(
+                provisional.forecast_confidence,
+                ForecastConfidence::Provisional
+            );
+        }
+    }
+
+    #[test]
+    fn observed_exhaustion_bypasses_the_initial_forecast_gate() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 60;
+        let pace = calculate_window(
+            &weekly_window(100, resets_at),
+            as_of,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+
+        assert_eq!(pace.forecast_confidence, ForecastConfidence::Confirmed);
+        assert_eq!(pace.projected_exhaustion_at, Some(as_of));
+        assert_eq!(pace.projected_end_percent, Some(100.0));
+        assert_eq!(pace.status, PaceStatus::ExhaustionRisk);
     }
 
     #[test]
@@ -1862,8 +1984,8 @@ mod tests {
     #[test]
     fn early_estimates_suppress_exhaustion_notifications() {
         let resets_at = 7 * DAY_SECONDS;
-        let as_of = 5 * 60;
-        let usage = usage(weekly_window(1, resets_at), as_of);
+        let as_of = (7 * DAY_SECONDS) / 100;
+        let usage = usage(weekly_window(2, resets_at), as_of);
         let view = calculate_state(&usage, &PaceSettings::default(), &[]);
         let mut runtime = PaceRuntime::default();
 
