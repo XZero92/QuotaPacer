@@ -13,16 +13,16 @@
 
 ## 제품 정의
 
-QuotaPacer는 Codex 사용량을 화면 위의 작은 오버레이로 보여주고, 사용자가 주어진 제한 주기 안에서 사용 페이스를 조절하도록 돕는 크로스 플랫폼 데스크톱 보조 도구입니다.
+QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은 오버레이로 보여주고, 사용자가 주어진 제한 주기 안에서 사용 페이스를 조절하도록 돕는 크로스 플랫폼 데스크톱 보조 도구입니다. 현재 구현은 Codex를 지원하며, Claude Code와 Antigravity 지원을 추가하는 방향이 확정되었습니다([다중 provider 설계](./MULTI_PROVIDER_USAGE.md)).
 
 핵심 가치는 단순히 현재 백분율을 보여주는 데서 끝나지 않습니다. 장기적으로는 현재 소비 속도가 재설정 시점까지 지속 가능한지 판단하고, 사용자가 정한 일일·요일별 기준에서 벗어날 때 조용하고 이해하기 쉬운 신호를 제공하는 것이 목표입니다.
 
 ### 정체성 경계
 
 - 제품명은 **QuotaPacer**입니다.
-- OpenAI 또는 Codex의 공식 앱이나 공식 기능으로 보이게 하지 않습니다.
-- Codex Desktop App을 대체하거나 수정하는 도구가 아니라, 별도로 실행되는 비공식 보조 도구입니다.
-- `Token` 소비량 측정기가 아닙니다. app-server가 제공하는 계정별 rate-limit 사용률과 제한 창을 표시합니다.
+- 지원하는 어떤 provider(OpenAI·Codex, Anthropic·Claude Code, Google·Antigravity)의 공식 앱이나 공식 기능으로 보이게 하지 않습니다.
+- 각 도구의 공식 앱을 대체하거나 수정하는 도구가 아니라, 별도로 실행되는 비공식 보조 도구입니다.
+- `Token` 소비량 측정기가 아닙니다. 각 provider의 공식 인터페이스가 제공하는 계정별 rate-limit/quota 사용률과 제한 창을 표시합니다.
 - Pet·캐릭터 기능은 가까운 로드맵에 포함하지 않습니다. 향후 가능성을 막지는 않지만 제품 구조와 명칭을 이를 전제로 설계하지 않습니다.
 
 ## 제품 원칙
@@ -97,36 +97,45 @@ QuotaPacer는 Codex 사용량을 화면 위의 작은 오버레이로 보여주�
 - 인증됐지만 제한 창이 없으면 `no_limits`로 표시하고 가짜 백분율을 생성하지 않음
 - 주간 창 하나만 반환되는 응답을 정상적인 단일 창 상태로 취급
 
+## 예정 기능: 다중 provider 사용량 추적
+
+Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버레이에서 추적·표시하는 방향이 확정되었습니다. 수집 경로·구조·타입·UI·구현 단계는 [다중 provider 설계 문서](./MULTI_PROVIDER_USAGE.md)에 정리했으며, 아직 구현되지 않았습니다. 핵심 결정은 다음과 같습니다.
+
+- Claude Code는 공식 OAuth 사용량 API(`/api/oauth/usage`)를 기본 수집 경로로 사용하고, statusLine 브리지를 선택적 2차 경로로 둡니다. 사용자는 이 방식의 정책 위험을 수용하기로 결정했습니다.
+- Antigravity는 공식 `agy -p "/usage" --output-format json`을 사용하고 비공식 내부 경로는 쓰지 않습니다.
+- provider별 수집 차이는 Rust 어댑터(`provider/*.rs`)에 격리하고, 정규화된 다중 provider `UsageViewState`를 UI 경계로 둡니다.
+
 ## 확정된 기술·보안 원칙
 
-### Codex CLI를 필수로 유지한다
+### 활성화한 provider의 공식 인터페이스를 실행 환경으로 사용한다
 
-일반 사용자가 Codex Desktop App만 설치했을 가능성은 인정하지만, 앱 패키지 내부 실행 파일이나 비공개 인증 저장소에 의존하지 않습니다. 관리자 권한으로 접근 제한을 우회하는 방식도 사용하지 않습니다.
+각 provider는 사용자가 설치·로그인한 공식 CLI 또는 공식 사용량 인터페이스를 실행 환경으로 사용합니다. 앱 패키지 내부 실행 파일이나 비공개 저장소, 비공식 내부 RPC에 의존하지 않고, 관리자 권한으로 접근 제한을 우회하지 않습니다. 사용하지 않는 provider의 CLI 설치를 강제하지 않습니다. (앱이 Codex 없이 다른 provider만으로 동작하도록 허용할지는 [미결정 사항](#미결정-사항)입니다.)
 
-CLI 탐지 순서는 다음과 같습니다.
+CLI 탐지 순서는 provider별로 다음과 같습니다.
 
 1. 사용자가 저장한 실행 파일 경로
-2. `CODEX_CLI_PATH`
+2. provider별 환경변수(`CODEX_CLI_PATH`, `CLAUDE_CLI_PATH`, `AGY_CLI_PATH`)
 3. 현재 프로세스의 `PATH`
 4. Windows `where.exe` 또는 Unix 로그인 셸
+5. provider별 기본 설치 경로(예: `%LOCALAPPDATA%\agy\bin\agy.exe`, `%USERPROFILE%\.local\bin\claude.exe`)
 
 Windows에서는 네이티브 `.exe`와 npm의 `.cmd`·`.bat`, PowerShell `.ps1` 래퍼를 지원합니다.
 
-### 인증 정보에 직접 접근하지 않는다
+### 인증 정보 취급 원칙
 
-- Codex 인증 토큰과 계정 이메일을 읽거나 전달하지 않습니다.
-- 앱 내부 로그인 기능을 만들지 않습니다.
-- API Key 인증을 ChatGPT 계정 사용량 조회로 오인하지 않습니다.
-- `account/read`의 계정 유형은 인증 가능 여부 판단에만 사용합니다.
-- 계정과 rate-limit bucket의 `planType` 불일치는 오류로 취급하지 않습니다.
+기본값은 인증 정보 비접근입니다. 앱 내부 로그인 기능을 만들지 않고, 키체인·세션·비공개 저장소를 우회하지 않으며, 인증 토큰과 계정 이메일을 저장·로그·전송하지 않습니다.
+
+- **Codex**: 인증 토큰과 계정 이메일을 읽거나 전달하지 않습니다. `account/read`의 계정 유형은 인증 가능 여부 판단에만 사용합니다. API Key 인증을 ChatGPT 계정 사용량 조회로 오인하지 않습니다. 계정과 rate-limit bucket의 `planType` 불일치는 오류로 취급하지 않습니다.
+- **Antigravity**: 토큰을 직접 읽지 않고 공식 CLI(`agy`)의 로그인에 위임합니다.
+- **Claude Code (예외, 사용자 옵트인)**: 공식 OAuth 사용량 API 조회를 위해 로컬 OAuth 토큰(`~/.claude/.credentials.json` 또는 Keychain)을 **조회할 때마다 읽어 Anthropic에만 전송**합니다. 토큰을 디스크·로그에 저장하거나 스스로 갱신하지 않습니다. 이 경로는 기본으로 꺼져 있고 사용자가 명시적으로 켤 때만 동작하며, 사용자가 그 정책 위험을 수용한다는 전제에서 허용합니다. 로그인·인증 유형 판별에 쓰는 `claude auth status --json`에서도 로그인 여부·인증 방식만 취하고 이메일·조직 정보는 즉시 버립니다.
 
 ### 저장을 최소화한다
 
-디스크에는 사용자가 선택한 CLI 경로, 오버레이 크기·위치·투명도·표시 언어, 페이스 설정, Large 헤더에서 선택한 계획 표시 방식과 예측에 필요한 최대 25시간의 최소 이력을 저장합니다. 단기 이력은 관측 시각·제한 창 식별자·리셋 시각·사용률과 알림 중복 방지 상태만 포함하며, 설정 창에서 즉시 삭제할 수 있습니다. Luna Reserve는 폴백 용량이므로 페이스 이력·예측·OS 알림 대상에서 제외합니다. 인증 토큰과 계정 이메일은 저장하지 않습니다.
+디스크에는 provider별 활성화 여부·CLI 경로, 사용자가 고른 표시 대상 provider, 오버레이 크기·위치·투명도·표시 언어, 페이스 설정, Large 헤더에서 선택한 계획 표시 방식과 예측에 필요한 최대 25시간의 최소 이력을 저장합니다. 단기 이력은 관측 시각·제한 창 식별자·리셋 시각·사용률과 알림 중복 방지 상태만 포함하며, 설정 창에서 즉시 삭제할 수 있습니다. 폴백 용량(Codex Luna Reserve 등)과 크레딧·지출 지표는 페이스 이력·예측·OS 알림 대상에서 제외합니다. 인증 토큰과 계정 이메일은 저장하지 않습니다.
 
 ### 프로토콜 변화를 격리한다
 
-app-server 요청·응답 차이는 Rust 어댑터에 모읍니다. React UI가 `primary`, `secondary` 또는 특정 CLI 버전의 원시 JSON 형태에 직접 의존하지 않도록 정규화된 `UsageViewState`를 경계로 유지합니다.
+provider별 요청·응답 차이(Codex app-server, Claude OAuth/statusLine, Antigravity `/usage`)는 각 Rust 어댑터(`provider/*.rs`)에 모읍니다. React UI가 `primary`·`secondary`·`remaining_fraction`·`utilization` 같은 특정 provider의 원시 JSON 형태에 직접 의존하지 않도록, provider별 상태를 담은 정규화된 다중 provider `UsageViewState`를 경계로 유지합니다.
 
 ## UX 방향
 
@@ -173,12 +182,12 @@ app-server 요청·응답 차이는 Rust 어댑터에 모읍니다. React UI가 
 
 ## 비목표와 가까운 범위에서 제외할 항목
 
-- Codex CLI 번들링
-- 앱 내부 Codex 로그인
-- 인증 토큰 또는 Desktop App 내부 파일 직접 접근
+- provider CLI 번들링
+- 앱 내부 provider 로그인
+- 공식 인터페이스를 벗어난 인증 토큰·내부 파일·키체인 접근(사용자가 옵트인한 Claude 로컬 OAuth 토큰 조회는 명시적 예외)
 - 관리자 권한을 이용한 접근 제한 우회
 - 크레딧 구매나 결제 기능
-- 공식 Codex 앱처럼 보이는 브랜딩
+- 공식 provider 앱처럼 보이는 브랜딩
 - 사용 목적이 불명확한 장기 사용량 수집과 분석 대시보드
 - Pet·캐릭터 애니메이션
 
@@ -188,6 +197,9 @@ app-server 요청·응답 차이는 Rust 어댑터에 모읍니다. React UI가 
 
 다음 항목은 새 세션이 임의로 확정하지 않습니다.
 
+- 앱이 Codex 없이 다른 provider만으로 동작하도록 "Codex CLI 필수"를 완화할지(현재 제안: Codex 기본 활성·신규 provider opt-in)
+- Claude statusLine 2차 경로를 v1에 포함할지, 후속으로 미룰지(OAuth가 Team 포함 커버하므로 보류 가능)
+- Claude 모델별 주간 한도·크레딧(`extra_usage`)·지출(`spend`) 지표의 표시 범위
 - 방해 금지 시간이나 알림 시간대 설정
 - 25시간을 넘는 장기 이력·추세 차트 도입 여부
 - macOS 배포 경로와 Mac App Store 대응 여부
@@ -198,11 +210,11 @@ app-server 요청·응답 차이는 Rust 어댑터에 모읍니다. React UI가 
 새 기능이나 구조 변경을 제안할 때 다음 질문에 답합니다.
 
 1. 사용자가 남은 사용량과 지속 가능한 페이스를 더 빨리 이해할 수 있는가?
-2. app-server가 반환하지 않은 의미를 추측하거나 하드코딩하지 않는가?
-3. 인증 정보와 사용 이력을 불필요하게 읽거나 저장하지 않는가?
+2. 각 provider가 반환하지 않은 의미를 추측하거나 하드코딩하지 않는가?
+3. 인증 정보를 원칙(옵트인·비저장·공식 인터페이스)대로만 다루고 사용 이력을 불필요하게 읽거나 저장하지 않는가?
 4. 드래그 우선의 조용한 오버레이 경험을 해치지 않는가?
-5. Windows, macOS, Linux에서 구현 가능한가? 차이가 있다면 명확히 격리했는가?
-6. 단일 주간 창, 여러 제한 창, 빈 제한 창과 stale 상태를 회귀 테스트했는가?
+5. Windows, macOS, Linux에서 구현 가능한가? provider·플랫폼 차이가 있다면 명확히 격리했는가?
+6. 단일 주간 창, 여러 제한 창, 빈 제한 창, stale 상태와 다중 provider 조합(0/1/여러 provider, 일부 오류·비활성)을 회귀 테스트했는가?
 
 ## 완료 기준
 
