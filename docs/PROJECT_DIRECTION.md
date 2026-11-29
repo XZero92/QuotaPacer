@@ -101,7 +101,9 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 
 Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버레이에서 추적·표시하는 방향이 확정되었습니다. 수집 경로·구조·타입·UI·구현 단계는 [다중 provider 설계 문서](./MULTI_PROVIDER_USAGE.md)에 정리했으며, 아직 구현되지 않았습니다. 핵심 결정은 다음과 같습니다.
 
-- Claude Code는 공식 OAuth 사용량 API(`/api/oauth/usage`)를 기본 수집 경로로 사용하고, statusLine 브리지를 선택적 2차 경로로 둡니다. 사용자는 이 방식의 정책 위험을 수용하기로 결정했습니다.
+- provider는 서로 독립적이며, Codex 없이 다른 provider만으로도 앱이 동작합니다. 연결 실패는 해당 provider의 상태로만 표시합니다.
+- Claude Code는 공식 OAuth 사용량 API(`/api/oauth/usage`)를 기본 수집 경로로 사용하고, statusLine 브리지를 v1에 포함하는 2차 경로로 둡니다. statusLine 브리지는 특정 도구에 의존하지 않는 범용 체이닝 구조로 기존 statusLine 명령과 공존합니다. 사용자는 OAuth 경로의 정책 위험을 수용하기로 결정했습니다.
+- Claude의 추가 사용량(크레딧·지출)은 기본 한도와 분리해 금액 없이 상태 배지로만 표시하고, 페이스·알림 대상에서 제외합니다. 모델별 주간 한도는 응답에 있을 때만 일반 제한 창으로 표시합니다.
 - Antigravity는 공식 `agy -p "/usage" --output-format json`을 사용하고 비공식 내부 경로는 쓰지 않습니다.
 - provider별 수집 차이는 Rust 어댑터(`provider/*.rs`)에 격리하고, 정규화된 다중 provider `UsageViewState`를 UI 경계로 둡니다.
 
@@ -109,7 +111,7 @@ Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버�
 
 ### 활성화한 provider의 공식 인터페이스를 실행 환경으로 사용한다
 
-각 provider는 사용자가 설치·로그인한 공식 CLI 또는 공식 사용량 인터페이스를 실행 환경으로 사용합니다. 앱 패키지 내부 실행 파일이나 비공개 저장소, 비공식 내부 RPC에 의존하지 않고, 관리자 권한으로 접근 제한을 우회하지 않습니다. 사용하지 않는 provider의 CLI 설치를 강제하지 않습니다. (앱이 Codex 없이 다른 provider만으로 동작하도록 허용할지는 [미결정 사항](#미결정-사항)입니다.)
+각 provider는 사용자가 설치·로그인한 공식 CLI 또는 공식 사용량 인터페이스를 실행 환경으로 사용합니다. 앱 패키지 내부 실행 파일이나 비공개 저장소, 비공식 내부 RPC에 의존하지 않고, 관리자 권한으로 접근 제한을 우회하지 않습니다. 사용하지 않는 provider의 CLI 설치를 강제하지 않으며, 앱은 Codex를 포함한 어떤 provider 조합으로도 동작합니다. 한 provider의 CLI 미설치·로그인 필요·오류는 그 provider의 상태로만 표시하고, 전역 안내 화면은 활성화된 provider가 하나도 없을 때만 사용합니다.
 
 CLI 탐지 순서는 provider별로 다음과 같습니다.
 
@@ -197,9 +199,6 @@ provider별 요청·응답 차이(Codex app-server, Claude OAuth/statusLine, Ant
 
 다음 항목은 새 세션이 임의로 확정하지 않습니다.
 
-- 앱이 Codex 없이 다른 provider만으로 동작하도록 "Codex CLI 필수"를 완화할지(현재 제안: Codex 기본 활성·신규 provider opt-in)
-- Claude statusLine 2차 경로를 v1에 포함할지, 후속으로 미룰지(OAuth가 Team 포함 커버하므로 보류 가능)
-- Claude 모델별 주간 한도·크레딧(`extra_usage`)·지출(`spend`) 지표의 표시 범위
 - 방해 금지 시간이나 알림 시간대 설정
 - 25시간을 넘는 장기 이력·추세 차트 도입 여부
 - macOS 배포 경로와 Mac App Store 대응 여부
