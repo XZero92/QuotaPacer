@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="title description">
   <title id="title">QuotaPacer overlay modes</title>
-  <desc id="description">Small and Middle prioritize a 300-minute usage window. Large shows a compact short-window row and detailed pacing for longer returned windows.</desc>
+  <desc id="description">Small and Middle show the chosen service and prioritize its 300-minute usage window. Large, shown here with one service enabled, has a compact short-window row and detailed pacing for longer returned windows.</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0d1014"/>
@@ -62,7 +62,7 @@
   <text class="mode" x="622" y="78">LARGE · PACE FOR EVERY WINDOW</text>
   <g filter="url(#shadow)">
     <rect x="622" y="102" width="506" height="408" rx="28" fill="#14161a" stroke="#ffffff" stroke-opacity="0.12"/>
-    <text class="primary" x="648" y="144" font-size="26">Codex Pace</text>
+    <text class="primary" x="648" y="144" font-size="26">QuotaPacer</text>
     <circle cx="795" cy="137" r="5" fill="#72e6ad"/>
     <rect x="915" y="118" width="152" height="40" rx="10" fill="#2d323a" stroke="#56606d"/>
     <text class="primary" x="991" y="144" text-anchor="middle" font-size="16">Plan variance ↔</text>

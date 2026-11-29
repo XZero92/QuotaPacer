@@ -13,7 +13,7 @@
 
 ## 제품 정의
 
-QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은 오버레이로 보여주고, 사용자가 주어진 제한 주기 안에서 사용 페이스를 조절하도록 돕는 크로스 플랫폼 데스크톱 보조 도구입니다. 현재 구현은 Codex를 지원하며, Claude Code와 Antigravity 지원을 추가하는 방향이 확정되었습니다([다중 provider 설계](./MULTI_PROVIDER_USAGE.md)).
+QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은 오버레이로 보여주고, 사용자가 주어진 제한 주기 안에서 사용 페이스를 조절하도록 돕는 크로스 플랫폼 데스크톱 보조 도구입니다. 현재 Codex, Claude Code, Antigravity를 지원하며, 각 provider는 독립적으로 켜고 끌 수 있습니다([다중 provider 설계](./MULTI_PROVIDER_USAGE.md)).
 
 핵심 가치는 단순히 현재 백분율을 보여주는 데서 끝나지 않습니다. 장기적으로는 현재 소비 속도가 재설정 시점까지 지속 가능한지 판단하고, 사용자가 정한 일일·요일별 기준에서 벗어날 때 조용하고 이해하기 쉬운 신호를 제공하는 것이 목표입니다.
 
@@ -58,14 +58,15 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 - `middle`은 280×72 캡슐에 Compact 대표 창의 용량 바·리셋·단기 상태 표시
 - `large`는 360px 폭 카드에 실제로 반환된 제한 창을 표시하며, 24시간 미만 단기 창은 80px 간결 행, 비활성 Luna Reserve는 48px, 활성·소진 Luna Reserve는 56px, 소진 일반 창은 44px 상태 행, 그 외 창은 계획과 forecast timeline을 포함한 176px 상세 행으로 구성. 단기 행은 주간 상세 행의 2px 문구 간격과 6px 시각 요소 간격을 따르며, Reserve 우선 표시 중에는 잔여 일반 창을 숨겨 현재 사용할 수 있는 Reserve에 집중
 - `large` 높이는 외곽 여백 16px, 헤더 48px, 필터 바 32px(켜진 provider가 2개 이상일 때), provider 섹션 헤더 28px(전체 보기에서 2개 이상 표시할 때)과 행 높이를 합산하고 최대 520px·모니터 작업 영역 이후 내부 스크롤 사용. 행 분류와 높이는 Rust의 layout projection 하나가 계산하고 React는 그 결과로 렌더함. 켜진 provider가 없으면 240px 안내 상태
-- 헤더 제목은 `QuotaPacer`. 켜진 provider만 표시하며(현재 Codex·Antigravity, Claude Code는 어댑터 구현 전까지 숨김) 고정 순서는 Codex → Claude Code → Antigravity
+- 헤더 제목은 `QuotaPacer`. 켜진 provider(Codex·Claude Code·Antigravity)만 표시하며 고정 순서는 Codex → Claude Code → Antigravity
 - `small`·`middle`은 사용자가 고른 provider 하나만 표시하고 자동 전환하지 않음. 고른 provider가 꺼져 있으면 고정 순서의 첫 켜진 provider로 대체하되 저장된 선택은 유지. Small은 provider 짧은 이름(`Codex`·`AGY`), Middle은 `{provider} · {창 라벨}`(Antigravity는 모델 그룹 이름 포함)을 표시
 - Middle은 다른 켜진 provider에 확정된 소진 위험이 있으면 클릭되지 않는 작은 경고점을 표시하고, 접근성 설명과 tooltip에 해당 provider를 밝힘. Small에는 표시하지 않음
-- `large`는 켜진 provider가 2개 이상이면 `전체 | Codex | AGY` 필터 바를, 전체 보기에서는 provider별 섹션 헤더와 provider별 최신성을 표시. 정상 상태가 아닌 provider는 그 섹션의 52px 상태 행에만 표시하고, 리셋 시각이 없는 창은 계획·예측 없는 56px 표시 전용 행으로 표시
+- `large`는 켜진 provider가 2개 이상이면 `전체 | Codex | Claude | AGY`(켜진 것만) 필터 바를, 전체 보기에서는 provider별 섹션 헤더와 provider별 최신성을 표시. 정상 상태가 아닌 provider는 그 섹션의 52px 상태 행에만 표시하고, 리셋 시각이 없는 창은 계획·예측 없는 56px 표시 전용 행으로 표시
 - 켜진 provider가 하나도 없으면 오류 대신 "설정에서 서비스를 연결하세요" 안내와 설정 열기를 표시
 - 본체 드래그를 통한 창 이동과 위치 저장
 - 설정에서 40~100% 범위의 오버레이 투명도와 한국어·영어 표시 언어를 실시간 미리보기하고 페이스 설정·로그인 시 자동 실행 여부와 함께 저장, Large 헤더에서 7일 계획 표시 방식 즉시 전환·저장
-- 설정 창의 "서비스 연결" 섹션에서 provider별 켜기, 상태 배지, 실행 파일 선택·자동 탐지 복귀, OS 알림을 설정. 변경은 초안으로 두고 저장에 성공한 뒤에만 워커와 알림에 반영. 첫 실행 이후 새로 발견된 CLI는 "발견됨 · 켜기"로만 안내
+- 설정 창의 "서비스 연결" 섹션에서 provider별 켜기, 상태 배지, 실행 파일 선택·자동 탐지 복귀, OS 알림을 설정. 변경은 초안으로 두고 저장에 성공한 뒤에만 워커와 알림에 반영. 첫 실행 이후 새로 발견된 CLI는 "발견됨 · 켜기"로만 안내. Claude Code 카드에는 사용량 조회 동의(초안·저장 규칙을 따름)와 statusLine 영역(판정 상태·마지막 수신 시각·원래 명령, 확인 후 즉시 실행하는 연결·다시 연결·해제)을 둠
+- Claude가 동의 대기이면 Large 섹션 상태 행에서 즉시 동의할 수 있고, 추가 사용량은 행 높이를 바꾸지 않는 섹션 헤더 칩으로만 표시. statusLine에서만 받은 값은 "세션 보고값"으로 표시
 - 오버레이 더보기·우클릭 메뉴와 트레이에서 크기 변경, 표시 대상 provider 선택, 설정, 새로고침(켜진 provider 전체), 숨기기와 종료 제공
 - provider의 CLI 미설치·호환성 실패 시 Large 섹션 상태 행에서 실행 파일 선택과 자동 탐지 복귀 제공
 - 여러 제한 창은 필요하면 내부 스크롤하되 스크롤 바는 시각적으로 숨김
@@ -74,7 +75,7 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 ### 사용량 연동
 
 - provider별 Rust 어댑터(`provider/*.rs`)가 독립 워커에서 수집하고, 집계기 하나가 provider별 상태를 다중 provider `UsageViewState`로 발행. 한 provider의 실패·지연은 다른 provider에 영향을 주지 않음
-- 다중 provider 버전의 첫 실행에 provider마다 한 번 스캔해 발견한 provider를 켜고, 발견하지 못한 provider는 사용자가 설정에서 켬. 설정과 pace 이력은 명시적 스키마 버전(현재 설정 v3, 이력 v2)으로 멱등·원자적 마이그레이션하며 창 ID는 `<provider>/<원래 ID>`
+- 다중 provider 버전의 첫 실행에 provider마다 한 번 스캔해 발견한 provider를 켜고, 발견하지 못한 provider는 사용자가 설정에서 켬. 설정과 pace 이력은 명시적 스키마 버전(현재 설정 v4, 이력 v2)으로 멱등·원자적 마이그레이션하며 창 ID는 `<provider>/<원래 ID>`
 
 #### Codex
 
@@ -92,10 +93,20 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 - 응답이 턴·토큰 소모를 보고하면 `/usage`가 프롬프트로 처리된 것으로 보고 사용자가 새로고침하거나 설정을 바꿀 때까지 조회를 멈춤
 - exit code 2는 API 키 인증으로 분류하고, CLI 출력 원문은 화면·로그·오류 문구에 넣지 않음
 
+#### Claude Code
+
+- 1차 경로는 Claude Code 로그인에 쓰이는 OAuth 사용량 엔드포인트(`GET https://api.anthropic.com/api/oauth/usage`, `anthropic-beta: oauth-2025-04-20`)로, 공개 문서로 제공되는 인터페이스가 아니다. 사용자가 사용량 조회에 동의한 경우에만 워커를 시작하고, 동의 전에는 토큰 파일·Keychain에 접근하지 않음. 첫 실행 스캔으로 발견되면 켜지되 동의 대기 상태로 시작
+- 토큰은 조회할 때마다 읽어 요청 직후 버리고, 고정 엔드포인트에만 리다이렉트 없이 보냄. refresh token은 읽지 않으며, User-Agent는 어댑터 상수(`claude-cli` 형식)로 고정
+- 5분 주기로 조회하고 statusLine 값이 신선한 동안은 15분으로 늘림. 401·403은 마지막 값을 유지하고 다음 Claude 실행 때 갱신되기를 기다리며, 429는 `Retry-After`를 따름. `claude auth status --json`은 켜기·동의·경로 변경·수동 새로고침 때만 실행해 로그인 여부와 인증 방식만 읽음
+- 2차 경로는 선택적인 statusLine 브리지(`quotapacer-bridge` 사이드카). 사용자 statusLine 명령을 `statusline --chain <base64url>`로 감싸, 부모 셸로 원래 명령을 실행하고 stdin을 바이트 그대로 넘김. 원래 명령의 출력·종료 코드는 그대로 두고, 허용한 사용량 필드만 현재 사용자 전용 named pipe·Unix socket으로 100ms 안에 보냄. 브리지 오류는 원래 명령에 영향을 주지 않음
+- 창마다 가장 최근 관측을 우선하고, 계정 경로(`CLAUDE_CONFIG_DIR`)가 다른 statusLine 값은 버림. 동의 없이 statusLine만 연결된 경우 토큰을 읽지 않고 세션 보고값만 표시
+- statusLine 연결은 사용자 스코프 설정 파일만 다루며 판정 7종(없음·연결됨·경로 변경·중첩·외부·변경됨·차단)으로 상태를 구분. 사용자가 확인한 뒤에만 쓰고, 원본을 백업한 뒤 `statusLine.command` 문자열 리터럴만 바꾸며 다른 바이트는 건드리지 않음. 위치가 모호하면(중복 키, 객체가 아닌 statusLine, 주석 등) 쓰기를 거부. 다른 도구가 바꾼 statusLine은 자동으로 다시 감싸지 않고, 해제·앱 제거 시 원래 내용을 바이트 그대로 복원
+
 ### 표시 규칙
 
 - 아래 `rateLimitsByLimitId`·`primary`·`secondary`·Luna Reserve 규칙은 Codex 응답에 적용
 - Antigravity는 `command.data.groups[].buckets[]`를 모델 그룹 범위 창으로 표시. `window`의 `5h`·`weekly`만 기간으로 변환하고, `remaining_fraction`은 유한한 0~1 값만 받아들임. 1970-01-01(epoch 0 이하) 리셋 시각은 리셋 없음으로 처리하고, 잘못된 버킷은 그 버킷만 버림
+- Claude Code는 `five_hour`(300분)·`seven_day`(10080분)를 계정 범위 창으로, 응답의 `limits[]`에 모델 범위 주간 항목이 있을 때만 모델 범위 창으로 표시. 모르는 필드는 무시. 추가 사용량(`extra_usage`·`spend`)은 금액 없이 켜짐·한도 도달·지출 한도 계정 배지로만 표시하며 페이스·알림·이력 대상에서 제외. statusLine에서만 받은 값은 확정 예측과 OS 알림을 유보
 - 상태 문구는 provider가 보낸 사유 코드로 한국어·영어 표시 언어에 맞춰 선택
 - `rateLimitsByLimitId`가 있으면 우선 사용하고, 비어 있으면 단일 `rateLimits`로 대체
 - 각 bucket의 `primary`와 `secondary`를 독립된 제한 창으로 취급하며 null은 생략
@@ -119,13 +130,13 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 - 인증됐지만 제한 창이 없으면 `no_limits`로 표시하고 가짜 백분율을 생성하지 않음
 - 주간 창 하나만 반환되는 응답을 정상적인 단일 창 상태로 취급
 
-## 예정 기능: 다중 provider 사용량 추적
+## 다중 provider 사용량 추적
 
-Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버레이에서 추적·표시하는 방향이 확정되었습니다. 수집 경로·구조·타입·UI·구현 단계는 [다중 provider 설계 문서](./MULTI_PROVIDER_USAGE.md)에 정리했습니다. provider 구조, Antigravity, 다중 provider UI와 provider별 알림은 위 현재 구현 기준선에 반영되었고, **Claude Code 어댑터와 statusLine 브리지가 남은 예정 기능**입니다. 핵심 결정은 다음과 같습니다.
+Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버레이에서 추적·표시하며, 위 현재 구현 기준선에 반영되어 있습니다. 수집 경로·구조·타입·UI·구현 과정과 실측 결과는 [다중 provider 설계 문서](./MULTI_PROVIDER_USAGE.md)에 정리했습니다. 이후 변경에서도 유지할 핵심 결정은 다음과 같습니다.
 
 - provider는 서로 독립적이며, Codex 없이 다른 provider만으로도 앱이 동작합니다. 연결 실패는 해당 provider의 상태로만 표시합니다.
 - 기본 활성 상태는 첫 실행 때 앱이 세 provider를 한 번 스캔해 정합니다. 발견한 provider는 켜고, 발견하지 못한 provider는 사용자가 직접 켭니다. 이후에는 새로 설치된 CLI를 자동으로 켜지 않습니다.
-- Claude Code는 공식 OAuth 사용량 API(`/api/oauth/usage`)를 기본 수집 경로로 사용하고, statusLine 브리지를 v1에 포함하는 2차 경로로 둡니다. statusLine 브리지는 특정 도구에 의존하지 않는 범용 체이닝 구조로 기존 statusLine 명령과 공존합니다. 사용자는 OAuth 경로의 정책 위험을 수용하기로 결정했습니다.
+- Claude Code는 Claude Code 로그인에 쓰이는 OAuth 사용량 엔드포인트(`/api/oauth/usage`, 공개 문서 없음)를 기본 수집 경로로 사용하고, statusLine 브리지를 2차 경로로 둡니다. statusLine 브리지는 특정 도구에 의존하지 않는 범용 체이닝 구조로 기존 statusLine 명령과 공존합니다. 사용자는 OAuth 경로의 정책 위험을 수용하기로 결정했습니다.
 - Claude의 추가 사용량(크레딧·지출)은 기본 한도와 분리해 금액 없이 상태 배지로만 표시하고, 페이스·알림 대상에서 제외합니다. 모델별 주간 한도는 응답에 있을 때만 일반 제한 창으로 표시합니다.
 - Antigravity는 공식 `agy -p "/usage" --output-format json`을 사용하고 비공식 내부 경로는 쓰지 않습니다.
 - provider별 수집 차이는 Rust 어댑터(`provider/*.rs`)에 격리하고, 정규화된 다중 provider `UsageViewState`를 UI 경계로 둡니다.
@@ -134,7 +145,7 @@ Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버�
 
 ### 활성화한 provider의 공식 인터페이스를 실행 환경으로 사용한다
 
-각 provider는 사용자가 설치·로그인한 공식 CLI 또는 공식 사용량 인터페이스를 실행 환경으로 사용합니다. 앱 패키지 내부 실행 파일이나 비공개 저장소, 비공식 내부 RPC에 의존하지 않고, 관리자 권한으로 접근 제한을 우회하지 않습니다. 사용하지 않는 provider의 CLI 설치를 강제하지 않으며, 앱은 Codex를 포함한 어떤 provider 조합으로도 동작합니다. 한 provider의 CLI 미설치·로그인 필요·오류는 그 provider의 상태로만 표시하고, 전역 안내 화면은 활성화된 provider가 하나도 없을 때만 사용합니다.
+각 provider는 사용자가 설치·로그인한 공식 CLI 또는 공식 사용량 인터페이스를 실행 환경으로 사용합니다. 앱 패키지 내부 실행 파일이나 비공개 저장소, 비공식 내부 RPC에 의존하지 않고, 관리자 권한으로 접근 제한을 우회하지 않습니다. 단, Claude Code는 사용자 동의를 전제로 공개 문서가 없는 OAuth 사용량 엔드포인트를 쓰는 명시적 예외입니다([인증 정보 취급 원칙](#인증-정보-취급-원칙)). 사용하지 않는 provider의 CLI 설치를 강제하지 않으며, 앱은 Codex를 포함한 어떤 provider 조합으로도 동작합니다. 한 provider의 CLI 미설치·로그인 필요·오류는 그 provider의 상태로만 표시하고, 전역 안내 화면은 활성화된 provider가 하나도 없을 때만 사용합니다.
 
 CLI 탐지 순서는 provider별로 다음과 같습니다.
 
@@ -152,11 +163,11 @@ Windows에서는 네이티브 `.exe`와 npm의 `.cmd`·`.bat`, PowerShell `.ps1`
 
 - **Codex**: 인증 토큰과 계정 이메일을 읽거나 전달하지 않습니다. `account/read`의 계정 유형은 인증 가능 여부 판단에만 사용합니다. API Key 인증을 ChatGPT 계정 사용량 조회로 오인하지 않습니다. 계정과 rate-limit bucket의 `planType` 불일치는 오류로 취급하지 않습니다.
 - **Antigravity**: 토큰을 직접 읽지 않고 공식 CLI(`agy`)의 로그인에 위임합니다.
-- **Claude Code (예외, 사용자 옵트인)**: 공식 OAuth 사용량 API 조회를 위해 로컬 OAuth 토큰(`~/.claude/.credentials.json` 또는 Keychain)을 **조회할 때마다 읽어 Anthropic에만 전송**합니다. 토큰을 디스크·로그에 저장하거나 스스로 갱신하지 않습니다. 첫 실행 스캔으로 Claude가 켜지더라도 토큰 조회는 사용자가 명시적으로 동의한 뒤에만 시작하며, 동의 전에는 토큰 파일에 접근하지 않습니다. 사용자가 그 정책 위험을 수용한다는 전제에서 허용합니다. 로그인·인증 유형 판별에 쓰는 `claude auth status --json`에서도 로그인 여부·인증 방식만 취하고 이메일·조직 정보는 즉시 버립니다.
+- **Claude Code (예외, 사용자 옵트인)**: OAuth 사용량 엔드포인트 조회를 위해 로컬 OAuth 토큰(`~/.claude/.credentials.json` 또는 Keychain)을 **조회할 때마다 읽어 Anthropic에만 전송**합니다. 토큰을 디스크·로그에 저장하거나 스스로 갱신하지 않습니다. 첫 실행 스캔으로 Claude가 켜지더라도 토큰 조회는 사용자가 명시적으로 동의한 뒤에만 시작하며, 동의 전에는 토큰 파일에 접근하지 않습니다. 사용자가 그 정책 위험을 수용한다는 전제에서 허용합니다. 로그인·인증 유형 판별에 쓰는 `claude auth status --json`에서도 로그인 여부·인증 방식만 취하고 이메일·조직 정보는 즉시 버립니다. statusLine 브리지는 토큰을 다루지 않고 statusLine 입력 중 사용량 수치·리셋 시각만 전달하며, `~/.claude/settings.json`은 사용자가 연결·해제를 확인했을 때만 최소 범위로 수정합니다.
 
 ### 저장을 최소화한다
 
-디스크에는 provider별 활성화 여부·CLI 경로·OS 알림 여부·첫 실행 스캔 완료 여부, 사용자가 고른 표시 대상 provider와 Large provider 필터, 오버레이 크기·위치·투명도·표시 언어, 페이스 설정, Large 헤더에서 선택한 계획 표시 방식과 예측에 필요한 최대 25시간의 최소 이력을 저장합니다. 단기 이력은 관측 시각·제한 창 식별자·리셋 시각·사용률과 알림 중복 방지 상태만 포함하며, 설정 창에서 즉시 삭제할 수 있습니다. 폴백 용량(Codex Luna Reserve 등)과 크레딧·지출 지표는 페이스 이력·예측·OS 알림 대상에서 제외합니다. 인증 토큰과 계정 이메일은 저장하지 않습니다.
+디스크에는 provider별 활성화 여부·CLI 경로·OS 알림 여부·첫 실행 스캔 완료 여부·Claude 사용량 조회 동의, 사용자가 고른 표시 대상 provider와 Large provider 필터, Claude statusLine 연결 상태(원래·설치한 명령과 편집 위치)와 연결 전 원본 백업, 사용자별 브리지 사본, 오버레이 크기·위치·투명도·표시 언어, 페이스 설정, Large 헤더에서 선택한 계획 표시 방식과 예측에 필요한 최대 25시간의 최소 이력을 저장합니다. 단기 이력은 관측 시각·제한 창 식별자·리셋 시각·사용률과 알림 중복 방지 상태만 포함하며, 설정 창에서 즉시 삭제할 수 있습니다. 폴백 용량(Codex Luna Reserve 등)과 크레딧·지출 지표는 페이스 이력·예측·OS 알림 대상에서 제외합니다. 인증 토큰과 계정 이메일은 저장하지 않습니다.
 
 ### 프로토콜 변화를 격리한다
 

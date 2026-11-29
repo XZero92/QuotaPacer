@@ -2,7 +2,7 @@
 
 ## 문서 상태
 
-이 문서는 QuotaPacer를 **Codex 전용에서 Codex·Claude Code·Antigravity 다중 provider로 확장**하기 위한 설계안입니다. Phase 0~2(Codex provider 구조, Antigravity, 다중 provider UI·알림)는 구현되었고 **Phase 3(Claude Code)이 남아 있습니다**(§10). 제품 경계·원칙과의 관계는 [PROJECT_DIRECTION](./PROJECT_DIRECTION.md)을 따릅니다. 구현이 진행되면 각 단계에서 소스·테스트가 최종 기준이 되고, 이 문서는 그에 맞춰 갱신합니다.
+이 문서는 QuotaPacer를 **Codex 전용에서 Codex·Claude Code·Antigravity 다중 provider로 확장**하기 위한 설계안입니다. Phase 0~3이 모두 구현되었습니다(Codex provider 구조, Antigravity, 다중 provider UI·알림, Claude Code OAuth와 statusLine 브리지, §10). 아래 설계 중 구현에서 바뀐 부분은 해당 절에 반영했습니다. 제품 경계·원칙과의 관계는 [PROJECT_DIRECTION](./PROJECT_DIRECTION.md)을 따릅니다. 구현이 진행되면 각 단계에서 소스·테스트가 최종 기준이 되고, 이 문서는 그에 맞춰 갱신합니다.
 
 설계는 GPT-6.2-Sol·Gemini 4 Neon 에이전트와의 2라운드 토의와 Phase 0 로컬 실측으로 수렴한 결과입니다. 실측치는 2026-11-29 기준 로컬 환경(Windows 11, `codex`/`claude 2.1.332`/`agy 1.5.19`, Claude Team 플랜 계정)에서 확인했습니다.
 
@@ -24,7 +24,8 @@
 
 ### 2.1 Claude Code — OAuth 기본 경로
 
-- 요청: `GET https://api.anthropic.com/api/oauth/usage`, 헤더 `anthropic-beta: oauth-2025-04-20`, `Authorization: Bearer <token>`.
+- 요청: `GET https://api.anthropic.com/api/oauth/usage`, 헤더 `anthropic-beta: oauth-2025-04-20`, `Authorization: Bearer <token>`. Anthropic이 공개 문서로 제공하는 인터페이스가 아니므로 응답·동작이 예고 없이 바뀔 수 있다.
+- 동의: 사용자가 사용량 조회에 동의하기 전에는 워커를 띄우지 않고 토큰 파일·Keychain에 접근하지 않는다(`ConnectionState::ConsentRequired`). 요청은 고정 엔드포인트로만 보내고 리다이렉트를 따르지 않는다.
 - 토큰 출처: Windows·Linux는 `$CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)의 `.credentials.json`에서 `claudeAiOauth.accessToken`, macOS는 Keychain. **조회할 때마다 읽고 메모리에서만 사용하며 저장·로그에 남기지 않고 스스로 갱신하지 않는다.**
 - **User-Agent: `claude-cli` 형식 고정 문자열을 사용**(예: `claude-cli/2.1.332 (external, quotapacer)`). Phase 0에서 정직한 값(`QuotaPacer/0.1.0`)·Orca식(`claude-code/2.1.0`)·CLI 형식 모두 200으로 UA 필터링이 없음을 확인했으나(기록 보존), Orca와 동일한 방식을 채택한다. UA는 Claude 어댑터 상수로 격리해 정책 변경 시 한 곳만 바꾼다.
 - 오류: 401·403은 마지막 값을 유지하고 "다음 Claude 실행 때 갱신" 상태로 표시(스스로 토큰 갱신 금지). 429는 `Retry-After`를 존중하고 그동안 2차(statusLine) 값으로 대체.
@@ -60,7 +61,7 @@
 #### 2.2.3 브리지 실행 동작
 
 1. stdin 전체를 상한(예: 1MB) 내에서 버퍼에 읽는다.
-2. **원래 명령을 즉시 실행한다.** 이때 **브리지를 실행한 부모 셸 실행 파일**(Git Bash `bash.exe`, `powershell.exe`/`pwsh.exe`, `sh`/`bash` 등)을 재사용해 `-c`(PowerShell은 `-Command`)로 원래 명령을 넘긴다. Claude Code가 고른 셸을 추측하지 않고 그대로 따르므로 원래 명령의 의미가 바뀌지 않는다. 부모 셸을 알 수 없으면 플랫폼 기본값(Windows: Git Bash가 있으면 Git Bash, 없으면 PowerShell / Unix: `/bin/sh`)으로 대체한다. **[Phase 3 검증]**
+2. **원래 명령을 즉시 실행한다.** 이때 **브리지를 실행한 부모 셸 실행 파일**(Git Bash `bash.exe`, `powershell.exe`/`pwsh.exe`, `sh`/`bash` 등)을 재사용해 `-c`(PowerShell은 `-Command`)로 원래 명령을 넘긴다. Claude Code가 고른 셸을 추측하지 않고 그대로 따르므로 원래 명령의 의미가 바뀌지 않는다. 부모 셸을 알 수 없으면 플랫폼 기본값(Windows: Git Bash가 있으면 Git Bash, 없으면 PowerShell / Unix: `/bin/sh`)으로 대체한다. 구현은 부모 프로세스 체인을 최대 4단계까지 올라가며 셸을 찾는다. Windows PowerShell 5.1은 `-Command`에서 0이 아닌 네이티브 종료 코드를 1로 줄이므로, 원래 명령 뒤에 **줄을 바꿔** `if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }`를 붙여 원래 종료 코드를 보존한다(원래 명령이 주석으로 끝나도 안전). **[Phase 3 검증 완료, §10]**
 3. 자식에게 버퍼를 바이트 그대로 stdin으로 넘기고, **stdout·stderr·환경변수·작업 디렉터리는 상속**한다. 자식 출력은 브리지를 거치지 않고 Claude Code로 바로 간다. 브리지 자신은 stdout에 아무것도 쓰지 않는다.
 4. 병행해서 버퍼를 파싱하고, `rate_limits`가 있으면 허용 필드(`five_hour`/`seven_day`의 `used_percentage`·`resets_at`)와 `CLAUDE_CONFIG_DIR`(없으면 기본 경로), 브리지 버전만 현재 사용자 전용 named pipe(Windows)·Unix socket으로 보낸다. 연결 50ms·전체 100ms 상한, 실패 시 조용히 버린다. 자식 실행을 기다리게 하지 않는다.
 5. 자식의 종료 코드로 종료한다. `--sink`면 파싱·전송 후 아무것도 출력하지 않고 0으로 종료한다.
@@ -86,8 +87,9 @@
 
 #### 2.2.5 쓰기·감시·해제
 
-- **쓰기**: 사용자 동의(설정 창 "statusLine 연결") 후에만 쓴다. 첫 쓰기 전 원본을 QuotaPacer 앱 데이터 폴더에 백업한다. 읽기→수정→쓰기는 **쓰기 직전 파일 해시를 다시 비교**하고, 바뀌었으면 새로 읽어 한 번만 재판정한다. 임시 파일+원자적 교체로 쓰고, 다른 최상위 키·키 순서와 `statusLine`의 `command` 외 필드(`padding`·`refreshInterval`·`hideVimModeIndicator`)를 보존한다. `--sink`를 새로 만들 때는 `refreshInterval`을 추가하지 않는다.
-- **감시**: 파일 변경 감지와 앱 시작·주기 점검으로 판정을 갱신한다.
+- **쓰기**: 사용자 동의(설정 창 "statusLine 연결") 후에만 쓴다. 첫 쓰기 전 원본을 QuotaPacer 앱 데이터 폴더에 백업한다. 읽기→수정→쓰기는 **쓰기 직전 파일 해시를 다시 비교**하고, 바뀌었으면 새로 읽어 한 번만 재판정한다. 임시 파일+원자적 교체로 쓴다.
+- **최소 텍스트 편집**(실제 연결 QA 후 확정): JSON 전체를 다시 직렬화하지 않는다. 바이트 오프셋을 추적하는 스캐너(`bridge-protocol/src/json_edit.rs`)로 위치를 찾아 **`statusLine.command` 문자열 리터럴의 바이트 범위만** 바꾸고, 원래 리터럴 원문을 기록해 해제 때 이스케이프까지 그대로 되돌린다. `statusLine`이나 `command`가 없으면 주변 서식을 따른 조각 하나를 삽입하고 그 텍스트·위치를 기록해 해제 때 정확히 그 범위만 지운다. 파일이 없었다면 해제 때 파일을 지운다. 따라서 사용자가 손으로 편집한 서식(한 줄 배열, 빈 줄, `"key":value` 등)과 키 순서, `command` 외 필드(`padding`·`refreshInterval`·`hideVimModeIndicator`)가 그대로 남고, statusLine 외 변경이 없으면 해제 결과가 원본과 바이트 단위로 같다. 중복 키, 객체가 아닌 `statusLine`, 문자열이 아닌 `command`, 주석이 든 JSON처럼 위치가 모호하면 다시 직렬화하지 않고 **쓰기를 거부**한다.
+- **감시**: 앱 시작 시와 설정 창을 열거나 연결 동작을 할 때 판정을 갱신한다. 주기 점검과 파일 변경 감지는 v1에 넣지 않았다. 설정 창이 열려 있는 동안에는 statusLine 수신·연결 상태 변화를 이벤트로 받아 즉시 갱신한다.
 - **핑퐁 방지**: `displaced`는 자동 복구하지 않는다. 사용자가 "다시 연결"하면 그 시점의 외부 명령을 새 원래 명령으로 감싼다. 재연결 후 24시간 안에 다시 `displaced`가 되면, 다른 도구가 statusLine을 능동적으로 관리 중이라는 안내와 함께 그 도구의 체이닝 기능을 쓰거나 OAuth만 쓰도록 권한다.
 - **해제**: 현재 명령이 우리가 기록한 설치 명령과 같으면 원래 명령(또는 `--sink`였다면 `statusLine` 제거)으로 정확히 되돌린다. 우리 형태이지만 내부 원래 명령이 바뀌었으면 우리 층만 벗긴다. `nested`·`external`·`displaced`면 쓰지 않고 사용자에게 알린다.
 - **제거**: 언인스톨 훅(`installer-hooks.nsh`)에서 브리지의 `statusline --restore-all`로 모든 관리 대상 파일을 해제한다. 브리지 실행 파일이 사라진 채 명령만 남으면 statusLine 전체가 깨지므로, 앱 시작 시 경로를 점검해 `connected-stale` 복구를 수행한다.
@@ -411,7 +413,11 @@ struct UsageViewState { revision: u64, providers: Vec<ProviderUsageState> }
 - **Phase 0 (완료)**: Claude OAuth 응답·UA 필터·Team 반환 확인, Antigravity `/usage` 스키마·기간 필드·턴 미소비 확인. fixture 확보.
 - **Phase 1 (완료, `f5226a4`) — Rust 코어 + Codex 동등성**: provider 모듈·`usage_service`·공통 타입·`revision`, window id 네임스페이스, Luna Reserve 격리, settings/pace-history 마이그레이션. 기존 Codex 테스트 전부 통과 + v1→v2 이력/레거시 경로 승격 테스트.
 - **Phase 2 (완료) — Antigravity + 다중 provider UI**: 2a(`a321ded`)에서 `antigravity.rs`와 다중 provider IPC를 기존 IPC와 병행 추가하고, 2b에서 UI를 새 IPC로 전환하며 Phase 1 호환 projection·호환 동작을 제거했다. 2b는 Rust layout projection(`UsageViewState.large_layout`)을 Large 행 분류·높이의 단일 원천으로 두고, 설정 v3(provider별 알림, `displayProvider`, `largeProviderFilter`), provider 사유 코드(`UsageIssueCode`) 현지화를 포함한다. 어댑터가 있는 provider만 `ProviderId::REGISTERED`로 노출하므로 Phase 3은 Claude를 여기에 추가해 UI를 확장한다.
-- **Phase 3 — Claude**: `claude.rs` OAuth 폴러(401/403/429 처리, 관대한 파싱, UA 상수), `claude auth status --json`은 로그인·유형 판별에만 저빈도 사용(email·org 미저장). statusLine 브리지(`src-tauri/bridge`)와 체이닝 관리자(`statusline/`)를 v1에 포함한다. 착수 시 먼저 검증: Windows에서 Git Bash·PowerShell 각각으로 브리지 명령 문자열 해석(공백 경로 포함), 부모 셸 재사용, 취소 시 자식 종료, Team 플랜 statusLine의 `rate_limits` 수신 여부. 테스트: 판정 7종 fixture, 셸 문법이 섞인 원래 명령(따옴표·`&&`·파이프·환경변수 할당·여러 줄 출력)의 바이트 동일 전달과 종료 코드 보존, IPC 미수신 시 지연 없음, 쓰기 직전 동시 수정, 핑퐁 시나리오, 해제·언인스톨 복원.
+- **Phase 3 (완료) — Claude**:
+  - 3a(`5b93704`): `claude.rs` OAuth 폴러(401/403/429, 관대한 파싱, UA 상수, 리다이렉트 금지), 동의 단계(설정 v4 `oauthConsent`), Claude UI 노출, 추가 사용량 배지, 모델 범위 주간 창. 실제 토큰으로 1회 조회하는 수동 테스트 통과.
+  - 3b(`650df25`, `1549fb1`): 브리지 사이드카(Cargo 워크스페이스 `bridge`·`bridge-protocol`, `scripts/prepare-bridge.mjs`, `bundle.externalBin`), 현재 사용자 전용 IPC, newest-wins 병합·statusLine 단독 모드, 체이닝 관리자, NSIS `NSIS_HOOK_PREUNINSTALL` 복원. CI는 clippy 전에 사이드카를 만들고 `--workspace`로 검사한다.
+  - 착수 검증 실측(Windows 11): ⑴ 같은 브리지 명령 문자열을 Git Bash·PowerShell 5.1에서 실행하면 출력이 바이트까지 같고 종료 코드 42를 보존함. 공백이 든 경로는 두 셸 모두 실패해 8.3 짧은 경로를 쓴다. ⑵ 셸 고유 문법 명령이 각 부모 셸로 실행됨. ⑶ 브리지를 강제 종료하면 Job Object로 자식이 400ms 안에 끝남. ⑷ 브리지 경유 추가 지연은 중앙값 +40ms.
+  - 실제 연결 QA(사용자 승인): Orca 스크립트를 감싼 뒤에도 Orca 전송이 유지되고, **Team 플랜 statusLine에도 `rate_limits`가 와서** 동의 없이 세션 보고값이 표시됨. 해제 후 파일 끝 줄바꿈이 사라지는 결함을 발견해 최소 텍스트 편집으로 바꿨다(§2.2.5). 사용자 실제 settings.json 사본으로 왕복이 바이트 동일함을 확인.
 - **Phase 4 — 통합 검증**: typecheck·lint·test·rustfmt·clippy, Win/mac/Linux 수동 QA(동시 연결·드래그·투명도·트레이·OS 알림·다중 모니터), 문서 갱신.
 
 ## 11. 위험과 미확인
@@ -420,4 +426,8 @@ struct UsageViewState { revision: u64, providers: Vec<ProviderUsageState> }
 - **외부 statusLine 충돌**: 특정 도구를 가정하지 않는 판정·쓰기·핑퐁 방지 규칙(§2.2.4~2.2.5)으로 대응한다. 남는 위험: ⑴ statusLine을 능동적으로 재점유하는 도구와는 공존할 수 없으며(자동 재연결을 하지 않으므로 사용자 안내로 종결), ⑵ 브리지 실행 파일이 사라지면 사용자 statusLine 전체가 깨지고(앱 시작 시 점검·복구, 언인스톨 훅 해제), ⑶ 프로젝트·managed 스코프가 덮어쓰면 그 범위에서 live 값이 없다(OAuth가 계속 제공).
 - **`agy` 단발 실행 부하**: 매 호출마다 language_server 기동 → 폴링 90~180초, 단일 inflight, 타임아웃.
 - **계정 전환**: 계정 ID를 읽지 않으므로 같은 CLI 내부 계정 전환을 항상 자동 감지할 수 없음. 경로/프로파일 변경·사용자 "이력 초기화"에서 세대를 끊음.
-- **미확인**: Antigravity disabled/0% 버킷 형태·미로그인 exit code(Phase 2), Claude Team statusLine `rate_limits` 수신 여부와 Windows 셸별 브리지 명령 해석(Phase 3).
+- **미확인**:
+  - Antigravity disabled·0% 버킷의 실제 형태와 미로그인 exit code
+  - macOS·Linux 실환경 동작: Keychain JSON 읽기, Unix socket 권한, 프로세스 그룹 취소 전파, `dmg`·`appimage` 사이드카 번들
+  - Windows 설치 프로그램의 제거 시 statusLine 복원 실동작
+  - CI가 `main` 푸시와 PR에서만 돌아서, `develop` 커밋만으로는 macOS·Linux 빌드가 검증되지 않음

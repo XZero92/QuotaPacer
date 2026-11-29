@@ -2,38 +2,51 @@
 
 [한국어](README.md) | [English](README_EN.md)
 
-QuotaPacer is an unofficial cross-platform desktop app that displays the remaining usage and pace reported for the current account by Codex CLI in a compact overlay.
+QuotaPacer is an unofficial cross-platform desktop app that shows the remaining account usage and usage pace of the AI coding agents **Codex, Claude Code, and Antigravity** in a compact overlay.
 
-> This project is not an official OpenAI product. It does not read Codex credentials or tokens directly and only uses the app-server interface of a Codex CLI installation that the user has installed and signed in to.
+> This project is not an official product of OpenAI, Anthropic, or Google. How each service's usage is obtained is described under [Data and privacy](#data-and-privacy).
 
-Product principles and established technical and UX decisions are documented in the [project direction](docs/PROJECT_DIRECTION.md), which is maintained in Korean.
+Product principles and established technical and UX decisions are documented in the [project direction](docs/PROJECT_DIRECTION.md) and the [multi-provider design](docs/MULTI_PROVIDER_USAGE.md), both maintained in Korean.
 
 ![Small, Middle, and Large overlay layouts](docs/assets/overlay-modes.svg)
 
 ## Key features
 
-- An always-on-top overlay with three information densities: Small and Middle prioritize a 300-minute limit window, while Large shows every limit window actually returned
-- Observation confidence and exhaustion risk for windows shorter than 24 hours, plus plan and exhaustion comparisons for longer windows
-- Inline warnings and optional OS notifications for confirmed risks
-- Periodic and event-driven refresh, retention of the last value during disconnection, and automatic reconnection
-- Drag positioning and persistence of opacity, language, pace, and window settings
-- Optional automatic launch of QuotaPacer and its overlay at system login
-- Size, Settings, refresh, hide, and quit actions from the tray and overlay menus
-- Automatic Codex CLI discovery with direct executable selection when discovery fails
+- **An always-on-top overlay with three information densities**
+  - Small and Middle show the main limit window of the one service you choose. Middle adds a small dot when another service has a confirmed exhaustion risk.
+  - Large shows every limit window actually returned, in per-service sections with a filter.
+- **Independent service connections**
+  - Turn Codex, Claude Code, and Antigravity on or off individually. Any combination works, including no Codex.
+  - On first launch the app scans once for installed CLIs and turns on the services it finds.
+- **Forecasts and plans**
+  - Windows shorter than 24 hours show observation confidence and exhaustion risk.
+  - Longer windows compare your usage plan with the projected exhaustion.
+- **Alerts:** confirmed risks appear inline, and OS notifications can be turned on per service. Warnings confirmed at the same time for one service are bundled into a single notification.
+- **Refresh:** periodic and event-driven updates. The last value is kept while disconnected, and the app reconnects automatically.
+- **Claude Code extras**
+  - Extra usage (credits) appears only as a status badge, without amounts.
+  - An optional statusLine connection delivers live values during sessions.
+- **Controls and settings**
+  - Drag to move. Opacity, language, pace, and window settings are saved.
+  - Optionally launch at system login.
+  - The tray and overlay menus offer size, displayed service, Settings, refresh, hide, and quit.
 
 ## Runtime requirements
 
-- Codex CLI 0.144.6 or later recommended
-- Codex CLI signed in with an authentication method that supports account usage lookup (ChatGPT sign-in recommended)
+Install and sign in to the CLI of each service you want to track. CLIs for services you do not use are not needed.
 
-If Codex CLI is missing, follow the [official Codex CLI guide](https://developers.openai.com/codex/cli) and then sign in. API-key and Amazon Bedrock authentication are not supported.
+| Service     | Requirements                                                                                                                                                                                                                                                                                                |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | Codex CLI 0.144.6 or later recommended, signed in with an authentication method that supports account usage lookup (ChatGPT sign-in recommended). API-key and Amazon Bedrock authentication are not supported. Earlier versions remain usable when app-server initialization and the required methods work. |
+| Claude Code | Signed in to a Claude subscription account with the `claude` CLI. Usage is queried only after you turn on **Usage lookup consent** in Settings. API-key authentication has no subscription usage and is not supported.                                                                                      |
+| Antigravity | `agy` CLI **1.1.11 or later**, signed in to an account. Earlier versions treat the usage query as a prompt that spends quota, so they are not queried. A `GEMINI_API_KEY` connection has no account usage and is not supported.                                                                             |
 
-The CLI version is advisory. Earlier versions remain usable when app-server initialization and the required methods work correctly.
+CLIs are located through the saved path, per-service environment variables (`CODEX_CLI_PATH`, `CLAUDE_CLI_PATH`, `AGY_CLI_PATH`), `PATH`, OS-specific discovery, and default install locations, in that order. If discovery fails, choose the executable in Settings.
 
 ## Build from source
 
 - Node.js 22.13 or later and npm
-- Rust stable 1.77.2 or later
+- Rust stable (per the repository's `rust-toolchain.toml`)
 - Platform-specific [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
@@ -41,7 +54,7 @@ npm install
 npm run tauri dev
 ```
 
-Run `npm run tauri build` to create a distribution build. Linux additionally requires WebKitGTK and AppIndicator development packages.
+Run `npm run tauri build` to create a distribution build. Both commands build the Claude statusLine bridge sidecar (`quotapacer-bridge`) first. Linux additionally requires WebKitGTK and AppIndicator development packages.
 
 ## Checks
 
@@ -49,20 +62,46 @@ Run `npm run tauri build` to create a distribution build. Linux additionally req
 npm run typecheck
 npm run lint
 npm test
+npm run prepare:bridge
 cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 ```
+
+`src-tauri` is a Cargo workspace containing the app, the bridge (`bridge`), and their shared protocol (`bridge-protocol`).
 
 ## Data and privacy
 
-The app does not read or store Codex authentication tokens or account email addresses. It retains only the limit-window identifier, reset time, usage percentage, observation time, and notification state needed for forecasts in `pace-history.json` for up to 25 hours; Settings can delete this data. It also stores the CLI path and overlay display and pace settings.
+**How each service's usage is obtained**
+
+- **Codex:** the app does not read authentication tokens or account email addresses. It uses only the app-server interface of the Codex CLI you signed in to.
+- **Antigravity:** the app does not read tokens. It uses only the usage returned by `agy -p "/usage" --output-format json`, which starts no conversation and spends no quota.
+- **Claude Code:** works only after you turn on **Usage lookup consent**. The app then **reads the local Claude sign-in token** (`~/.claude/.credentials.json`, or the Keychain on macOS) **for each query and sends it only to Anthropic's usage API**.
+  - The token is never stored or logged.
+  - Token refresh is left to the Claude CLI; the app never refreshes it.
+  - This usage API is not a publicly documented Anthropic interface and may change without notice.
+  - Before consent, the token file is never accessed.
+
+**Claude statusLine connection (optional)**
+
+- `~/.claude/settings.json` is modified only when you connect from Settings.
+- A backup is taken first, and only the statusLine command string changes. Your existing statusLine command keeps running.
+- The bridge forwards only usage percentages and reset times to the app over a local channel restricted to the current user.
+- Disconnecting or uninstalling the app restores the original contents.
+- Connecting the statusLine without usage lookup consent still delivers live values during sessions.
+
+**What is stored**
+
+- `pace-history.json`: the limit-window identifier, reset time, usage percentage, observation time, and notification state needed for forecasts, kept for up to 25 hours. Settings can delete this data.
+- Settings: per-service enablement, CLI paths, consent, and notification choices, overlay display and pace settings, and the statusLine connection state with its backup.
 
 ## Platform notes
 
 - The transparent macOS window uses Tauri's private API, so the current configuration is not eligible for Mac App Store distribution.
+- On macOS, the first Claude usage query may show a Keychain access prompt.
 - Always-on-top, focus, transparency, and window positioning on Linux can vary between X11, Wayland, and desktop environments.
 - Autostart uses the operating system's login entry and must be verified with an actual login using each distribution package.
+- The Claude statusLine bridge has been verified with Git Bash and PowerShell on Windows. macOS and Linux behavior and restoration by the Windows uninstaller require manual verification on each platform.
 - OS notifications and multi-monitor and DPI behavior require manual verification on each platform.
 
 ## License
