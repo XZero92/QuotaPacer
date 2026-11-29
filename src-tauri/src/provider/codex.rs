@@ -1,4 +1,6 @@
-use crate::provider::cli_locator::{build_command, resolve_executable, CliLocatorSpec};
+use crate::provider::cli_locator::{
+    build_command, output_command, resolve_executable, spawn_command, CliLocatorSpec,
+};
 use crate::provider::{
     CliInfo, ProviderAdapter, ProviderCommand, ProviderFailure, ProviderRunContext,
     ProviderUpdateKind, RetryBackoff,
@@ -385,8 +387,8 @@ pub fn is_luna_reserve_active(windows: &[UsageWindow]) -> bool {
 }
 
 fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
-    let version_output = build_command(executable, &["--version"])
-        .output()
+    let mut version_cmd = build_command(executable, &["--version"]);
+    let version_output = output_command(&mut version_cmd, "codex --version")
         .map_err(|error| format!("Codex CLI를 실행할 수 없습니다: {error}"))?;
     if !version_output.status.success() {
         let detail = String::from_utf8_lossy(&version_output.stderr);
@@ -400,8 +402,8 @@ fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
         .trim()
         .to_string();
     let parsed = parse_codex_version(&version_text);
-    let help_output = build_command(executable, &["app-server", "--help"])
-        .output()
+    let mut help_cmd = build_command(executable, &["app-server", "--help"]);
+    let help_output = output_command(&mut help_cmd, "codex app-server --help")
         .map_err(|error| format!("Codex app-server 지원 여부를 확인할 수 없습니다: {error}"))?;
 
     Ok(CliInfo {
@@ -454,11 +456,11 @@ struct RpcProcess {
 impl RpcProcess {
     fn spawn(executable: &Path) -> Result<Self, String> {
         let mut command = build_command(executable, &["app-server", "--stdio"]);
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = spawn_command(&mut command, "codex app-server")
             .map_err(|error| format!("Codex app-server를 시작할 수 없습니다: {error}"))?;
         let stdin =
             Arc::new(Mutex::new(child.stdin.take().ok_or_else(|| {

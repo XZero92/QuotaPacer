@@ -1,4 +1,6 @@
-use crate::provider::cli_locator::{build_command, resolve_executable, CliLocatorSpec};
+use crate::provider::cli_locator::{
+    build_command, output_command, resolve_executable, spawn_command, CliLocatorSpec,
+};
 use crate::provider::{
     CliInfo, ProviderAdapter, ProviderCommand, ProviderFailure, ProviderRunContext,
     ProviderUpdateKind,
@@ -769,8 +771,7 @@ fn validate_cli(executable: &Path, working_dir: &Path) -> Result<CliInfo, String
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .current_dir(effective_working_dir(working_dir));
-    let output = command
-        .output()
+    let output = output_command(&mut command, "claude --version")
         .map_err(|_| "Claude Code CLI를 실행할 수 없습니다.".to_string())?;
     if !output.status.success() {
         return Err("Claude Code CLI 버전을 확인할 수 없습니다.".to_string());
@@ -863,7 +864,7 @@ fn run_command_with_timeout(
         .stderr(Stdio::null())
         .current_dir(effective_working_dir(working_dir));
 
-    let mut child = command.spawn()?;
+    let mut child = spawn_command(&mut command, "claude auth status")?;
     let mut stdout_pipe = child.stdout.take();
     let stdout_handle = thread::spawn(move || {
         let mut buffer = Vec::new();

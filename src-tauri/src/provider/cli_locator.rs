@@ -1,9 +1,58 @@
 use crate::usage::UsageIssueCode;
 use std::env;
+use std::io;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Output};
+use std::thread;
+use std::time::Duration;
+
+/// Bounded backoff for transient Linux `ETXTBSY` (`ExecutableFileBusy`) errors when an
+/// executable script was just written while another thread forks a child process.
+/// 10 retries, 500ms total cap.
+const ETXTBSY_RETRY_DELAYS_MS: &[u64] = &[5, 10, 20, 40, 50, 50, 75, 75, 75, 100];
+
+fn retry_on_executable_busy_with<T, F, S>(mut op: F, mut sleep_fn: S) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+    S: FnMut(Duration),
+{
+    for &delay_ms in ETXTBSY_RETRY_DELAYS_MS {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                sleep_fn(Duration::from_millis(delay_ms));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    op()
+}
+
+fn log_command_exec_error(context: &str, error: &io::Error) {
+    eprintln!(
+        "[QuotaPacer] {context} process execution failed (kind={:?}, os_code={:?})",
+        error.kind(),
+        error.raw_os_error()
+    );
+}
+
+pub fn spawn_command(command: &mut Command, context: &str) -> io::Result<Child> {
+    let result = retry_on_executable_busy_with(|| command.spawn(), thread::sleep);
+    if let Err(ref error) = result {
+        log_command_exec_error(context, error);
+    }
+    result
+}
+
+pub fn output_command(command: &mut Command, context: &str) -> io::Result<Output> {
+    let result = retry_on_executable_busy_with(|| command.output(), thread::sleep);
+    if let Err(ref error) = result {
+        log_command_exec_error(context, error);
+    }
+    result
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CliLocatorError {
@@ -92,9 +141,8 @@ pub fn executable_rank(path: &Path) -> u8 {
 fn platform_locator(binary_name: &str) -> Option<PathBuf> {
     let mut command = Command::new("where.exe");
     hide_console_window(&mut command);
-    command
-        .arg(binary_name)
-        .output()
+    command.arg(binary_name);
+    output_command(&mut command, "cli_locator where.exe")
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -114,9 +162,9 @@ fn platform_locator(binary_name: &str) -> Option<PathBuf> {
 fn platform_locator(binary_name: &str) -> Option<PathBuf> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let lookup = format!("command -v {binary_name}");
-    Command::new(shell)
-        .args(["-lc", lookup.as_str()])
-        .output()
+    let mut command = Command::new(shell);
+    command.args(["-lc", lookup.as_str()]);
+    output_command(&mut command, "cli_locator shell lookup")
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -211,5 +259,112 @@ mod tests {
         assert!(error.message.contains("존재하지 않습니다"));
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn retries_only_executable_file_busy_up_to_cap_and_returns_other_errors_immediately() {
+        let mut attempts = 0usize;
+        let mut slept = Vec::new();
+        let value = retry_on_executable_busy_with(
+            || {
+                attempts += 1;
+                if attempts <= 3 {
+                    Err(io::Error::new(
+                        io::ErrorKind::ExecutableFileBusy,
+                        "text file busy",
+                    ))
+                } else {
+                    Ok("recovered")
+                }
+            },
+            |delay| slept.push(delay),
+        )
+        .unwrap();
+        assert_eq!(value, "recovered");
+        assert_eq!(attempts, 4);
+        assert_eq!(
+            slept,
+            ETXTBSY_RETRY_DELAYS_MS[..3]
+                .iter()
+                .map(|&ms| Duration::from_millis(ms))
+                .collect::<Vec<_>>()
+        );
+
+        let mut non_busy_attempts = 0usize;
+        let mut non_busy_slept = Vec::new();
+        let non_busy_err = retry_on_executable_busy_with(
+            || -> io::Result<()> {
+                non_busy_attempts += 1;
+                Err(io::Error::new(io::ErrorKind::NotFound, "missing binary"))
+            },
+            |delay| non_busy_slept.push(delay),
+        )
+        .unwrap_err();
+        assert_eq!(non_busy_err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(non_busy_attempts, 1);
+        assert!(non_busy_slept.is_empty());
+
+        let mut exhausted_attempts = 0usize;
+        let mut exhausted_slept = Vec::new();
+        let exhausted_err = retry_on_executable_busy_with(
+            || -> io::Result<()> {
+                exhausted_attempts += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::ExecutableFileBusy,
+                    "still busy",
+                ))
+            },
+            |delay| exhausted_slept.push(delay),
+        )
+        .unwrap_err();
+        assert_eq!(exhausted_err.kind(), io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(exhausted_attempts, ETXTBSY_RETRY_DELAYS_MS.len() + 1);
+        assert_eq!(exhausted_slept.len(), ETXTBSY_RETRY_DELAYS_MS.len());
+        let total_wait: Duration = exhausted_slept.into_iter().sum();
+        assert_eq!(total_wait, Duration::from_millis(500));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retries_real_linux_etxtbsy_until_writer_fd_closes() {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::PermissionsExt;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "quota-pacer-etxtbsy-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-busy-cli.sh");
+        fs::write(&script, "#!/bin/sh\necho etxtbsy-ok\n").unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+
+        let writer = OpenOptions::new().write(true).open(&script).unwrap();
+        let immediate_error = build_command(&script, &[])
+            .output()
+            .expect_err("exec while writer fd is open must fail with ETXTBSY on Linux");
+        assert_eq!(immediate_error.kind(), io::ErrorKind::ExecutableFileBusy);
+
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            drop(writer);
+        });
+
+        let mut command = build_command(&script, &[]);
+        let output = output_command(&mut command, "linux etxtbsy test")
+            .expect("output_command should recover after writer fd closes");
+        releaser.join().unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "etxtbsy-ok");
+
+        let _ = fs::remove_dir_all(dir);
     }
 }
