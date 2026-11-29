@@ -296,12 +296,19 @@ trait ProviderAdapter: Send + Sync + 'static {
 
 provider는 서로 독립적이며, **Codex 없이 다른 provider만으로도 앱이 동작한다.** 어느 provider의 CLI 미설치·로그인 필요·오류도 앱 전체를 막지 않고 그 provider의 `ConnectionState`로만 표시한다.
 
-| 상황                                                   | Codex                                 | Antigravity                                         | Claude Code                                            |
-| ------------------------------------------------------ | ------------------------------------- | --------------------------------------------------- | ------------------------------------------------------ |
-| 기존 사용자 업그레이드(provider 설정 없는 v1 settings) | `enabled: true`(현재 동작 보존)       | `false`                                             | `false`                                                |
-| 신규 설치 첫 실행                                      | CLI가 탐지되면 `true`, 아니면 `false` | `false`(탐지돼도 주기적 CLI 실행이 생기므로 opt-in) | `false`(OAuth 토큰 읽기 동의가 필요하므로 항상 opt-in) |
+**기본 활성 상태는 스캔이 먼저 정한다.** 다중 provider 버전을 처음 실행할 때(신규 설치와 기존 사용자 업그레이드 모두) 앱이 세 provider를 한 번 스캔하고, **발견한 provider는 켜고, 발견하지 못한 provider는 꺼 둔 채 사용자가 직접 켜게 한다.**
 
-- 첫 실행에서 탐지된 CLI는 설정 창에 "연결 가능"으로 안내하고, 사용자가 켜면 활성화한다.
+| provider    | "발견" 기준(§4.2 CLI 탐지 순서)                 | 발견 시                                      | 미발견 시 |
+| ----------- | ----------------------------------------------- | -------------------------------------------- | --------- |
+| Codex       | `codex` 실행 파일 탐지 + app-server 호환성 확인 | `enabled: true`                              | `false`   |
+| Antigravity | `agy` 실행 파일 탐지                            | `enabled: true`                              | `false`   |
+| Claude Code | `claude` 실행 파일 탐지                         | `enabled: true`, 단 상태는 `ConsentRequired` | `false`   |
+
+- **Claude는 켜져도 동의 전에는 토큰을 읽지 않는다.** OAuth 토큰 조회는 사용자 옵트인 원칙([PROJECT_DIRECTION](./PROJECT_DIRECTION.md) 인증 정보 취급 원칙)을 따르므로, 탐지로 켜진 Claude는 `ConsentRequired` 상태로 시작하고 사용자가 한 번 동의(Large 섹션 상태 행 또는 설정 창)하면 조회를 시작한다. 동의 전까지 토큰 파일은 존재 여부도 확인하지 않는다.
+- statusLine 브리지는 외부 설정 파일을 쓰므로 스캔으로 자동 설치하지 않는다. 사용자가 설정 창에서 "statusLine 연결"을 눌러야 한다(§2.2.5).
+- 기존 사용자 업그레이드에서 저장된 Codex 실행 파일 경로(`codexExecutable`)가 있으면, 스캔 결과와 관계없이 Codex를 켠 상태로 유지한다(현재 동작 보존).
+- 스캔은 **첫 실행에 한 번만** 활성 상태를 정한다. 이후 새로 설치된 CLI는 자동으로 켜지 않고, 설정 창을 열 때 다시 탐지해 "발견됨 · 켜기"로 안내한다. 사용자가 끈 provider를 다시 켜지 않는다.
+- 스캔으로 켜진 provider도 OS 알림은 기본 꺼짐(§8)이다.
 - 활성화된 provider가 하나도 없으면 오버레이는 오류가 아니라 안내 상태("설정에서 서비스를 연결하세요" + 설정 열기)를 보여준다. 현재의 전역 CLI 오류 화면은 이 안내 상태와 provider별 상태로 대체된다.
 
 ### 4.5 Luna Reserve 격리
@@ -315,7 +322,7 @@ YAGNI 기준으로 합의한 최소 집합(2라운드 D4). Rust serde camelCase 
 ```rust
 enum ProviderId { Codex, ClaudeCode, Antigravity }
 enum ConnectionState {
-    Disabled, Starting, WaitingForSession, Ready, Stale, NoLimits,
+    Disabled, ConsentRequired, Starting, WaitingForSession, Ready, Stale, NoLimits,
     CliMissing, CliUnsupported, LoginRequired, UnsupportedAuth, UnsupportedPlan, Error,
 }
 enum UsageWindowRole { Regular, FallbackReserve }
@@ -368,7 +375,7 @@ struct UsageViewState { revision: u64, providers: Vec<ProviderUsageState> }
 - **Small(152×56)·Middle(280×72)**: 사용자가 고른 provider 하나만 고정 표시, 자동 전환 없음. 전환은 `⋯`·우클릭·트레이·키보드. 다른 활성 provider에 **확정된 소진 위험**이 있으면 Middle 구석에 **클릭 불가 경고점 1개**(tooltip/aria-label로 provider 식별)만 표시 — 드래그 우선과 충돌하지 않도록 클릭 핸들러를 두지 않는다.
 - **Large(360px 폭)**: 활성 provider ≥2일 때만 헤더 아래 필터 바(`전체 | Codex | Claude | AGY`, 32px)와 provider별 섹션 헤더(28px, provider명+최신성)를 노출. 1개면 기존 밀도 유지. 높이 = 외곽16 + 헤더48 + 필터(0|32) + 섹션(28×N) + 행 합, **최대 520px**(모니터 작업영역도 상한), 초과 시 내부 스크롤. 행 높이: 단기 80, 장기 176, 표시전용 56, 폴백 48/56, 소진 44, 오류/대기 배너 52.
 - **Rust `overlay_dimensions`와 React 행 분류를 하나의 layout projection으로 공유**해 높이 드리프트를 막는다(현재 두 곳에 중복).
-- **설정 창**: "서비스 연결" 섹션 — provider별 활성화 스위치, 상태 배지(탐지됨+버전/미설치/로그인 필요/세션 대기/플랜 미지원), 실행 파일 경로 선택·자동 탐지 복귀. Claude는 OAuth 옵트인 동의, 그리고 프로필별 statusLine 상태(§2.2.4의 판정, 마지막 수신 시각, 디코딩한 원래 명령)와 연결·다시 연결·해제 버튼. Antigravity는 CLI 로그인 안내. 저장 성공 후에만 워커 활성/재시작 적용.
+- **설정 창**: "서비스 연결" 섹션 — provider별 활성화 스위치, 상태 배지(탐지됨+버전/미설치/동의 필요/로그인 필요/세션 대기/플랜 미지원), 실행 파일 경로 선택·자동 탐지 복귀, 첫 실행 이후 새로 발견된 CLI의 "발견됨 · 켜기" 안내. Claude는 OAuth 옵트인 동의(스캔으로 켜진 경우 `ConsentRequired` 해제), 그리고 프로필별 statusLine 상태(§2.2.4의 판정, 마지막 수신 시각, 디코딩한 원래 명령)와 연결·다시 연결·해제 버튼. Antigravity는 CLI 로그인 안내. 저장 성공 후에만 워커 활성/재시작 적용.
 - **트레이·컨텍스트 메뉴**: `표시 대상 ▸`(자동+provider 목록), `새로고침`은 활성 provider 병렬.
 
 ## 7. Pace 일반화

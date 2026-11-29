@@ -102,6 +102,7 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 Codex에 더해 Claude Code와 Antigravity의 계정 사용량을 같은 오버레이에서 추적·표시하는 방향이 확정되었습니다. 수집 경로·구조·타입·UI·구현 단계는 [다중 provider 설계 문서](./MULTI_PROVIDER_USAGE.md)에 정리했으며, 아직 구현되지 않았습니다. 핵심 결정은 다음과 같습니다.
 
 - provider는 서로 독립적이며, Codex 없이 다른 provider만으로도 앱이 동작합니다. 연결 실패는 해당 provider의 상태로만 표시합니다.
+- 기본 활성 상태는 첫 실행 때 앱이 세 provider를 한 번 스캔해 정합니다. 발견한 provider는 켜고, 발견하지 못한 provider는 사용자가 직접 켭니다. 이후에는 새로 설치된 CLI를 자동으로 켜지 않습니다.
 - Claude Code는 공식 OAuth 사용량 API(`/api/oauth/usage`)를 기본 수집 경로로 사용하고, statusLine 브리지를 v1에 포함하는 2차 경로로 둡니다. statusLine 브리지는 특정 도구에 의존하지 않는 범용 체이닝 구조로 기존 statusLine 명령과 공존합니다. 사용자는 OAuth 경로의 정책 위험을 수용하기로 결정했습니다.
 - Claude의 추가 사용량(크레딧·지출)은 기본 한도와 분리해 금액 없이 상태 배지로만 표시하고, 페이스·알림 대상에서 제외합니다. 모델별 주간 한도는 응답에 있을 때만 일반 제한 창으로 표시합니다.
 - Antigravity는 공식 `agy -p "/usage" --output-format json`을 사용하고 비공식 내부 경로는 쓰지 않습니다.
@@ -129,7 +130,7 @@ Windows에서는 네이티브 `.exe`와 npm의 `.cmd`·`.bat`, PowerShell `.ps1`
 
 - **Codex**: 인증 토큰과 계정 이메일을 읽거나 전달하지 않습니다. `account/read`의 계정 유형은 인증 가능 여부 판단에만 사용합니다. API Key 인증을 ChatGPT 계정 사용량 조회로 오인하지 않습니다. 계정과 rate-limit bucket의 `planType` 불일치는 오류로 취급하지 않습니다.
 - **Antigravity**: 토큰을 직접 읽지 않고 공식 CLI(`agy`)의 로그인에 위임합니다.
-- **Claude Code (예외, 사용자 옵트인)**: 공식 OAuth 사용량 API 조회를 위해 로컬 OAuth 토큰(`~/.claude/.credentials.json` 또는 Keychain)을 **조회할 때마다 읽어 Anthropic에만 전송**합니다. 토큰을 디스크·로그에 저장하거나 스스로 갱신하지 않습니다. 이 경로는 기본으로 꺼져 있고 사용자가 명시적으로 켤 때만 동작하며, 사용자가 그 정책 위험을 수용한다는 전제에서 허용합니다. 로그인·인증 유형 판별에 쓰는 `claude auth status --json`에서도 로그인 여부·인증 방식만 취하고 이메일·조직 정보는 즉시 버립니다.
+- **Claude Code (예외, 사용자 옵트인)**: 공식 OAuth 사용량 API 조회를 위해 로컬 OAuth 토큰(`~/.claude/.credentials.json` 또는 Keychain)을 **조회할 때마다 읽어 Anthropic에만 전송**합니다. 토큰을 디스크·로그에 저장하거나 스스로 갱신하지 않습니다. 첫 실행 스캔으로 Claude가 켜지더라도 토큰 조회는 사용자가 명시적으로 동의한 뒤에만 시작하며, 동의 전에는 토큰 파일에 접근하지 않습니다. 사용자가 그 정책 위험을 수용한다는 전제에서 허용합니다. 로그인·인증 유형 판별에 쓰는 `claude auth status --json`에서도 로그인 여부·인증 방식만 취하고 이메일·조직 정보는 즉시 버립니다.
 
 ### 저장을 최소화한다
 
