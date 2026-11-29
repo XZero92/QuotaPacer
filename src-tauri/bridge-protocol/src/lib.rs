@@ -335,18 +335,29 @@ pub fn default_ipc_endpoint() -> String {
     }
     #[cfg(unix)]
     {
-        let base = env::var_os("XDG_RUNTIME_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
-                let hash = fnv1a_64(user.as_bytes());
-                env::temp_dir().join(format!("quotapacer-{hash:08x}"))
-            });
-        base.join("quotapacer")
-            .join("claude-statusline.sock")
-            .to_string_lossy()
-            .into_owned()
+        if let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())
+        {
+            return PathBuf::from(runtime_dir)
+                .join("quotapacer")
+                .join("sl.sock")
+                .to_string_lossy()
+                .into_owned();
+        }
+        let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
+        let hash = fnv1a_64(user.as_bytes()) as u32;
+        let candidate = env::temp_dir()
+            .join(format!("qp-{hash:08x}"))
+            .join("sl.sock");
+        // Keep socket path well below macOS's 104-byte `sockaddr_un.sun_path` limit.
+        if candidate.as_os_str().len() < 100 {
+            candidate.to_string_lossy().into_owned()
+        } else {
+            PathBuf::from("/tmp")
+                .join(format!("qp-{hash:08x}"))
+                .join("sl.sock")
+                .to_string_lossy()
+                .into_owned()
+        }
     }
 }
 

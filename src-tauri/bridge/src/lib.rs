@@ -520,11 +520,13 @@ impl Drop for ChildLifecycleGuard {
 fn attach_child_lifecycle_guard(child: &Child) -> Option<ChildLifecycleGuard> {
     let pgid = child.id() as libc::c_int;
     ACTIVE_CHILD_PGID.store(pgid, std::sync::atomic::Ordering::SeqCst);
+    let handler =
+        (forward_cancel_signal as extern "C" fn(libc::c_int)) as *const () as libc::sighandler_t;
     // SAFETY: Installing an async-signal-safe signal handler forwarding termination to `-pgid`.
     unsafe {
-        libc::signal(libc::SIGTERM, forward_cancel_signal as usize);
-        libc::signal(libc::SIGINT, forward_cancel_signal as usize);
-        libc::signal(libc::SIGHUP, forward_cancel_signal as usize);
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGHUP, handler);
     }
     Some(ChildLifecycleGuard)
 }
@@ -646,11 +648,94 @@ fn send_ipc_bytes(endpoint: &str, payload: &[u8]) -> bool {
 
 #[cfg(unix)]
 fn send_ipc_bytes(endpoint: &str, payload: &[u8]) -> bool {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
+
     let started = Instant::now();
-    let Ok(mut stream) = UnixStream::connect(endpoint) else {
+    let connect_deadline = started + IPC_CONNECT_TIMEOUT;
+
+    let path_bytes = endpoint.as_bytes();
+    // SAFETY: Zero-initializing `sockaddr_un` and populating a NUL-terminated path within bounds.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if path_bytes.is_empty() || path_bytes.len() >= addr.sun_path.len() || path_bytes.contains(&0) {
         return false;
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &src) in addr.sun_path.iter_mut().zip(path_bytes.iter()) {
+        *dst = src as libc::c_char;
+    }
+
+    // SAFETY: Creating a local Unix domain stream socket; immediately wrapped in `UnixStream` so it always closes on drop.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return false;
+    }
+    let mut stream = unsafe { UnixStream::from_raw_fd(fd) };
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+
+    let addr_len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: Non-blocking connect to our bounded, NUL-terminated `sockaddr_un`.
+    let connect_res = unsafe {
+        libc::connect(
+            stream.as_raw_fd(),
+            (&addr as *const libc::sockaddr_un).cast::<libc::sockaddr>(),
+            addr_len,
+        )
     };
+    if connect_res != 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINPROGRESS) && err.raw_os_error() != Some(libc::EAGAIN)
+        {
+            return false;
+        }
+        loop {
+            let remaining_ms = connect_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as libc::c_int;
+            if remaining_ms <= 0 {
+                return false;
+            }
+            let mut pfd = libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: Waiting up to `remaining_ms` within `IPC_CONNECT_TIMEOUT` for socket writability.
+            let polled = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+            if polled < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return false;
+            }
+            if polled == 0 {
+                return false;
+            }
+            let mut so_err: libc::c_int = 0;
+            let mut so_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: Reading pending `SO_ERROR` after non-blocking connect completion.
+            let opt_res = unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_ERROR,
+                    (&mut so_err as *mut libc::c_int).cast(),
+                    &mut so_len,
+                )
+            };
+            if opt_res != 0 || so_err != 0 {
+                return false;
+            }
+            break;
+        }
+    }
+
+    if stream.set_nonblocking(false).is_err() {
+        return false;
+    }
     let remaining = IPC_TOTAL_TIMEOUT.saturating_sub(started.elapsed());
     if remaining.is_zero() {
         return false;

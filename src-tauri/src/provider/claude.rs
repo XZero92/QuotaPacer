@@ -1835,10 +1835,14 @@ process.exit(1);
         }
         #[cfg(unix)]
         {
-            env::temp_dir()
+            let tag = label.bytes().fold(0u32, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(b))
+            });
+            PathBuf::from("/tmp")
                 .join(format!(
-                    "quotapacer-claude-test-{label}-{}-{nonce}.sock",
-                    std::process::id()
+                    "qp-c-{}-{tag:06x}-{:08x}.sock",
+                    std::process::id(),
+                    (nonce & 0xffff_ffff) as u32
                 ))
                 .to_string_lossy()
                 .into_owned()

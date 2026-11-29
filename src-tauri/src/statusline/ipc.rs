@@ -388,6 +388,8 @@ fn start_unix_socket_server(
             while !shutdown_for_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On macOS/BSD, accepted sockets inherit O_NONBLOCK from a non-blocking listener.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                         let mut payload = Vec::new();
                         let mut oversized = false;
@@ -448,10 +450,14 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            std::env::temp_dir()
+            let tag = label.bytes().fold(0u32, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(u32::from(b))
+            });
+            std::path::PathBuf::from("/tmp")
                 .join(format!(
-                    "quotapacer-test-{label}-{}-{nonce}.sock",
-                    std::process::id()
+                    "qp-i-{}-{tag:06x}-{:08x}.sock",
+                    std::process::id(),
+                    (nonce & 0xffff_ffff) as u32
                 ))
                 .to_string_lossy()
                 .into_owned()
