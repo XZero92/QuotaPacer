@@ -562,7 +562,7 @@ fn send_ipc_bytes(endpoint: &str, payload: &[u8]) -> bool {
     };
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
     let started = Instant::now();
     let connect_deadline = started + IPC_CONNECT_TIMEOUT;
@@ -636,6 +636,12 @@ fn send_ipc_bytes(endpoint: &str, payload: &[u8]) -> bool {
                 if wait == WAIT_OBJECT_0 {
                     unsafe { GetOverlappedResult(handle, &overlapped, &mut written, 0) != 0 }
                 } else {
+                    // Cancel pending overlapped write and wait for kernel completion before
+                    // stack `overlapped` and `event` are released.
+                    unsafe {
+                        CancelIo(handle);
+                        let _ = GetOverlappedResult(handle, &overlapped, &mut written, 1);
+                    }
                     false
                 }
             } else {
