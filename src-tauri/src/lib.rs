@@ -5,8 +5,7 @@ mod usage;
 mod usage_service;
 
 use pace::{PaceService, PaceViewState};
-use provider::codex::CodexAdapter;
-use provider::{CliInfo, ProviderAdapter};
+use provider::CliInfo;
 use serde::{Deserialize, Serialize};
 use settings::{
     validate_overlay_opacity, EditableSettings, Language, LargePlanVisualization,
@@ -341,6 +340,11 @@ fn get_usage_state(state: State<'_, AppState>) -> LegacyUsageViewState {
 }
 
 #[tauri::command]
+fn get_usage_view(state: State<'_, AppState>) -> UsageViewState {
+    state.usage.state()
+}
+
+#[tauri::command]
 fn get_pace_state(state: State<'_, AppState>) -> PaceViewState {
     state.pace.state()
 }
@@ -368,7 +372,9 @@ fn refresh_usage(state: State<'_, AppState>) {
 #[tauri::command]
 fn set_codex_executable(path: String, state: State<'_, AppState>) -> Result<CliInfo, String> {
     let explicit_path = PathBuf::from(path);
-    let cli = CodexAdapter.inspect_cli(Some(explicit_path.clone()))?;
+    let cli = state
+        .usage
+        .inspect_cli(ProviderId::Codex, Some(explicit_path.clone()))?;
     state.settings.set_codex_executable(Some(explicit_path))?;
     state.usage.config_changed(ProviderId::Codex);
     Ok(cli)
@@ -387,6 +393,44 @@ fn clear_codex_executable(state: State<'_, AppState>) -> Result<(), String> {
     // Phase 1 호환 동작: 자동 탐지 복귀는 꺼진 Codex를 다시 켜고 워커를 재조정한다.
     state.settings.set_codex_executable(None)?;
     state.usage.config_changed(ProviderId::Codex);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_provider_enabled(
+    provider: ProviderId,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.settings.set_provider_enabled(provider, enabled)?;
+    state.usage.config_changed(provider);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_provider_executable(
+    provider: ProviderId,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<CliInfo, String> {
+    let explicit_path = PathBuf::from(path);
+    let cli = state
+        .usage
+        .inspect_cli(provider, Some(explicit_path.clone()))?;
+    state
+        .settings
+        .set_provider_executable(provider, Some(explicit_path))?;
+    state.usage.config_changed(provider);
+    Ok(cli)
+}
+
+#[tauri::command]
+fn clear_provider_executable(
+    provider: ProviderId,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.settings.set_provider_executable(provider, None)?;
+    state.usage.config_changed(provider);
     Ok(())
 }
 
@@ -702,7 +746,12 @@ pub fn run() {
                 settings.clone(),
                 config_dir.join("pace-history.json"),
             );
-            let usage = UsageService::start(app.handle().clone(), settings.clone(), pace.clone());
+            let usage = UsageService::start(
+                app.handle().clone(),
+                settings.clone(),
+                pace.clone(),
+                config_dir,
+            );
             app.manage(AppState {
                 usage,
                 pace,
@@ -727,6 +776,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_usage_state,
+            get_usage_view,
             get_pace_state,
             get_language,
             clear_pace_history,
@@ -735,6 +785,9 @@ pub fn run() {
             set_codex_executable,
             get_codex_executable_preference,
             clear_codex_executable,
+            set_provider_enabled,
+            set_provider_executable,
+            clear_provider_executable,
             get_overlay_size,
             begin_settings_session,
             preview_overlay_opacity,
@@ -1197,7 +1250,7 @@ mod tests {
         OverlayAppearancePhase, OverlayAppearancePreviewController, OverlayMenuPosition,
     };
     use crate::settings::{LargePlanVisualization, OverlaySize};
-    use crate::usage::{Freshness, ProviderId, UsageWindow, UsageWindowRole};
+    use crate::usage::{Freshness, ProviderId, ScopeKind, UsageWindow, UsageWindowRole};
     use tauri::{PhysicalPosition, PhysicalSize};
 
     fn appearance(
@@ -1214,6 +1267,7 @@ mod tests {
         UsageWindow {
             id: format!("codex/{id}"),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::Regular,
             used_percent: Some(0.0),
@@ -1229,6 +1283,7 @@ mod tests {
         UsageWindow {
             id: format!("codex/{id}"),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: Some("gpt-reserve".to_string()),
             role: UsageWindowRole::FallbackReserve,
             used_percent: Some(0.0),

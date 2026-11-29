@@ -50,6 +50,13 @@ pub enum ConnectionState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ScopeKind {
+    Account,
+    ModelGroup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum UsageWindowRole {
     Regular,
     FallbackReserve,
@@ -67,6 +74,7 @@ pub enum Freshness {
 pub struct UsageWindow {
     pub id: String,
     pub provider: ProviderId,
+    pub scope: ScopeKind,
     pub scope_label: Option<String>,
     pub role: UsageWindowRole,
     pub used_percent: Option<f64>,
@@ -403,6 +411,7 @@ mod tests {
         let regular = UsageWindow {
             id: namespaced_window_id(ProviderId::Codex, "codex:primary"),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::Regular,
             used_percent: Some(40.0),
@@ -440,6 +449,7 @@ mod tests {
                 UsageWindow {
                     id: regular_id.clone(),
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: None,
                     role: UsageWindowRole::Regular,
                     used_percent: Some(100.0),
@@ -452,6 +462,7 @@ mod tests {
                 UsageWindow {
                     id: reserve_id.clone(),
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: Some("gpt-reserve".to_string()),
                     role: UsageWindowRole::FallbackReserve,
                     used_percent: Some(10.0),
@@ -534,6 +545,7 @@ mod tests {
                 UsageWindow {
                     id: missing_id.clone(),
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: None,
                     role: UsageWindowRole::Regular,
                     used_percent: None,
@@ -546,6 +558,7 @@ mod tests {
                 UsageWindow {
                     id: nan_id,
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: None,
                     role: UsageWindowRole::Regular,
                     used_percent: Some(f64::NAN),
@@ -558,6 +571,7 @@ mod tests {
                 UsageWindow {
                     id: out_of_range_id,
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: None,
                     role: UsageWindowRole::Regular,
                     used_percent: Some(150.0),
@@ -570,6 +584,7 @@ mod tests {
                 UsageWindow {
                     id: valid_id.clone(),
                     provider: ProviderId::Codex,
+                    scope: ScopeKind::Account,
                     scope_label: None,
                     role: UsageWindowRole::Regular,
                     used_percent: Some(35.0),
@@ -595,5 +610,66 @@ mod tests {
             legacy.featured_window_id.as_deref(),
             Some(valid_id.as_str())
         );
+    }
+
+    #[test]
+    fn multi_provider_usage_view_serializes_expected_camel_case_shape() {
+        let view = UsageViewState {
+            revision: 7,
+            providers: vec![
+                ProviderUsageState::successful(
+                    ProviderId::Codex,
+                    vec![UsageWindow {
+                        id: "codex/codex:primary".to_string(),
+                        provider: ProviderId::Codex,
+                        scope: ScopeKind::Account,
+                        scope_label: None,
+                        role: UsageWindowRole::Regular,
+                        used_percent: Some(40.0),
+                        remaining_percent: Some(60.0),
+                        window_duration_mins: Some(300),
+                        resets_at: Some(2_000_000),
+                        freshness: Freshness::Confirmed,
+                        observed_at: Some(1_000_000),
+                    }],
+                    false,
+                    Some("codex/codex:primary".to_string()),
+                    1_000_000,
+                    None,
+                ),
+                ProviderUsageState::successful(
+                    ProviderId::Antigravity,
+                    vec![UsageWindow {
+                        id: "antigravity/gemini-5h".to_string(),
+                        provider: ProviderId::Antigravity,
+                        scope: ScopeKind::ModelGroup,
+                        scope_label: Some("Gemini Models".to_string()),
+                        role: UsageWindowRole::Regular,
+                        used_percent: Some(22.5),
+                        remaining_percent: Some(77.5),
+                        window_duration_mins: Some(300),
+                        resets_at: Some(2_000_000),
+                        freshness: Freshness::Confirmed,
+                        observed_at: Some(1_000_000),
+                    }],
+                    false,
+                    Some("antigravity/gemini-5h".to_string()),
+                    1_000_000,
+                    None,
+                ),
+            ],
+        };
+
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["revision"], 7);
+        assert_eq!(json["providers"][0]["provider"], "codex");
+        assert_eq!(json["providers"][0]["windows"][0]["scope"], "account");
+        assert_eq!(json["providers"][1]["provider"], "antigravity");
+        assert_eq!(json["providers"][1]["windows"][0]["scope"], "modelGroup");
+        assert_eq!(
+            json["providers"][1]["windows"][0]["scopeLabel"],
+            "Gemini Models"
+        );
+        assert_eq!(json["providers"][1]["windows"][0]["remainingPercent"], 77.5);
     }
 }

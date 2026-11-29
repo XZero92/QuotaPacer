@@ -1,13 +1,16 @@
 use crate::pace::PaceService;
+use crate::provider::antigravity::AntigravityAdapter;
 use crate::provider::codex::CodexAdapter;
 use crate::provider::{
-    ProviderAdapter, ProviderCommand, ProviderRunContext, ProviderUpdate, ProviderUpdateKind,
+    CliInfo, ProviderAdapter, ProviderCommand, ProviderRunContext, ProviderUpdate,
+    ProviderUpdateKind,
 };
 use crate::settings::SettingsStore;
 use crate::usage::{
     ConnectionState, LegacyUsageViewState, ProviderId, ProviderUsageState, UsageViewState,
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -136,6 +139,7 @@ impl UsageAggregator {
 pub struct UsageService {
     state: Arc<Mutex<UsageViewState>>,
     events: Sender<AggregatorEvent>,
+    adapters: Arc<HashMap<ProviderId, Arc<dyn ProviderAdapter>>>,
 }
 
 enum ServiceCommand {
@@ -150,13 +154,21 @@ enum AggregatorEvent {
 }
 
 impl UsageService {
-    pub fn start(app: AppHandle, settings: SettingsStore, pace: PaceService) -> Self {
-        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+    pub fn start(
+        app: AppHandle,
+        settings: SettingsStore,
+        pace: PaceService,
+        working_dir: PathBuf,
+    ) -> Self {
+        let mut adapter_map: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
         let codex: Arc<dyn ProviderAdapter> = Arc::new(CodexAdapter);
-        adapters.insert(codex.id(), codex);
+        adapter_map.insert(codex.id(), codex);
+        let antigravity: Arc<dyn ProviderAdapter> = Arc::new(AntigravityAdapter::new(working_dir));
+        adapter_map.insert(antigravity.id(), antigravity);
+        let adapters = Arc::new(adapter_map);
 
         let (events, receiver) = mpsc::channel();
-        let core = AggregatorCore::new(settings, adapters, events.clone());
+        let core = AggregatorCore::new(settings, adapters.clone(), events.clone());
         let state = Arc::new(Mutex::new(core.snapshot()));
 
         let runtime = AggregatorRuntime {
@@ -171,7 +183,23 @@ impl UsageService {
             .spawn(move || runtime.run(receiver))
             .expect("failed to start usage aggregator");
 
-        Self { state, events }
+        Self {
+            state,
+            events,
+            adapters,
+        }
+    }
+
+    pub fn inspect_cli(
+        &self,
+        provider: ProviderId,
+        explicit: Option<PathBuf>,
+    ) -> Result<CliInfo, String> {
+        let adapter = self
+            .adapters
+            .get(&provider)
+            .ok_or_else(|| format!("아직 지원하지 않는 provider입니다: {}", provider.as_str()))?;
+        adapter.inspect_cli(explicit)
     }
 
     pub fn state(&self) -> UsageViewState {
@@ -215,7 +243,7 @@ impl UsageService {
 
 struct AggregatorCore {
     settings: SettingsStore,
-    adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>>,
+    adapters: Arc<HashMap<ProviderId, Arc<dyn ProviderAdapter>>>,
     aggregator: UsageAggregator,
     workers: HashMap<ProviderId, Sender<ProviderCommand>>,
     event_tx: Sender<AggregatorEvent>,
@@ -224,7 +252,7 @@ struct AggregatorCore {
 impl AggregatorCore {
     fn new(
         settings: SettingsStore,
-        adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>>,
+        adapters: Arc<HashMap<ProviderId, Arc<dyn ProviderAdapter>>>,
         event_tx: Sender<AggregatorEvent>,
     ) -> Self {
         let initial_providers = ProviderId::ALL
@@ -382,9 +410,10 @@ impl AggregatorRuntime {
     fn publish(&self, next_state: UsageViewState) {
         let legacy = next_state.to_legacy_codex_view();
         if let Ok(mut shared) = self.shared_state.lock() {
-            *shared = next_state;
+            *shared = next_state.clone();
         }
         let _ = self.app.emit("usage://state-changed", legacy);
+        let _ = self.app.emit("usage://view-changed", next_state);
     }
 }
 
@@ -392,36 +421,60 @@ impl AggregatorRuntime {
 mod tests {
     use super::*;
     use crate::provider::{CliInfo, ProviderFailure};
-    use crate::usage::{namespaced_window_id, Freshness, UsageWindow, UsageWindowRole};
+    use crate::usage::{namespaced_window_id, Freshness, ScopeKind, UsageWindow, UsageWindowRole};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    struct FakeCodexAdapter {
+    struct FakeProviderAdapter {
+        provider: ProviderId,
         inspect_ok: bool,
+        inspect_count: Arc<AtomicUsize>,
         run_count: Arc<AtomicUsize>,
         refresh_count: Arc<AtomicUsize>,
+        last_executable: Arc<Mutex<Option<PathBuf>>>,
         refresh_notified: Mutex<Sender<()>>,
     }
 
-    impl FakeCodexAdapter {
-        fn new(inspect_ok: bool) -> (Arc<Self>, Arc<AtomicUsize>, Arc<AtomicUsize>, Receiver<()>) {
+    struct FakeAdapterHandles {
+        adapter: Arc<FakeProviderAdapter>,
+        inspect_count: Arc<AtomicUsize>,
+        run_count: Arc<AtomicUsize>,
+        refresh_count: Arc<AtomicUsize>,
+        last_executable: Arc<Mutex<Option<PathBuf>>>,
+        refresh_rx: Receiver<()>,
+    }
+
+    impl FakeAdapterHandles {
+        fn new(provider: ProviderId, inspect_ok: bool) -> Self {
+            let inspect_count = Arc::new(AtomicUsize::new(0));
             let run_count = Arc::new(AtomicUsize::new(0));
             let refresh_count = Arc::new(AtomicUsize::new(0));
+            let last_executable = Arc::new(Mutex::new(None));
             let (refresh_tx, refresh_rx) = mpsc::channel();
-            let adapter = Arc::new(Self {
+            let adapter = Arc::new(FakeProviderAdapter {
+                provider,
                 inspect_ok,
+                inspect_count: inspect_count.clone(),
                 run_count: run_count.clone(),
                 refresh_count: refresh_count.clone(),
+                last_executable: last_executable.clone(),
                 refresh_notified: Mutex::new(refresh_tx),
             });
-            (adapter, run_count, refresh_count, refresh_rx)
+            Self {
+                adapter,
+                inspect_count,
+                run_count,
+                refresh_count,
+                last_executable,
+                refresh_rx,
+            }
         }
     }
 
-    impl ProviderAdapter for FakeCodexAdapter {
+    impl ProviderAdapter for FakeProviderAdapter {
         fn id(&self) -> ProviderId {
-            ProviderId::Codex
+            self.provider
         }
 
         fn resolve_executable(&self, _explicit: Option<&Path>) -> Result<PathBuf, ProviderFailure> {
@@ -432,12 +485,13 @@ mod tests {
         }
 
         fn inspect_cli(&self, _explicit: Option<PathBuf>) -> Result<CliInfo, String> {
+            self.inspect_count.fetch_add(1, Ordering::SeqCst);
             if self.inspect_ok {
                 Ok(CliInfo {
-                    path: "fake-codex".to_string(),
-                    version: "0.144.6".to_string(),
+                    path: format!("fake-{}", self.provider.as_str()),
+                    version: "1.5.19".to_string(),
                     meets_recommended_version: true,
-                    app_server_supported: true,
+                    app_server_supported: self.provider == ProviderId::Codex,
                 })
             } else {
                 Err("missing".to_string())
@@ -446,6 +500,9 @@ mod tests {
 
         fn run(&self, mut ctx: ProviderRunContext) {
             self.run_count.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut last) = self.last_executable.lock() {
+                *last = ctx.executable_path.clone();
+            }
             let _ = ctx.emit(ProviderUpdateKind::Connecting);
             while let Ok(command) = ctx.commands.recv() {
                 match command {
@@ -477,6 +534,7 @@ mod tests {
         UsageWindow {
             id: namespaced_window_id(ProviderId::Codex, id),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::Regular,
             used_percent: Some(used_percent),
@@ -619,11 +677,11 @@ mod tests {
     fn disabled_codex_returning_to_auto_detection_re_enables_and_reconciles_worker() {
         let path = unique_settings_path("auto-detect-reenables");
         let settings = SettingsStore::load(path.clone());
-        let (adapter, run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let codex = FakeAdapterHandles::new(ProviderId::Codex, false);
         let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
-        adapters.insert(ProviderId::Codex, adapter);
+        adapters.insert(ProviderId::Codex, codex.adapter);
         let (event_tx, event_rx) = mpsc::channel();
-        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
 
         // First-run scan fails -> Codex is disabled and no worker is running.
         let scan_updates = core.run_initial_scans();
@@ -636,7 +694,7 @@ mod tests {
                 .connection,
             ConnectionState::Disabled
         );
-        assert_eq!(run_count.load(Ordering::SeqCst), 0);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 0);
 
         // Returning to automatic detection re-enables Codex and reconciles its worker.
         settings.set_codex_executable(None).unwrap();
@@ -656,7 +714,7 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 1);
 
         core.handle_shutdown();
         let _ = std::fs::remove_file(path);
@@ -666,15 +724,15 @@ mod tests {
     fn disabled_codex_refresh_re_enables_and_reconciles_worker() {
         let path = unique_settings_path("refresh-reenables");
         let settings = SettingsStore::load(path.clone());
-        let (adapter, run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let codex = FakeAdapterHandles::new(ProviderId::Codex, false);
         let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
-        adapters.insert(ProviderId::Codex, adapter);
+        adapters.insert(ProviderId::Codex, codex.adapter);
         let (event_tx, event_rx) = mpsc::channel();
-        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
 
         core.run_initial_scans();
         assert!(!settings.provider(ProviderId::Codex).enabled);
-        assert_eq!(run_count.load(Ordering::SeqCst), 0);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 0);
 
         // Phase 1 compat: refreshing while Codex is disabled re-enables it and starts the worker.
         let next_state = core.handle_refresh().expect("should reconcile Codex");
@@ -692,7 +750,7 @@ mod tests {
                 ..
             }))
         ));
-        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 1);
 
         let reloaded = SettingsStore::load(path.clone());
         assert!(reloaded.provider(ProviderId::Codex).enabled);
@@ -706,16 +764,16 @@ mod tests {
     fn enabled_codex_refresh_only_sends_refresh_without_modifying_settings() {
         let path = unique_settings_path("refresh-enabled-no-settings-write");
         let settings = SettingsStore::load(path.clone());
-        let (adapter, run_count, refresh_count, refresh_rx) = FakeCodexAdapter::new(true);
+        let codex = FakeAdapterHandles::new(ProviderId::Codex, true);
         let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
-        adapters.insert(ProviderId::Codex, adapter);
+        adapters.insert(ProviderId::Codex, codex.adapter);
         let (event_tx, event_rx) = mpsc::channel();
-        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
 
         core.run_initial_scans();
         assert!(settings.provider(ProviderId::Codex).enabled);
         assert!(event_rx.recv_timeout(Duration::from_secs(2)).is_ok());
-        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 1);
 
         let settings_before = std::fs::read_to_string(&path).unwrap();
         // Remove the file to prove `handle_refresh` does not rewrite settings when already enabled.
@@ -723,9 +781,12 @@ mod tests {
 
         let state_change = core.handle_refresh();
         assert!(state_change.is_none());
-        assert!(refresh_rx.recv_timeout(Duration::from_secs(2)).is_ok());
-        assert_eq!(refresh_count.load(Ordering::SeqCst), 1);
-        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert!(codex
+            .refresh_rx
+            .recv_timeout(Duration::from_secs(2))
+            .is_ok());
+        assert_eq!(codex.refresh_count.load(Ordering::SeqCst), 1);
+        assert_eq!(codex.run_count.load(Ordering::SeqCst), 1);
         assert!(!path.exists());
         assert!(settings_before.contains(r#""enabled": true"#));
 
@@ -736,12 +797,12 @@ mod tests {
     fn pending_initial_scan_starts_in_starting_state_until_aggregator_scans() {
         let path = unique_settings_path("pending-initial-scan-starting");
         let settings = SettingsStore::load(path.clone());
-        let (adapter, _run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let codex = FakeAdapterHandles::new(ProviderId::Codex, false);
         let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
-        adapters.insert(ProviderId::Codex, adapter);
+        adapters.insert(ProviderId::Codex, codex.adapter);
         let (event_tx, _event_rx) = mpsc::channel();
 
-        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
         // Before background initial scan runs, Codex displays Starting rather than Disabled.
         assert_eq!(
             core.snapshot()
@@ -766,6 +827,158 @@ mod tests {
         );
         assert!(settings.provider(ProviderId::Codex).initial_scan_completed);
         assert!(!settings.provider(ProviderId::Codex).enabled);
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn antigravity_initial_scan_runs_once_for_pending_v2_settings_and_never_rescans() {
+        for detected in [true, false] {
+            let path = unique_settings_path(&format!("agy-initial-scan-{detected}"));
+            let phase1_v2 = r#"{
+                "schemaVersion": 2,
+                "providers": {
+                    "codex": {
+                        "enabled": true,
+                        "executablePath": null,
+                        "initialScanCompleted": true
+                    },
+                    "claude_code": {
+                        "enabled": false,
+                        "executablePath": null,
+                        "initialScanCompleted": false
+                    },
+                    "antigravity": {
+                        "enabled": false,
+                        "executablePath": null,
+                        "initialScanCompleted": false
+                    }
+                }
+            }"#;
+            std::fs::write(&path, phase1_v2).unwrap();
+
+            let settings = SettingsStore::load(path.clone());
+            let codex = FakeAdapterHandles::new(ProviderId::Codex, false);
+            let agy = FakeAdapterHandles::new(ProviderId::Antigravity, detected);
+            let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+            adapters.insert(ProviderId::Codex, codex.adapter);
+            adapters.insert(ProviderId::Antigravity, agy.adapter);
+            let (event_tx, _event_rx) = mpsc::channel();
+            let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
+
+            // Pending Antigravity scan shows Starting before scan executes.
+            assert_eq!(
+                core.snapshot()
+                    .provider(ProviderId::Antigravity)
+                    .unwrap()
+                    .connection,
+                ConnectionState::Starting
+            );
+
+            core.run_initial_scans();
+            assert_eq!(codex.inspect_count.load(Ordering::SeqCst), 0);
+            assert_eq!(agy.inspect_count.load(Ordering::SeqCst), 1);
+            assert_eq!(settings.provider(ProviderId::Antigravity).enabled, detected);
+            assert!(
+                settings
+                    .provider(ProviderId::Antigravity)
+                    .initial_scan_completed
+            );
+            assert!(
+                !settings
+                    .provider(ProviderId::ClaudeCode)
+                    .initial_scan_completed
+            );
+            assert_eq!(
+                core.workers.contains_key(&ProviderId::Antigravity),
+                detected
+            );
+            core.handle_shutdown();
+
+            // Reloading persisted v2 settings must not re-scan Antigravity.
+            let reloaded = SettingsStore::load(path.clone());
+            let agy_reload = FakeAdapterHandles::new(ProviderId::Antigravity, !detected);
+            let mut reload_adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+            reload_adapters.insert(ProviderId::Antigravity, agy_reload.adapter);
+            let (reload_tx, _reload_rx) = mpsc::channel();
+            let mut reload_core =
+                AggregatorCore::new(reloaded.clone(), Arc::new(reload_adapters), reload_tx);
+            reload_core.run_initial_scans();
+
+            assert_eq!(agy_reload.inspect_count.load(Ordering::SeqCst), 0);
+            assert_eq!(reloaded.provider(ProviderId::Antigravity).enabled, detected);
+            reload_core.handle_shutdown();
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn provider_enable_disable_and_executable_changes_reconcile_worker_and_state() {
+        let path = unique_settings_path("provider-ipc-reconcile");
+        let settings = SettingsStore::load(path.clone());
+        let agy = FakeAdapterHandles::new(ProviderId::Antigravity, false);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::Antigravity, agy.adapter);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
+
+        // Initial scan disables Antigravity.
+        core.run_initial_scans();
+        assert!(!settings.provider(ProviderId::Antigravity).enabled);
+        assert_eq!(agy.run_count.load(Ordering::SeqCst), 0);
+
+        // Enable Antigravity -> worker starts.
+        settings
+            .set_provider_enabled(ProviderId::Antigravity, true)
+            .unwrap();
+        let enabled_state = core.reconcile_provider(ProviderId::Antigravity);
+        assert_eq!(
+            enabled_state
+                .provider(ProviderId::Antigravity)
+                .unwrap()
+                .connection,
+            ConnectionState::Starting
+        );
+        assert!(core.workers.contains_key(&ProviderId::Antigravity));
+        assert!(event_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(agy.run_count.load(Ordering::SeqCst), 1);
+
+        // Set explicit executable path -> worker restarts with new path.
+        let custom_path = PathBuf::from(r"C:\custom\agy.exe");
+        settings
+            .set_provider_executable(ProviderId::Antigravity, Some(custom_path.clone()))
+            .unwrap();
+        core.reconcile_provider(ProviderId::Antigravity);
+        assert!(event_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(agy.run_count.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *agy.last_executable.lock().unwrap(),
+            Some(custom_path.clone())
+        );
+
+        // Clear executable path -> path cleared and worker restarts with None.
+        settings
+            .set_provider_executable(ProviderId::Antigravity, None)
+            .unwrap();
+        core.reconcile_provider(ProviderId::Antigravity);
+        assert!(event_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(agy.run_count.load(Ordering::SeqCst), 3);
+        assert_eq!(*agy.last_executable.lock().unwrap(), None);
+
+        // Disable Antigravity -> worker stops and state transitions to Disabled.
+        settings
+            .set_provider_enabled(ProviderId::Antigravity, false)
+            .unwrap();
+        let disabled_state = core.reconcile_provider(ProviderId::Antigravity);
+        assert!(!core.workers.contains_key(&ProviderId::Antigravity));
+        assert_eq!(
+            disabled_state
+                .provider(ProviderId::Antigravity)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
 
         core.handle_shutdown();
         let _ = std::fs::remove_file(path);

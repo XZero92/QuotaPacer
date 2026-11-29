@@ -1,3 +1,4 @@
+pub mod antigravity;
 pub mod cli_locator;
 pub mod codex;
 

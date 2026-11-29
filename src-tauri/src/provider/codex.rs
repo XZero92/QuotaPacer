@@ -5,7 +5,7 @@ use crate::provider::{
 };
 use crate::usage::{
     compare_windows, namespaced_window_id, unix_timestamp, ConnectionState, Freshness, ProviderId,
-    UsageWindow, UsageWindowRole,
+    ScopeKind, UsageWindow, UsageWindowRole,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -335,6 +335,7 @@ fn to_usage_window(
     UsageWindow {
         id: namespaced_window_id(ProviderId::Codex, &local_id),
         provider: ProviderId::Codex,
+        scope: ScopeKind::Account,
         scope_label,
         role,
         used_percent: Some(f64::from(used_percent)),

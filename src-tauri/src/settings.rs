@@ -348,6 +348,38 @@ impl SettingsStore {
         Ok(())
     }
 
+    pub fn set_provider_enabled(&self, provider: ProviderId, enabled: bool) -> Result<(), String> {
+        let mut value = self
+            .value
+            .lock()
+            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
+        let mut next = value.clone();
+        let target = next.providers.get_mut(provider);
+        target.enabled = enabled;
+        target.initial_scan_completed = true;
+        self.save_locked(&next)?;
+        *value = next;
+        Ok(())
+    }
+
+    pub fn set_provider_executable(
+        &self,
+        provider: ProviderId,
+        path: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let mut value = self
+            .value
+            .lock()
+            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
+        let mut next = value.clone();
+        next.providers.get_mut(provider).executable_path = path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        self.save_locked(&next)?;
+        *value = next;
+        Ok(())
+    }
+
     pub fn enable_provider(&self, provider: ProviderId) -> Result<bool, String> {
         let mut value = self
             .value

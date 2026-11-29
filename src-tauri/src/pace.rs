@@ -939,6 +939,12 @@ fn advance_alerts_with_language(
     if !provider.enabled || provider.connection == ConnectionState::Stale {
         return Vec::new();
     }
+    // Phase 2a: 전역 os_notifications_enabled는 Codex 전용으로 유지한다.
+    // provider별 알림 설정(§8)은 Phase 2b에서 도입하며, 그 전까지 비-Codex provider의 OS 알림은 보내지 않는다.
+    // !notifications_enabled 분기보다 먼저 반환해 Codex의 진행 중인 확인 상태를 지우지 않는다.
+    if provider.provider != ProviderId::Codex {
+        return Vec::new();
+    }
     if !notifications_enabled {
         runtime.alert_confirmations.clear();
         return Vec::new();
@@ -1172,11 +1178,13 @@ fn window_duration_label(duration_minutes: Option<i64>, language: Language) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::ScopeKind;
 
     fn weekly_window(used_percent: i32, resets_at: i64) -> UsageWindow {
         UsageWindow {
             id: "codex/codex:weekly".to_string(),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::Regular,
             used_percent: Some(f64::from(used_percent)),
@@ -1223,6 +1231,7 @@ mod tests {
         UsageWindow {
             id: format!("codex/codex:{duration_minutes}m"),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::Regular,
             used_percent: Some(f64::from(used_percent)),
@@ -1252,6 +1261,7 @@ mod tests {
         let reserve = UsageWindow {
             id: "codex/gpt-reserve:primary".to_string(),
             provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
             scope_label: None,
             role: UsageWindowRole::FallbackReserve,
             used_percent: Some(10.0),
@@ -2380,6 +2390,107 @@ mod tests {
         assert_eq!(history.samples[0].window_id, "antigravity/gemini-5h");
         assert_eq!(history.samples[0].used_percent, 22.4);
         assert_eq!(history.alerts[0].window_id, "claude_code/five_hour");
+    }
+
+    #[test]
+    fn antigravity_windows_compute_pace_but_suppress_os_notifications_without_affecting_codex() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let codex_window = UsageWindow {
+            observed_at: Some(as_of),
+            ..weekly_window(60, resets_at)
+        };
+        let agy_window = UsageWindow {
+            id: "antigravity/gemini-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Gemini Models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(80.0),
+            remaining_percent: Some(20.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let codex_provider = ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![codex_window.clone()],
+            fallback_active: false,
+            featured_window_id: Some(codex_window.id),
+            last_successful_at: Some(as_of),
+            error_message: None,
+        };
+        let agy_provider = ProviderUsageState {
+            provider: ProviderId::Antigravity,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![agy_window.clone()],
+            fallback_active: false,
+            featured_window_id: Some(agy_window.id.clone()),
+            last_successful_at: Some(as_of),
+            error_message: None,
+        };
+        let usage = UsageViewState {
+            revision: 1,
+            providers: vec![codex_provider.clone(), agy_provider.clone()],
+        };
+        let mut runtime = PaceRuntime::default();
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &agy_provider,
+            as_of
+        ));
+        assert_eq!(runtime.history.samples[0].window_id, agy_window.id);
+
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        let agy_pace = view
+            .windows
+            .iter()
+            .find(|window| window.window_id == "antigravity/gemini-weekly")
+            .unwrap();
+        assert_eq!(agy_pace.status, PaceStatus::ExhaustionRisk);
+        assert_eq!(agy_pace.forecast_confidence, ForecastConfidence::Confirmed);
+        assert_eq!(
+            view.updated_at_by_provider.get(&ProviderId::Antigravity),
+            Some(&as_of)
+        );
+
+        // Start Codex pending confirmation at t = as_of.
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &codex_provider,
+            &view,
+            true,
+            Language::Ko,
+        )
+        .is_empty());
+
+        // Antigravity must emit zero OS notifications across repeated confirmed observations,
+        // and must not disturb Codex's pending alert confirmation.
+        let mut agy_later = agy_provider.clone();
+        agy_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            true,
+            Language::Ko,
+        )
+        .is_empty());
+        assert!(
+            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko,)
+                .is_empty()
+        );
+
+        // Codex still confirms and notifies cleanly after 60s.
+        let mut codex_later = codex_provider;
+        codex_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let codex_notifications =
+            advance_alerts_with_language(&mut runtime, &codex_later, &view, true, Language::Ko);
+        assert_eq!(codex_notifications.len(), 1);
     }
 
     fn unique_history_test_path(label: &str) -> PathBuf {
