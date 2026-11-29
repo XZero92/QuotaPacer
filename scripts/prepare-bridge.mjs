@@ -8,9 +8,38 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
 const manifestPath = path.join(repoRoot, "src-tauri", "Cargo.toml");
 const binariesDir = path.join(repoRoot, "src-tauri", "binaries");
+const SIDECAR_BIN_NAME = "quotapacer-bridge";
+const BRIDGE_PACKAGE_NAME = "quotapacer-bridge-cli";
 
 const isRelease =
   process.argv.includes("--release") || process.env.RELEASE === "1";
+
+function assertNoSidecarPackageCollision() {
+  const raw = execFileSync(
+    "cargo",
+    [
+      "metadata",
+      "--no-deps",
+      "--format-version",
+      "1",
+      "--manifest-path",
+      manifestPath,
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  const metadata = JSON.parse(raw);
+  const colliding = (metadata.packages ?? []).find(
+    (pkg) => pkg.name === SIDECAR_BIN_NAME,
+  );
+  if (colliding) {
+    throw new Error(
+      `Cargo workspace package "${colliding.name}" collides with sidecar binary name "${SIDECAR_BIN_NAME}". ` +
+        `Under Cargo 1.100+ build-dir layout, tauri-build copies the sidecar into target/<profile>/build/${SIDECAR_BIN_NAME}, ` +
+        `which conflicts with the package build directory on macOS/Linux. Rename the package (e.g. "${BRIDGE_PACKAGE_NAME}") ` +
+        `while keeping [[bin]] name = "${SIDECAR_BIN_NAME}".`,
+    );
+  }
+}
 
 function detectTargetTriple() {
   const fromEnv =
@@ -30,6 +59,8 @@ function detectTargetTriple() {
   return hostLine.slice("host:".length).trim();
 }
 
+assertNoSidecarPackageCollision();
+
 const targetTriple = detectTargetTriple();
 const isWindowsTarget = targetTriple.includes("windows");
 const exeSuffix = isWindowsTarget ? ".exe" : "";
@@ -39,9 +70,9 @@ const cargoArgs = [
   "--manifest-path",
   manifestPath,
   "--package",
-  "quotapacer-bridge",
+  BRIDGE_PACKAGE_NAME,
   "--bin",
-  "quotapacer-bridge",
+  SIDECAR_BIN_NAME,
 ];
 if (isRelease) {
   cargoArgs.push("--release");
@@ -63,14 +94,14 @@ const builtBinary = process.env.TAURI_ENV_TARGET_TRIPLE
       "target",
       targetTriple,
       profileDir,
-      `quotapacer-bridge${exeSuffix}`,
+      `${SIDECAR_BIN_NAME}${exeSuffix}`,
     )
   : path.join(
       repoRoot,
       "src-tauri",
       "target",
       profileDir,
-      `quotapacer-bridge${exeSuffix}`,
+      `${SIDECAR_BIN_NAME}${exeSuffix}`,
     );
 
 if (!fs.existsSync(builtBinary)) {
@@ -80,7 +111,7 @@ if (!fs.existsSync(builtBinary)) {
 fs.mkdirSync(binariesDir, { recursive: true });
 const destination = path.join(
   binariesDir,
-  `quotapacer-bridge-${targetTriple}${exeSuffix}`,
+  `${SIDECAR_BIN_NAME}-${targetTriple}${exeSuffix}`,
 );
 fs.copyFileSync(builtBinary, destination);
 if (!isWindowsTarget) {

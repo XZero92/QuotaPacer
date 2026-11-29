@@ -1,5 +1,9 @@
 [package]
-name = "quotapacer-bridge"
+# Keep the Cargo package name distinct from the `quotapacer-bridge` sidecar binary name:
+# under Cargo 1.100+'s build-dir layout, `tauri-build` copies the sidecar to
+# `target/<profile>/build/quotapacer-bridge`, which collides with a package directory
+# of the same name on macOS and Linux.
+name = "quotapacer-bridge-cli"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
