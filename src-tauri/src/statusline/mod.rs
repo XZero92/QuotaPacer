@@ -7,8 +7,8 @@ use quotapacer_bridge_protocol::{
     default_stable_bridge_path, effective_claude_config_dir, format_bridge_path_for_command,
     load_state_file, normalize_config_dir, parse_bridge_command, parse_json_bytes,
     plan_statusline_connect, plan_statusline_restore, save_state_file, write_file_atomically,
-    ManagedProfileRecord, RestoreAction, RestoreOutcome, StatusLineStateFile, BRIDGE_BINARY_STEM,
-    BRIDGE_VERSION,
+    ManagedProfileRecord, RestoreAction, RestoreOutcome, StatusLineIpcIssue, StatusLineStateFile,
+    BRIDGE_BINARY_STEM, BRIDGE_VERSION,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -45,6 +45,7 @@ pub struct StatusLineProfileView {
     pub current_command: Option<String>,
     pub ping_pong_detected: bool,
     pub last_received_at: Option<i64>,
+    pub ipc_issue: Option<StatusLineIpcIssue>,
 }
 
 type StatusLineChangeCallback = Arc<dyn Fn(&StatusLineManager) + Send + Sync>;
@@ -57,6 +58,7 @@ pub struct StatusLineManager {
     bridge_source_override: Option<PathBuf>,
     profiles_override: Option<Vec<PathBuf>>,
     last_received_by_config_dir: Arc<Mutex<HashMap<String, i64>>>,
+    ipc_issue: Arc<Mutex<Option<StatusLineIpcIssue>>>,
     write_lock: Arc<Mutex<()>>,
     on_change: Option<StatusLineChangeCallback>,
 }
@@ -77,6 +79,7 @@ impl StatusLineManager {
             bridge_source_override: None,
             profiles_override: None,
             last_received_by_config_dir: Arc::new(Mutex::new(HashMap::new())),
+            ipc_issue: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
             on_change: None,
         }
@@ -111,9 +114,30 @@ impl StatusLineManager {
             bridge_source_override: Some(bridge_source),
             profiles_override: Some(profile_settings_paths),
             last_received_by_config_dir: Arc::new(Mutex::new(HashMap::new())),
+            ipc_issue: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
             on_change: None,
         }
+    }
+
+    pub fn set_ipc_issue(&self, issue: Option<StatusLineIpcIssue>) {
+        let changed = if let Ok(mut guard) = self.ipc_issue.lock() {
+            if *guard != issue {
+                *guard = issue;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.notify_changed();
+        }
+    }
+
+    fn current_ipc_issue(&self) -> Option<StatusLineIpcIssue> {
+        self.ipc_issue.lock().ok().and_then(|guard| *guard)
     }
 
     fn state_file_path(&self) -> PathBuf {
@@ -538,6 +562,7 @@ impl StatusLineManager {
             .and_then(Value::as_object)
             .and_then(extract_statusline_command);
         let last_received_at = self.last_received_for_dir(&config_dir);
+        let ipc_issue = self.current_ipc_issue();
         let record = state.profiles.get(&profile_id);
 
         if let Some(reason) = detect_blocked_reason(parsed.as_ref(), &self.managed_locations) {
@@ -555,6 +580,7 @@ impl StatusLineManager {
                 current_command,
                 ping_pong_detected: false,
                 last_received_at,
+                ipc_issue,
             };
         }
 
@@ -569,6 +595,7 @@ impl StatusLineManager {
                 current_command: None,
                 ping_pong_detected: false,
                 last_received_at,
+                ipc_issue,
             };
         };
 
@@ -594,6 +621,7 @@ impl StatusLineManager {
                 current_command: Some(command),
                 ping_pong_detected: false,
                 last_received_at,
+                ipc_issue,
             };
         }
 
@@ -608,6 +636,7 @@ impl StatusLineManager {
                 current_command: Some(command),
                 ping_pong_detected: false,
                 last_received_at,
+                ipc_issue,
             };
         }
 
@@ -625,6 +654,7 @@ impl StatusLineManager {
                 current_command: Some(command),
                 ping_pong_detected,
                 last_received_at,
+                ipc_issue,
             };
         }
 
@@ -638,6 +668,7 @@ impl StatusLineManager {
             current_command: Some(command),
             ping_pong_detected: false,
             last_received_at,
+            ipc_issue,
         }
     }
 
@@ -1738,6 +1769,14 @@ mod tests {
                 (StatusLineStatus::External, Some(1_764_385_260)),
             ]
         );
+
+        manager.set_ipc_issue(Some(StatusLineIpcIssue::SocketDirInsecurePermissions));
+        assert_eq!(
+            manager.list_profiles()[0].ipc_issue,
+            Some(StatusLineIpcIssue::SocketDirInsecurePermissions)
+        );
+        manager.set_ipc_issue(None);
+        assert_eq!(manager.list_profiles()[0].ipc_issue, None);
 
         let _ = fs::remove_dir_all(root);
     }

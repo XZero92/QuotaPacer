@@ -1,4 +1,6 @@
-use quotapacer_bridge_protocol::{BridgeStatusLineMessage, MAX_IPC_MESSAGE_BYTES};
+use quotapacer_bridge_protocol::{
+    BridgeStatusLineMessage, StatusLineIpcIssue, UnixIpcError, MAX_IPC_MESSAGE_BYTES,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -15,11 +17,16 @@ pub struct StatusLineIpcServer {
 }
 
 impl StatusLineIpcServer {
-    pub fn start(endpoint: String, on_message: IpcMessageHandler) -> Result<Self, String> {
+    pub fn start(endpoint: String, on_message: IpcMessageHandler) -> Result<Self, UnixIpcError> {
         let shutdown = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         {
-            start_windows_pipe_server(endpoint, shutdown, on_message)
+            start_windows_pipe_server(endpoint, shutdown, on_message).map_err(|detail| {
+                UnixIpcError {
+                    issue: StatusLineIpcIssue::ServerStartFailed,
+                    detail,
+                }
+            })
         }
         #[cfg(unix)]
         {
@@ -359,7 +366,10 @@ fn start_unix_socket_server(
     endpoint: String,
     shutdown: Arc<AtomicBool>,
     on_message: IpcMessageHandler,
-) -> Result<StatusLineIpcServer, String> {
+) -> Result<StatusLineIpcServer, UnixIpcError> {
+    use quotapacer_bridge_protocol::{
+        prepare_secure_unix_socket_dir, remove_existing_owned_unix_socket,
+    };
     use std::fs;
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
@@ -368,15 +378,29 @@ fn start_unix_socket_server(
     use std::time::Duration;
 
     let socket_path = Path::new(&endpoint);
-    if let Some(parent) = socket_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("IPC 소켓 폴더를 생성할 수 없습니다: {error}"))?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    }
-    let _ = fs::remove_file(socket_path);
-    let listener = UnixListener::bind(socket_path)
-        .map_err(|error| format!("IPC 소켓을 열 수 없습니다: {error}"))?;
-    let _ = fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600));
+    let Some(parent) = socket_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    else {
+        return Err(UnixIpcError {
+            issue: StatusLineIpcIssue::SocketDirNotDirectory,
+            detail: format!("IPC 소켓 상위 디렉터리가 비어 있습니다: {endpoint}"),
+        });
+    };
+    prepare_secure_unix_socket_dir(parent)?;
+    remove_existing_owned_unix_socket(socket_path)?;
+
+    let listener = UnixListener::bind(socket_path).map_err(|error| UnixIpcError {
+        issue: StatusLineIpcIssue::ServerStartFailed,
+        detail: format!("IPC 소켓을 열 수 없습니다: {error}"),
+    })?;
+    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+        let _ = remove_existing_owned_unix_socket(socket_path);
+        UnixIpcError {
+            issue: StatusLineIpcIssue::SocketDirInsecurePermissions,
+            detail: format!("IPC 소켓 권한을 0600으로 설정할 수 없습니다: {error}"),
+        }
+    })?;
     let _ = listener.set_nonblocking(true);
 
     let shutdown_for_thread = shutdown.clone();
@@ -418,9 +442,12 @@ fn start_unix_socket_server(
                     Err(_) => break,
                 }
             }
-            let _ = fs::remove_file(&endpoint_for_thread);
+            let _ = remove_existing_owned_unix_socket(Path::new(&endpoint_for_thread));
         })
-        .map_err(|error| format!("IPC 수신 스레드를 시작할 수 없습니다: {error}"))?;
+        .map_err(|error| UnixIpcError {
+            issue: StatusLineIpcIssue::ServerStartFailed,
+            detail: format!("IPC 수신 스레드를 시작할 수 없습니다: {error}"),
+        })?;
 
     Ok(StatusLineIpcServer {
         shutdown,
@@ -455,10 +482,11 @@ mod tests {
             });
             std::path::PathBuf::from("/tmp")
                 .join(format!(
-                    "qp-i-{}-{tag:06x}-{:08x}.sock",
+                    "qp-i-{}-{tag:06x}-{:08x}",
                     std::process::id(),
                     (nonce & 0xffff_ffff) as u32
                 ))
+                .join("s.sock")
                 .to_string_lossy()
                 .into_owned()
         }
@@ -560,5 +588,110 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
 
         server.shutdown();
+        #[cfg(unix)]
+        {
+            if let Some(parent) = std::path::Path::new(&endpoint).parent() {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_server_enforces_directory_and_socket_security_invariants() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        use std::path::PathBuf;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = PathBuf::from("/tmp").join(format!(
+            "qp-isec-{}-{:x}",
+            std::process::id(),
+            (nonce & 0xffff_ffff) as u32
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let noop: IpcMessageHandler = Arc::new(|_| {});
+
+        // 1. Owned 0700 directory succeeds.
+        let dir_700 = root.join("d700");
+        fs::create_dir(&dir_700).unwrap();
+        fs::set_permissions(&dir_700, fs::Permissions::from_mode(0o700)).unwrap();
+        let server_700 = StatusLineIpcServer::start(
+            dir_700.join("s.sock").to_string_lossy().into_owned(),
+            noop.clone(),
+        )
+        .unwrap();
+        server_700.shutdown();
+
+        // 2. Owned 0755 directory is tightened to 0700 and succeeds.
+        let dir_755 = root.join("d755");
+        fs::create_dir(&dir_755).unwrap();
+        fs::set_permissions(&dir_755, fs::Permissions::from_mode(0o755)).unwrap();
+        let server_755 = StatusLineIpcServer::start(
+            dir_755.join("s.sock").to_string_lossy().into_owned(),
+            noop.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&dir_755).unwrap().mode() & 0o777,
+            0o700
+        );
+        server_755.shutdown();
+
+        // 3. Symlink directory is rejected.
+        let sym_dir = root.join("sym");
+        symlink(&dir_700, &sym_dir).unwrap();
+        let sym_err = StatusLineIpcServer::start(
+            sym_dir.join("s.sock").to_string_lossy().into_owned(),
+            noop.clone(),
+        )
+        .err()
+        .expect("symlink dir must fail");
+        assert_eq!(sym_err.issue, StatusLineIpcIssue::SocketDirSymlink);
+
+        // 4. 0777 directory is rejected.
+        let dir_777 = root.join("d777");
+        fs::create_dir(&dir_777).unwrap();
+        fs::set_permissions(&dir_777, fs::Permissions::from_mode(0o777)).unwrap();
+        let perm_err = StatusLineIpcServer::start(
+            dir_777.join("s.sock").to_string_lossy().into_owned(),
+            noop.clone(),
+        )
+        .err()
+        .expect("0777 dir must fail");
+        assert_eq!(
+            perm_err.issue,
+            StatusLineIpcIssue::SocketDirInsecurePermissions
+        );
+
+        // 5. Regular file at directory path is rejected without modifying it.
+        let file_dir = root.join("plain-file");
+        fs::write(&file_dir, b"keep").unwrap();
+        let file_dir_err = StatusLineIpcServer::start(
+            file_dir.join("s.sock").to_string_lossy().into_owned(),
+            noop.clone(),
+        )
+        .err()
+        .expect("regular file as dir must fail");
+        assert_eq!(
+            file_dir_err.issue,
+            StatusLineIpcIssue::SocketDirNotDirectory
+        );
+        assert_eq!(fs::read(&file_dir).unwrap(), b"keep");
+
+        // 6. Regular file at socket path is rejected WITHOUT deleting it.
+        let regular_sock = dir_700.join("not-a-socket");
+        fs::write(&regular_sock, b"preserve-me").unwrap();
+        let sock_err =
+            StatusLineIpcServer::start(regular_sock.to_string_lossy().into_owned(), noop)
+                .err()
+                .expect("regular file at socket path must fail");
+        assert_eq!(sock_err.issue, StatusLineIpcIssue::SocketPathNotOwnedSocket);
+        assert_eq!(fs::read(&regular_sock).unwrap(), b"preserve-me");
+
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -239,7 +239,7 @@ impl ProviderAdapter for ClaudeAdapter {
         // Start user-scoped IPC receiver for statusLine live updates (does not touch credentials).
         let (live_tx, live_rx) = mpsc::channel::<BridgeStatusLineMessage>();
         let statusline_for_ipc = self.statusline.clone();
-        let _ipc_server = StatusLineIpcServer::start(
+        let _ipc_server = match StatusLineIpcServer::start(
             self.effective_ipc_endpoint(),
             Arc::new(move |message| {
                 if let Some(manager) = &statusline_for_ipc {
@@ -247,8 +247,24 @@ impl ProviderAdapter for ClaudeAdapter {
                 }
                 let _ = live_tx.send(message);
             }),
-        )
-        .ok();
+        ) {
+            Ok(server) => {
+                if let Some(manager) = &self.statusline {
+                    manager.set_ipc_issue(None);
+                }
+                Some(server)
+            }
+            Err(error) => {
+                eprintln!(
+                    "[QuotaPacer] statusLine live IPC disabled ({:?}): {}",
+                    error.issue, error.detail
+                );
+                if let Some(manager) = &self.statusline {
+                    manager.set_ipc_issue(Some(error.issue));
+                }
+                None
+            }
+        };
 
         // Principle 1 (Defense in depth): Without explicit OAuth consent, NEVER access credentials,
         // NEVER invoke `claude auth status`, and NEVER call the OAuth API. Only listen for live
@@ -1840,10 +1856,11 @@ process.exit(1);
             });
             PathBuf::from("/tmp")
                 .join(format!(
-                    "qp-c-{}-{tag:06x}-{:08x}.sock",
+                    "qp-c-{}-{tag:06x}-{:08x}",
                     std::process::id(),
                     (nonce & 0xffff_ffff) as u32
                 ))
+                .join("s.sock")
                 .to_string_lossy()
                 .into_owned()
         }

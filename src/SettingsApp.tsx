@@ -27,6 +27,7 @@ import {
   type ProviderDiscoveryInfo,
   type ProviderId,
   type SettingsSession,
+  type StatusLineIpcIssue,
   type StatusLineProfileView,
   type StatusLineStatus,
 } from "./types";
@@ -339,6 +340,52 @@ function statusLineGuidance(
         language,
         "다른 도구가 QuotaPacer 브리지를 감싸고 있습니다. 연결된 상태로 간주하며 설정 파일을 수정하지 않습니다.",
         "Another tool is wrapping QuotaPacer's bridge. It is treated as connected and the settings file will not be modified.",
+      );
+    default:
+      return null;
+  }
+}
+
+function ipcIssueMessage(
+  issue: StatusLineIpcIssue | null | undefined,
+  language: Language,
+): string | null {
+  switch (issue) {
+    case "socketDirSymlink":
+      return text(
+        language,
+        "statusLine 수신 폴더가 심볼릭 링크라 보안을 위해 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled for security because the socket directory is a symbolic link. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirNotDirectory":
+      return text(
+        language,
+        "statusLine 수신 폴더 경로에 일반 파일이 있어 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because a non-directory entry occupies the socket directory path. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirWrongOwner":
+      return text(
+        language,
+        "statusLine 수신 폴더의 소유자가 현재 사용자와 달라 보안을 위해 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled for security because the socket directory is not owned by the current user. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirInsecurePermissions":
+      return text(
+        language,
+        "statusLine 수신 폴더 권한이 0700(현재 사용자 전용)이 아니어서 실시간 수신을 비활성화했습니다. 폴더 권한을 확인하거나 OAuth 조회를 이용하세요.",
+        "Live statusLine receiving is disabled because the socket directory does not have 0700 (owner-only) permissions. Check directory permissions or use OAuth polling.",
+      );
+    case "socketPathNotOwnedSocket":
+      return text(
+        language,
+        "statusLine 소켓 경로에 현재 사용자 소유의 소켓이 아닌 파일이 있어 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because the socket path is occupied by a file that is not an owned Unix socket. Other features such as OAuth polling continue to work.",
+      );
+    case "serverStartFailed":
+      return text(
+        language,
+        "statusLine 실시간 수신 통로를 열지 못해 비활성화되었습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because the local IPC listener could not be started. Other features such as OAuth polling continue to work.",
       );
     default:
       return null;
@@ -1677,6 +1724,10 @@ function SettingsApp() {
                             profile,
                             language,
                           );
+                          const ipcWarning = ipcIssueMessage(
+                            profile.ipcIssue,
+                            language,
+                          );
                           const displayedCommand =
                             profile.decodedOriginalCommand ??
                             profile.currentCommand;
@@ -1804,6 +1855,15 @@ function SettingsApp() {
                               {guidance && (
                                 <p className="statusline-guidance">
                                   {guidance}
+                                </p>
+                              )}
+
+                              {ipcWarning && (
+                                <p
+                                  className="statusline-guidance"
+                                  role="status"
+                                >
+                                  {ipcWarning}
                                 </p>
                               )}
                             </div>

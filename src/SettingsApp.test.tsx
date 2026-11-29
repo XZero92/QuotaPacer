@@ -1208,4 +1208,54 @@ describe("설정 창", () => {
       within(claudeCard).queryByText("마지막 수신: 수신 기록 없음"),
     ).not.toBeInTheDocument();
   });
+
+  it("statusLine IPC 보안 검증 실패 시 한국어·영어 안내 문구를 표시한다", async () => {
+    const profileWithIpcIssue: StatusLineProfileView = {
+      profileId: "p-ipc",
+      settingsPath: "/home/test/.claude/settings.json",
+      configDir: "/home/test/.claude",
+      status: "connected",
+      blockedReason: null,
+      decodedOriginalCommand: "node status.js",
+      currentCommand:
+        "/home/test/.local/share/QuotaPacer/bin/quotapacer-bridge statusline --chain bm9kZQ",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+      ipcIssue: "socketDirWrongOwner",
+    };
+
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve([profileWithIpcIssue]);
+      }
+      return Promise.resolve();
+    });
+
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText(
+        /소유자가 현재 사용자와 달라 보안을 위해 실시간 수신을 비활성화/,
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "표시 언어" }));
+    fireEvent.click(screen.getByRole("option", { name: "English" }));
+    expect(
+      within(claudeCard).getByText(
+        /socket directory is not owned by the current user/,
+      ),
+    ).toBeInTheDocument();
+  });
 });

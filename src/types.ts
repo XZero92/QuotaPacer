@@ -59,6 +59,14 @@ export type StatusLineStatus =
 export type BlockedReason =
   "allowManagedHooksOnly" | "managedStatusLine" | "disableAllHooks";
 
+export type StatusLineIpcIssue =
+  | "socketDirSymlink"
+  | "socketDirNotDirectory"
+  | "socketDirWrongOwner"
+  | "socketDirInsecurePermissions"
+  | "socketPathNotOwnedSocket"
+  | "serverStartFailed";
+
 export interface StatusLineProfileView {
   profileId: string;
   settingsPath: string;
@@ -69,6 +77,7 @@ export interface StatusLineProfileView {
   currentCommand: string | null;
   pingPongDetected: boolean;
   lastReceivedAt: number | null;
+  ipcIssue?: StatusLineIpcIssue | null;
 }
 
 export interface UsageWindow {

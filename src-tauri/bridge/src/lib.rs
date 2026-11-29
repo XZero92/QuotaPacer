@@ -659,6 +659,13 @@ fn send_ipc_bytes(endpoint: &str, payload: &[u8]) -> bool {
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
 
+    // Security check before connecting: parent directory must be owned by current user,
+    // non-symlink, and not group/other writable; socket path must be an owned non-symlink socket.
+    // Fail-open (returns false) so the original statusLine command is never affected.
+    if quotapacer_bridge_protocol::verify_unix_socket_client_target(endpoint).is_err() {
+        return false;
+    }
+
     let started = Instant::now();
     let connect_deadline = started + IPC_CONNECT_TIMEOUT;
 
@@ -1140,5 +1147,79 @@ mod tests {
         {
             unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_refuses_to_connect_to_symlink_or_world_writable_socket_directory_and_succeeds_in_0700(
+    ) {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::net::UnixListener;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = PathBuf::from("/tmp").join(format!(
+            "qp-bsec-{}-{:x}",
+            std::process::id(),
+            (nonce & 0xffff_ffff) as u32
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let sample_msg = BridgeStatusLineMessage {
+            schema_version: IPC_SCHEMA_VERSION,
+            bridge_version: BRIDGE_VERSION.to_string(),
+            config_dir: "/tmp/claude".to_string(),
+            observed_at: 1_764_385_200,
+            five_hour: Some(BridgeRateLimitWindow {
+                used_percentage: 25.0,
+                resets_at: Some(1_764_390_000),
+            }),
+            seven_day: None,
+        };
+
+        // 1. Owned 0700 directory succeeds.
+        let dir_700 = root.join("d700");
+        fs::create_dir(&dir_700).unwrap();
+        fs::set_permissions(&dir_700, fs::Permissions::from_mode(0o700)).unwrap();
+        let sock_700 = dir_700.join("sl.sock");
+        let listener_700 = UnixListener::bind(&sock_700).unwrap();
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = listener_700.accept().unwrap();
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            buf
+        });
+        assert!(send_ipc_message(&sock_700.to_string_lossy(), &sample_msg));
+        let received = server_thread.join().unwrap();
+        assert_eq!(
+            BridgeStatusLineMessage::from_bytes(&received),
+            Some(sample_msg.clone())
+        );
+
+        // 2. Symlink directory pointing to 0700 directory is refused.
+        let sym_dir = root.join("sym");
+        symlink(&dir_700, &sym_dir).unwrap();
+        let sock_via_sym = sym_dir.join("sl.sock");
+        let _listener_sym_target = UnixListener::bind(dir_700.join("sl2.sock")).unwrap();
+        assert!(!send_ipc_message(
+            &sym_dir.join("sl2.sock").to_string_lossy(),
+            &sample_msg
+        ));
+        assert!(!send_ipc_message(
+            &sock_via_sym.to_string_lossy(),
+            &sample_msg
+        ));
+
+        // 3. 0777 directory is refused.
+        let dir_777 = root.join("d777");
+        fs::create_dir(&dir_777).unwrap();
+        fs::set_permissions(&dir_777, fs::Permissions::from_mode(0o777)).unwrap();
+        let sock_777 = dir_777.join("sl.sock");
+        let _listener_777 = UnixListener::bind(&sock_777).unwrap();
+        assert!(!send_ipc_message(&sock_777.to_string_lossy(), &sample_msg));
+
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,9 +1,20 @@
 pub mod json_edit;
+pub mod unix_ipc;
 
 pub use json_edit::{
     plan_statusline_connect, plan_statusline_restore, scan_root_object, ConnectEditPlan,
     InsertedSlice, ObjectMemberSpan, ObjectSpan, RestoreAction, RestoreEditPlan, ScannedValueKind,
     StatusLineInstallEdit,
+};
+#[cfg(unix)]
+pub use unix_ipc::{
+    prepare_secure_unix_socket_dir, remove_existing_owned_unix_socket,
+    verify_unix_socket_client_target,
+};
+pub use unix_ipc::{
+    resolve_unix_ipc_endpoint, validate_client_dir_stat, validate_existing_socket_stat,
+    validate_server_dir_stat, validate_server_dir_strict_0700, DirCheckOutcome, DirStat,
+    SocketStat, StatusLineIpcIssue, UnixIpcError, UNIX_SOCKET_MAX_PATH_BYTES,
 };
 
 use serde::{Deserialize, Serialize};
@@ -335,29 +346,21 @@ pub fn default_ipc_endpoint() -> String {
     }
     #[cfg(unix)]
     {
-        if let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())
-        {
-            return PathBuf::from(runtime_dir)
-                .join("quotapacer")
-                .join("sl.sock")
-                .to_string_lossy()
-                .into_owned();
-        }
+        let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let xdg_state_home = env::var_os("XDG_STATE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let home = home_directory();
         let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
-        let hash = fnv1a_64(user.as_bytes()) as u32;
-        let candidate = env::temp_dir()
-            .join(format!("qp-{hash:08x}"))
-            .join("sl.sock");
-        // Keep socket path well below macOS's 104-byte `sockaddr_un.sun_path` limit.
-        if candidate.as_os_str().len() < 100 {
-            candidate.to_string_lossy().into_owned()
-        } else {
-            PathBuf::from("/tmp")
-                .join(format!("qp-{hash:08x}"))
-                .join("sl.sock")
-                .to_string_lossy()
-                .into_owned()
-        }
+        resolve_unix_ipc_endpoint(
+            xdg_runtime_dir.as_deref(),
+            xdg_state_home.as_deref(),
+            home.as_deref(),
+            &user,
+            cfg!(target_os = "macos"),
+        )
     }
 }
 
