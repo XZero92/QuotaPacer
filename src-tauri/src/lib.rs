@@ -283,6 +283,7 @@ impl SizeMenuItems {
 struct ProviderMenuItems {
     submenu: Submenu<Wry>,
     codex: CheckMenuItem<Wry>,
+    claude_code: CheckMenuItem<Wry>,
     antigravity: CheckMenuItem<Wry>,
     empty: MenuItem<Wry>,
     attached_enabled: Mutex<Option<Vec<ProviderId>>>,
@@ -293,6 +294,8 @@ impl ProviderMenuItems {
         let effective = effective_display_provider(selected, enabled);
         self.codex
             .set_checked(effective == Some(ProviderId::Codex))?;
+        self.claude_code
+            .set_checked(effective == Some(ProviderId::ClaudeCode))?;
         self.antigravity
             .set_checked(effective == Some(ProviderId::Antigravity))?;
 
@@ -313,8 +316,8 @@ impl ProviderMenuItems {
             for &provider in enabled {
                 match provider {
                     ProviderId::Codex => self.submenu.append(&self.codex)?,
+                    ProviderId::ClaudeCode => self.submenu.append(&self.claude_code)?,
                     ProviderId::Antigravity => self.submenu.append(&self.antigravity)?,
-                    ProviderId::ClaudeCode => {}
                 }
             }
         }
@@ -550,6 +553,19 @@ fn set_provider_enabled(
     state.settings.set_provider_enabled(provider, enabled)?;
     let enabled_list = enabled_providers_from_settings(&state.settings);
     let _ = menus.sync_providers(&enabled_list, state.settings.display_provider());
+    state.usage.config_changed(provider);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_provider_oauth_consent(
+    provider: ProviderId,
+    consented: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .settings
+        .set_provider_oauth_consent(provider, consented)?;
     state.usage.config_changed(provider);
     Ok(())
 }
@@ -847,6 +863,7 @@ fn save_editable_settings(
         let current = state.settings.provider(provider);
         if previous.enabled != current.enabled
             || previous.executable_path != current.executable_path
+            || previous.oauth_consent != current.oauth_consent
         {
             providers_changed = true;
             state.usage.config_changed(provider);
@@ -1029,6 +1046,7 @@ pub fn run() {
             get_provider_executable_preference,
             inspect_provider_cli,
             set_provider_enabled,
+            set_provider_oauth_consent,
             set_provider_executable,
             clear_provider_executable,
             get_overlay_size,
@@ -1060,6 +1078,12 @@ fn build_provider_submenu(
     )
     .checked(effective == Some(ProviderId::Codex))
     .build(app)?;
+    let claude_code = CheckMenuItemBuilder::with_id(
+        format!("{prefix}-provider-claude_code"),
+        ProviderId::ClaudeCode.display_name(),
+    )
+    .checked(effective == Some(ProviderId::ClaudeCode))
+    .build(app)?;
     let antigravity = CheckMenuItemBuilder::with_id(
         format!("{prefix}-provider-antigravity"),
         ProviderId::Antigravity.display_name(),
@@ -1082,10 +1106,12 @@ fn build_provider_submenu(
                 ProviderId::Codex => {
                     builder = builder.item(&codex);
                 }
+                ProviderId::ClaudeCode => {
+                    builder = builder.item(&claude_code);
+                }
                 ProviderId::Antigravity => {
                     builder = builder.item(&antigravity);
                 }
-                ProviderId::ClaudeCode => {}
             }
         }
     }
@@ -1095,6 +1121,7 @@ fn build_provider_submenu(
         ProviderMenuItems {
             submenu,
             codex,
+            claude_code,
             antigravity,
             empty,
             attached_enabled: Mutex::new(Some(enabled.to_vec())),
@@ -1283,6 +1310,9 @@ fn overlay_size_from_menu_id(id: &str) -> Option<OverlaySize> {
 fn display_provider_from_menu_id(id: &str) -> Option<ProviderId> {
     match id {
         "tray-provider-codex" | "context-provider-codex" => Some(ProviderId::Codex),
+        "tray-provider-claude_code" | "context-provider-claude_code" => {
+            Some(ProviderId::ClaudeCode)
+        }
         "tray-provider-antigravity" | "context-provider-antigravity" => {
             Some(ProviderId::Antigravity)
         }
@@ -1617,6 +1647,7 @@ mod tests {
                 connection: ConnectionState::Ready,
                 windows,
                 fallback_active,
+                extra_usage: None,
                 featured_window_id: None,
                 last_successful_at: Some(1_000_000),
                 issue_code: None,
@@ -1812,6 +1843,14 @@ mod tests {
         assert_eq!(
             display_provider_from_menu_id("tray-provider-codex"),
             Some(ProviderId::Codex)
+        );
+        assert_eq!(
+            display_provider_from_menu_id("tray-provider-claude_code"),
+            Some(ProviderId::ClaudeCode)
+        );
+        assert_eq!(
+            display_provider_from_menu_id("context-provider-claude_code"),
+            Some(ProviderId::ClaudeCode)
         );
         assert_eq!(
             display_provider_from_menu_id("context-provider-antigravity"),

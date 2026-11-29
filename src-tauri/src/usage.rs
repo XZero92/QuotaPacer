@@ -22,7 +22,7 @@ pub enum ProviderId {
 impl ProviderId {
     #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Codex, Self::ClaudeCode, Self::Antigravity];
-    pub const REGISTERED: [Self; 2] = [Self::Codex, Self::Antigravity];
+    pub const REGISTERED: [Self; 3] = [Self::Codex, Self::ClaudeCode, Self::Antigravity];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -49,6 +49,7 @@ pub fn namespaced_window_id(provider: ProviderId, local_id: &str) -> String {
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
     Disabled,
+    ConsentRequired,
     Starting,
     Ready,
     Stale,
@@ -68,9 +69,13 @@ pub enum UsageIssueCode {
     CliUnsupportedVersion,
     CliAppServerUnsupported,
     CliUsageUnsupported,
+    OAuthConsentRequired,
     LoginRequired,
     ApiKeyAuthUnsupported,
     AuthUnsupported,
+    TokenRefreshOnNextRun,
+    InsufficientScope,
+    RateLimited,
     ProcessExited,
     Timeout,
     ParseError,
@@ -83,6 +88,15 @@ pub enum UsageIssueCode {
 pub enum ScopeKind {
     Account,
     ModelGroup,
+    Model,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtraUsageStatus {
+    Active,
+    LimitReached,
+    SpendManaged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -123,6 +137,7 @@ pub struct ProviderUsageState {
     pub connection: ConnectionState,
     pub windows: Vec<UsageWindow>,
     pub fallback_active: bool,
+    pub extra_usage: Option<ExtraUsageStatus>,
     pub featured_window_id: Option<String>,
     pub last_successful_at: Option<i64>,
     pub issue_code: Option<UsageIssueCode>,
@@ -137,6 +152,7 @@ impl ProviderUsageState {
             connection: ConnectionState::Disabled,
             windows: Vec::new(),
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: None,
             last_successful_at: None,
             issue_code: None,
@@ -151,6 +167,7 @@ impl ProviderUsageState {
             connection: ConnectionState::Starting,
             windows: Vec::new(),
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: None,
             last_successful_at: None,
             issue_code: None,
@@ -158,25 +175,48 @@ impl ProviderUsageState {
         }
     }
 
+    pub fn consent_required(provider: ProviderId) -> Self {
+        Self {
+            provider,
+            enabled: true,
+            connection: ConnectionState::ConsentRequired,
+            windows: Vec::new(),
+            fallback_active: false,
+            extra_usage: None,
+            featured_window_id: None,
+            last_successful_at: None,
+            issue_code: Some(UsageIssueCode::OAuthConsentRequired),
+            error_message: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn successful(
         provider: ProviderId,
         windows: Vec<UsageWindow>,
         fallback_active: bool,
+        extra_usage: Option<ExtraUsageStatus>,
         featured_window_id: Option<String>,
         observed_at: i64,
         warning_code: Option<UsageIssueCode>,
         warning: Option<String>,
     ) -> Self {
+        let connection = if windows.is_empty() {
+            if extra_usage == Some(ExtraUsageStatus::SpendManaged) {
+                ConnectionState::Ready
+            } else {
+                ConnectionState::NoLimits
+            }
+        } else {
+            ConnectionState::Ready
+        };
         Self {
             provider,
             enabled: true,
-            connection: if windows.is_empty() {
-                ConnectionState::NoLimits
-            } else {
-                ConnectionState::Ready
-            },
+            connection,
             windows,
             fallback_active,
+            extra_usage,
             featured_window_id,
             last_successful_at: Some(observed_at),
             issue_code: warning_code,
@@ -190,7 +230,9 @@ impl ProviderUsageState {
         issue_code: UsageIssueCode,
         message: impl Into<String>,
     ) -> Self {
-        let has_last_value = !previous.windows.is_empty() && previous.last_successful_at.is_some();
+        let has_last_value = (!previous.windows.is_empty()
+            || previous.extra_usage == Some(ExtraUsageStatus::SpendManaged))
+            && previous.last_successful_at.is_some();
         let windows = if has_last_value {
             previous
                 .windows
@@ -214,6 +256,11 @@ impl ProviderUsageState {
             },
             windows,
             fallback_active: previous.fallback_active,
+            extra_usage: if has_last_value {
+                previous.extra_usage
+            } else {
+                None
+            },
             featured_window_id: previous.featured_window_id.clone(),
             last_successful_at: previous.last_successful_at,
             issue_code: Some(issue_code),
@@ -583,6 +630,7 @@ mod tests {
             ProviderId::Codex,
             vec![regular.clone()],
             false,
+            None,
             Some(regular.id),
             1_700_000_000,
             None,
@@ -626,6 +674,7 @@ mod tests {
             ProviderId::Codex,
             vec![short.clone(), weekly.clone()],
             false,
+            None,
             Some(short.id.clone()),
             1_000_000,
             None,
@@ -643,6 +692,7 @@ mod tests {
             ProviderId::Codex,
             vec![weekly.clone(), reserve.clone()],
             false,
+            None,
             Some(weekly.id.clone()),
             1_000_000,
             None,
@@ -667,6 +717,7 @@ mod tests {
             ProviderId::Codex,
             vec![exhausted, weekly, reserve],
             true,
+            None,
             None,
             1_000_000,
             None,
@@ -699,6 +750,7 @@ mod tests {
                 })
                 .collect(),
             false,
+            None,
             None,
             1_000_000,
             None,
@@ -734,6 +786,7 @@ mod tests {
             ProviderId::Antigravity,
             vec![agy_5h, agy_unused],
             false,
+            None,
             None,
             1_000_000,
             None,
@@ -791,6 +844,7 @@ mod tests {
                     Some(2_000_000),
                 )],
                 false,
+                None,
                 Some("codex/codex:primary".to_string()),
                 1_000_000,
                 None,
@@ -806,6 +860,7 @@ mod tests {
                     Some(2_000_000),
                 )],
                 false,
+                None,
                 Some("antigravity/gemini-5h".to_string()),
                 1_000_000,
                 None,

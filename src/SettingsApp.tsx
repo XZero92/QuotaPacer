@@ -67,6 +67,7 @@ const DEFAULT_PROVIDERS: EditableProviderSettings[] = REGISTERED_PROVIDERS.map(
     enabled: false,
     executablePath: null,
     notificationsEnabled: false,
+    oauthConsent: false,
   }),
 );
 const DEFAULT_EDITABLE_SETTINGS: EditableSettings = {
@@ -99,6 +100,7 @@ function normalizeProviders(
       enabled: existing?.enabled ?? false,
       executablePath: existing?.executablePath ?? null,
       notificationsEnabled: existing?.notificationsEnabled ?? false,
+      oauthConsent: existing?.oauthConsent ?? false,
     };
   });
 }
@@ -120,7 +122,8 @@ function settingsEqual(left: EditableSettings, right: EditableSettings) {
         entry.provider === other.provider &&
         entry.enabled === other.enabled &&
         entry.executablePath === other.executablePath &&
-        entry.notificationsEnabled === other.notificationsEnabled
+        entry.notificationsEnabled === other.notificationsEnabled &&
+        (entry.oauthConsent ?? false) === (other.oauthConsent ?? false)
       );
     })
   );
@@ -143,11 +146,24 @@ function providerStatusBadge(
     };
   }
 
+  if (draft.provider === "claude_code" && !draft.oauthConsent) {
+    return {
+      label: text(language, "동의 필요", "Consent required"),
+      tone: "warn",
+    };
+  }
+
   const unchangedEnabled =
     persisted?.enabled === true &&
-    persisted.executablePath === draft.executablePath;
+    persisted.executablePath === draft.executablePath &&
+    (persisted.oauthConsent ?? false) === (draft.oauthConsent ?? false);
   if (unchangedEnabled && discovery) {
     switch (discovery.connection) {
+      case "consent_required":
+        return {
+          label: text(language, "동의 필요", "Consent required"),
+          tone: "warn",
+        };
       case "ready":
       case "no_limits":
         return {
@@ -727,6 +743,14 @@ function SettingsApp() {
 
   const toggleProviderEnabled = (provider: ProviderId, enabled: boolean) => {
     updateProviderDraft(provider, (entry) => ({ ...entry, enabled }));
+    setMessage("");
+  };
+
+  const toggleProviderOAuthConsent = (
+    provider: ProviderId,
+    oauthConsent: boolean,
+  ) => {
+    updateProviderDraft(provider, (entry) => ({ ...entry, oauthConsent }));
     setMessage("");
   };
 
@@ -1392,6 +1416,46 @@ function SettingsApp() {
                       )}
                     </div>
                   </div>
+
+                  {provider === "claude_code" && (
+                    <div className="provider-card-row provider-consent-row">
+                      <div className="provider-consent-copy">
+                        <span className="provider-row-label">
+                          {text(
+                            language,
+                            "사용량 조회 동의",
+                            "Usage API consent",
+                          )}
+                        </span>
+                        <p className="provider-consent-help">
+                          {text(
+                            language,
+                            "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+                            "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
+                          )}
+                        </p>
+                      </div>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          aria-label={text(
+                            language,
+                            "Claude Code 사용량 조회 동의",
+                            "Claude Code usage API consent",
+                          )}
+                          checked={draftEntry.oauthConsent ?? false}
+                          disabled={formBusy || sessionId === null}
+                          onChange={(event) =>
+                            toggleProviderOAuthConsent(
+                              provider,
+                              event.target.checked,
+                            )
+                          }
+                        />
+                        <span />
+                      </label>
+                    </div>
+                  )}
 
                   <div className="provider-card-row">
                     <span className="provider-row-label">

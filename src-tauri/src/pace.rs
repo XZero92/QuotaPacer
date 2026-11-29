@@ -962,7 +962,7 @@ impl PendingProviderAlert {
 
 fn alert_window_label(window: &UsageWindow, language: Language) -> String {
     let duration = window_duration_label(window.window_duration_mins, language);
-    if window.scope == ScopeKind::ModelGroup {
+    if matches!(window.scope, ScopeKind::ModelGroup | ScopeKind::Model) {
         if let Some(group) = window
             .scope_label
             .as_deref()
@@ -1322,6 +1322,7 @@ mod tests {
             connection: ConnectionState::Ready,
             windows: vec![window],
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(featured_id),
             last_successful_at: Some(as_of),
             issue_code: None,
@@ -1398,6 +1399,7 @@ mod tests {
             connection: ConnectionState::Ready,
             windows: vec![regular.clone(), reserve],
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(regular.id.clone()),
             last_successful_at: Some(60),
             issue_code: None,
@@ -2563,6 +2565,7 @@ mod tests {
             connection: ConnectionState::Ready,
             windows: vec![codex_window.clone()],
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(codex_window.id),
             last_successful_at: Some(as_of),
             issue_code: None,
@@ -2574,6 +2577,7 @@ mod tests {
             connection: ConnectionState::Ready,
             windows: vec![agy_gemini.clone(), agy_third_party],
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(agy_gemini.id.clone()),
             last_successful_at: Some(as_of),
             issue_code: None,
@@ -2694,6 +2698,7 @@ mod tests {
             connection: ConnectionState::Ready,
             windows: vec![agy_a.clone(), agy_b],
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(agy_a.id),
             last_successful_at: Some(as_of),
             issue_code: None,
@@ -2728,6 +2733,67 @@ mod tests {
         );
         assert!(notifications[0].body.contains("Gemini Models weekly"));
         assert!(notifications[0].body.contains("and 1 more"));
+    }
+
+    #[test]
+    fn claude_model_scoped_window_includes_model_label_and_spend_managed_records_nothing() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let opus_weekly = UsageWindow {
+            id: "claude_code/weekly:opus".to_string(),
+            provider: ProviderId::ClaudeCode,
+            scope: ScopeKind::Model,
+            scope_label: Some("Opus".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        assert_eq!(alert_window_label(&opus_weekly, Language::Ko), "Opus 주간");
+        assert_eq!(
+            alert_window_label(&opus_weekly, Language::En),
+            "Opus weekly"
+        );
+
+        let spend_managed = ProviderUsageState::successful(
+            ProviderId::ClaudeCode,
+            Vec::new(),
+            false,
+            Some(crate::usage::ExtraUsageStatus::SpendManaged),
+            None,
+            as_of,
+            None,
+            None,
+        );
+        let large_layout = project_large_layout(
+            std::slice::from_ref(&spend_managed),
+            LargeProviderFilter::All,
+        );
+        let usage = UsageViewState {
+            revision: 1,
+            providers: vec![spend_managed.clone()],
+            large_layout,
+        };
+        let mut runtime = PaceRuntime::default();
+        assert!(!record_provider_samples(
+            &mut runtime.history,
+            &spend_managed,
+            as_of
+        ));
+        assert!(runtime.history.samples.is_empty());
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        assert!(view.windows.is_empty());
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &spend_managed,
+            &view,
+            true,
+            Language::Ko
+        )
+        .is_empty());
     }
 
     fn unique_history_test_path(label: &str) -> PathBuf {

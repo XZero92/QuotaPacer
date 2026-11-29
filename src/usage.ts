@@ -1,6 +1,7 @@
 import {
   REGISTERED_PROVIDERS,
   type ConnectionState,
+  type ExtraUsageStatus,
   type Language,
   type LargeProviderFilter,
   type PaceViewState,
@@ -210,10 +211,49 @@ export function formatWindowLabel(
 ) {
   const duration = formatWindowDuration(window.windowDurationMins, language);
   if (isLunaReserve(window)) return `Luna Reserve · ${duration}`;
-  if (window.scope === "modelGroup" && window.scopeLabel) {
+  if (
+    (window.scope === "modelGroup" || window.scope === "model") &&
+    window.scopeLabel
+  ) {
     return `${window.scopeLabel} · ${duration}`;
   }
   return window.scopeLabel ? `${duration} · ${window.scopeLabel}` : duration;
+}
+
+export function extraUsageBadgeLabel(
+  status: ExtraUsageStatus | null | undefined,
+  language: Language = "ko",
+) {
+  switch (status) {
+    case "active":
+      return text(language, "추가 사용량 활성", "Extra usage active");
+    case "limitReached":
+      return text(
+        language,
+        "추가 사용량 한도 도달",
+        "Extra usage limit reached",
+      );
+    case "spendManaged":
+      return text(language, "지출 한도 계정", "Spend-managed account");
+    default:
+      return null;
+  }
+}
+
+export function extraUsageBilledNotice(language: Language = "ko") {
+  return text(
+    language,
+    "추가 사용량으로 계속 사용 중(과금)",
+    "Continuing with extra usage (billed)",
+  );
+}
+
+export function spendManagedDetail(language: Language = "ko") {
+  return text(
+    language,
+    "지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
+    "Account managed by spend limits · Check Claude settings for details",
+  );
 }
 
 export function formatCompactWindowDuration(
@@ -282,6 +322,26 @@ export function canRecoverCli(connection: ConnectionState) {
   return connection === "cli_missing" || connection === "cli_unsupported";
 }
 
+export function staleReasonLabel(
+  issueCode: UsageIssueCode | null | undefined,
+  language: Language = "ko",
+) {
+  switch (issueCode) {
+    case "tokenRefreshOnNextRun":
+      return text(
+        language,
+        "다음 Claude 실행 때 갱신",
+        "Refreshes on next Claude run",
+      );
+    case "insufficientScope":
+      return text(language, "권한(scope) 부족", "Missing usage scope");
+    case "rateLimited":
+      return text(language, "요청 한도 대기 중", "Rate limited");
+    default:
+      return null;
+  }
+}
+
 export function localizedConnectionTitle(
   provider: ProviderId,
   connection: ConnectionState,
@@ -289,6 +349,8 @@ export function localizedConnectionTitle(
 ) {
   const name = providerDisplayName(provider);
   switch (connection) {
+    case "consent_required":
+      return text(language, "동의 필요", "Consent required");
     case "starting":
       return text(language, "사용량 확인 중", "Checking usage");
     case "no_limits":
@@ -341,6 +403,12 @@ export function localizedIssueDetail(
 ) {
   const name = providerDisplayName(provider);
   switch (issueCode) {
+    case "oauthConsentRequired":
+      return text(
+        language,
+        "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+        "Sends your local Claude login token only to the Anthropic usage API.",
+      );
     case "cliNotFound":
       return text(
         language,
@@ -384,11 +452,17 @@ export function localizedIssueDetail(
             "터미널에서 `codex login`을 실행해 주세요.",
             "Run `codex login` in your terminal.",
           )
-        : text(
-            language,
-            `${name} 계정에 로그인해 주세요.`,
-            `Sign in to your ${name} account.`,
-          );
+        : provider === "claude_code"
+          ? text(
+              language,
+              "터미널에서 `claude`로 로그인해 주세요.",
+              "Run `claude` in your terminal to sign in.",
+            )
+          : text(
+              language,
+              `${name} 계정에 로그인해 주세요.`,
+              `Sign in to your ${name} account.`,
+            );
     case "apiKeyAuthUnsupported":
       return provider === "codex"
         ? text(
@@ -406,6 +480,24 @@ export function localizedIssueDetail(
         language,
         `현재 ${name} 인증 방식에서는 계정 사용량을 조회할 수 없습니다.`,
         `Usage cannot be read with the current ${name} authentication method.`,
+      );
+    case "tokenRefreshOnNextRun":
+      return text(
+        language,
+        "토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
+        "Token expired. Refreshes on your next Claude run.",
+      );
+    case "insufficientScope":
+      return text(
+        language,
+        "토큰에 사용량 조회 권한이 없습니다. Claude에 다시 로그인해 주세요.",
+        "Token lacks usage permission. Sign in to Claude again.",
+      );
+    case "rateLimited":
+      return text(
+        language,
+        "요청 한도에 도달했습니다. 잠시 후 다시 조회합니다.",
+        "Rate limit reached. Waiting before the next check.",
       );
     case "processExited":
       return text(
@@ -440,6 +532,13 @@ export function localizedIssueDetail(
     default:
       if (errorMessage) {
         return errorMessage;
+      }
+      if (connection === "consent_required") {
+        return text(
+          language,
+          "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+          "Sends your local Claude login token only to the Anthropic usage API.",
+        );
       }
       if (connection === "starting") {
         return text(

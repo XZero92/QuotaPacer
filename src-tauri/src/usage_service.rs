@@ -1,5 +1,6 @@
 use crate::pace::PaceService;
 use crate::provider::antigravity::AntigravityAdapter;
+use crate::provider::claude::ClaudeAdapter;
 use crate::provider::codex::CodexAdapter;
 use crate::provider::{
     CliInfo, ProviderAdapter, ProviderCommand, ProviderRunContext, ProviderUpdate,
@@ -90,6 +91,22 @@ impl UsageAggregator {
         slot.config_generation
     }
 
+    pub fn activate_consent_required(&mut self, provider: ProviderId) -> u64 {
+        let slot = self.slots.entry(provider).or_insert_with(|| {
+            self.order.push(provider);
+            ProviderSlot {
+                config_generation: 0,
+                last_revision: 0,
+                state: ProviderUsageState::consent_required(provider),
+            }
+        });
+        slot.config_generation = slot.config_generation.saturating_add(1);
+        slot.last_revision = 0;
+        slot.state = ProviderUsageState::consent_required(provider);
+        self.revision = self.revision.saturating_add(1);
+        slot.config_generation
+    }
+
     pub fn apply_update(&mut self, update: ProviderUpdate) -> Option<UsageViewState> {
         let slot = self.slots.get_mut(&update.provider)?;
         if update.config_generation != slot.config_generation {
@@ -105,9 +122,13 @@ impl UsageAggregator {
                 slot.state.issue_code = None;
                 slot.state.error_message = None;
             }
+            ProviderUpdateKind::ConsentRequired => {
+                slot.state = ProviderUsageState::consent_required(update.provider);
+            }
             ProviderUpdateKind::Snapshot {
                 windows,
                 fallback_active,
+                extra_usage,
                 featured_window_id,
                 observed_at,
                 warning_code,
@@ -117,6 +138,7 @@ impl UsageAggregator {
                     update.provider,
                     windows,
                     fallback_active,
+                    extra_usage,
                     featured_window_id,
                     observed_at,
                     warning_code,
@@ -180,6 +202,8 @@ impl UsageService {
         let mut adapter_map: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
         let codex: Arc<dyn ProviderAdapter> = Arc::new(CodexAdapter);
         adapter_map.insert(codex.id(), codex);
+        let claude: Arc<dyn ProviderAdapter> = Arc::new(ClaudeAdapter::new(working_dir.clone()));
+        adapter_map.insert(claude.id(), claude);
         let antigravity: Arc<dyn ProviderAdapter> = Arc::new(AntigravityAdapter::new(working_dir));
         adapter_map.insert(antigravity.id(), antigravity);
         let adapters = Arc::new(adapter_map);
@@ -291,10 +315,15 @@ impl AggregatorCore {
             })
             .collect::<Vec<_>>();
         let large_filter = settings.large_provider_filter();
+        let mut aggregator = UsageAggregator::new(initial_providers, large_filter);
+        let claude_entry = settings.provider(ProviderId::ClaudeCode);
+        if claude_entry.enabled && !claude_entry.oauth_consent {
+            aggregator.activate_consent_required(ProviderId::ClaudeCode);
+        }
         Self {
             settings,
             adapters,
-            aggregator: UsageAggregator::new(initial_providers, large_filter),
+            aggregator,
             workers: HashMap::new(),
             event_tx,
         }
@@ -326,7 +355,13 @@ impl AggregatorCore {
             let _ = previous_worker.send(ProviderCommand::Shutdown);
         }
 
-        let enabled = self.settings.provider(provider).enabled;
+        let entry = self.settings.provider(provider);
+        let enabled = entry.enabled;
+        if provider == ProviderId::ClaudeCode && enabled && !entry.oauth_consent {
+            // Principle 1: Do not even spawn a worker before OAuth consent is granted.
+            self.aggregator.activate_consent_required(provider);
+            return self.aggregator.snapshot();
+        }
         let generation = self.aggregator.activate_generation(provider, enabled);
         let snapshot = self.aggregator.snapshot();
 
@@ -344,6 +379,7 @@ impl AggregatorCore {
             provider,
             generation,
             executable_path,
+            entry.oauth_consent,
             command_rx,
             move |update| event_tx.send(AggregatorEvent::Update(update)).is_ok(),
         );
@@ -581,6 +617,7 @@ mod tests {
             kind: ProviderUpdateKind::Snapshot {
                 windows: vec![window],
                 fallback_active: false,
+                extra_usage: None,
                 featured_window_id: featured,
                 observed_at: 1_000_000,
                 warning_code: None,
@@ -709,14 +746,18 @@ mod tests {
         let (event_tx, event_rx) = mpsc::channel();
         let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
 
-        // Registered providers only: Claude Code is hidden until Phase 3.
+        // Registered providers include Codex, Claude Code, and Antigravity.
         assert_eq!(
             core.snapshot()
                 .providers
                 .iter()
                 .map(|provider| provider.provider)
                 .collect::<Vec<_>>(),
-            vec![ProviderId::Codex, ProviderId::Antigravity]
+            vec![
+                ProviderId::Codex,
+                ProviderId::ClaudeCode,
+                ProviderId::Antigravity
+            ]
         );
 
         core.run_initial_scans();
@@ -772,6 +813,7 @@ mod tests {
                 kind: ProviderUpdateKind::Snapshot {
                     windows: vec![agy_window.clone()],
                     fallback_active: false,
+                    extra_usage: None,
                     featured_window_id: Some(agy_window.id),
                     observed_at: 1_000_000,
                     warning_code: None,
@@ -1015,6 +1057,116 @@ mod tests {
                 .connection,
             ConnectionState::Disabled
         );
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn claude_initial_scan_sets_consent_required_without_spawning_worker_until_consented() {
+        let path = unique_settings_path("claude-consent-lifecycle");
+        let settings = SettingsStore::load(path.clone());
+        let claude = FakeAdapterHandles::new(ProviderId::ClaudeCode, true);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::ClaudeCode, claude.adapter);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
+
+        // First-run scan detects Claude -> enabled = true, oauth_consent = false, ConsentRequired, 0 worker runs.
+        let updates = core.run_initial_scans();
+        assert_eq!(updates.len(), 1);
+        assert!(settings.provider(ProviderId::ClaudeCode).enabled);
+        assert!(!settings.provider(ProviderId::ClaudeCode).oauth_consent);
+        assert_eq!(
+            updates[0]
+                .provider(ProviderId::ClaudeCode)
+                .unwrap()
+                .connection,
+            ConnectionState::ConsentRequired
+        );
+        assert_eq!(
+            updates[0]
+                .provider(ProviderId::ClaudeCode)
+                .unwrap()
+                .issue_code,
+            Some(UsageIssueCode::OAuthConsentRequired)
+        );
+        assert_eq!(claude.run_count.load(Ordering::SeqCst), 0);
+        assert!(!core.workers.contains_key(&ProviderId::ClaudeCode));
+
+        // Granting OAuth consent starts the Claude worker immediately.
+        settings
+            .set_provider_oauth_consent(ProviderId::ClaudeCode, true)
+            .unwrap();
+        let consented = core.reconcile_provider(ProviderId::ClaudeCode);
+        assert_eq!(
+            consented
+                .provider(ProviderId::ClaudeCode)
+                .unwrap()
+                .connection,
+            ConnectionState::Starting
+        );
+        assert!(core.workers.contains_key(&ProviderId::ClaudeCode));
+        let worker_update = event_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let old_generation = match worker_update {
+            AggregatorEvent::Update(update) => update.config_generation,
+            AggregatorEvent::Command(_) => panic!("expected worker update"),
+        };
+        assert_eq!(claude.run_count.load(Ordering::SeqCst), 1);
+
+        // Revoking consent immediately stops the worker and returns to ConsentRequired.
+        settings
+            .set_provider_oauth_consent(ProviderId::ClaudeCode, false)
+            .unwrap();
+        let revoked = core.reconcile_provider(ProviderId::ClaudeCode);
+        assert!(!core.workers.contains_key(&ProviderId::ClaudeCode));
+        assert_eq!(
+            revoked.provider(ProviderId::ClaudeCode).unwrap().connection,
+            ConnectionState::ConsentRequired
+        );
+
+        // Late snapshot from the pre-revocation worker generation must be ignored.
+        assert!(core
+            .apply_update(snapshot_update(
+                ProviderId::ClaudeCode,
+                old_generation,
+                99,
+                50.0,
+            ))
+            .is_none());
+        assert_eq!(
+            core.snapshot()
+                .provider(ProviderId::ClaudeCode)
+                .unwrap()
+                .connection,
+            ConnectionState::ConsentRequired
+        );
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn claude_initial_scan_disables_when_cli_not_found() {
+        let path = unique_settings_path("claude-initial-scan-missing");
+        let settings = SettingsStore::load(path.clone());
+        let claude = FakeAdapterHandles::new(ProviderId::ClaudeCode, false);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::ClaudeCode, claude.adapter);
+        let (event_tx, _event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
+
+        let updates = core.run_initial_scans();
+        assert_eq!(updates.len(), 1);
+        assert!(!settings.provider(ProviderId::ClaudeCode).enabled);
+        assert_eq!(
+            updates[0]
+                .provider(ProviderId::ClaudeCode)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
+        assert_eq!(claude.run_count.load(Ordering::SeqCst), 0);
 
         core.handle_shutdown();
         let _ = std::fs::remove_file(path);

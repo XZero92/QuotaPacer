@@ -1,8 +1,9 @@
 export type ProviderId = "codex" | "claude_code" | "antigravity";
-export type RegisteredProviderId = "codex" | "antigravity";
+export type RegisteredProviderId = "codex" | "claude_code" | "antigravity";
 
 export const REGISTERED_PROVIDERS: readonly RegisteredProviderId[] = [
   "codex",
+  "claude_code",
   "antigravity",
 ];
 
@@ -11,6 +12,7 @@ export type LargeProviderFilter =
 
 export type ConnectionState =
   | "disabled"
+  | "consent_required"
   | "starting"
   | "ready"
   | "stale"
@@ -22,6 +24,7 @@ export type ConnectionState =
   | "error";
 
 export type UsageIssueCode =
+  | "oauthConsentRequired"
   | "cliNotFound"
   | "cliExecutableNotFound"
   | "cliUnsupportedVersion"
@@ -30,13 +33,17 @@ export type UsageIssueCode =
   | "loginRequired"
   | "apiKeyAuthUnsupported"
   | "authUnsupported"
+  | "tokenRefreshOnNextRun"
+  | "insufficientScope"
+  | "rateLimited"
   | "processExited"
   | "timeout"
   | "parseError"
   | "queryFailed"
   | "recommendedVersionWarning";
 
-export type ScopeKind = "account" | "modelGroup";
+export type ScopeKind = "account" | "modelGroup" | "model";
+export type ExtraUsageStatus = "active" | "limitReached" | "spendManaged";
 export type UsageWindowRole = "regular" | "fallbackReserve";
 export type Freshness = "confirmed" | "stale";
 
@@ -60,6 +67,7 @@ export interface ProviderUsageState {
   connection: ConnectionState;
   windows: UsageWindow[];
   fallbackActive: boolean;
+  extraUsage?: ExtraUsageStatus | null;
   featuredWindowId: string | null;
   lastSuccessfulAt: number | null;
   issueCode: UsageIssueCode | null;
@@ -160,6 +168,7 @@ export interface EditableProviderSettings {
   enabled: boolean;
   executablePath: string | null;
   notificationsEnabled: boolean;
+  oauthConsent?: boolean;
 }
 
 export interface EditableSettings {

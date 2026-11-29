@@ -1,8 +1,9 @@
 pub mod antigravity;
+pub mod claude;
 pub mod cli_locator;
 pub mod codex;
 
-use crate::usage::{ConnectionState, ProviderId, UsageIssueCode, UsageWindow};
+use crate::usage::{ConnectionState, ExtraUsageStatus, ProviderId, UsageIssueCode, UsageWindow};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -42,9 +43,11 @@ pub enum ProviderCommand {
 #[derive(Clone, Debug)]
 pub enum ProviderUpdateKind {
     Connecting,
+    ConsentRequired,
     Snapshot {
         windows: Vec<UsageWindow>,
         fallback_active: bool,
+        extra_usage: Option<ExtraUsageStatus>,
         featured_window_id: Option<String>,
         observed_at: i64,
         warning_code: Option<UsageIssueCode>,
@@ -65,6 +68,7 @@ pub struct ProviderRunContext {
     pub provider: ProviderId,
     pub config_generation: u64,
     pub executable_path: Option<PathBuf>,
+    pub oauth_consent: bool,
     pub commands: Receiver<ProviderCommand>,
     emit_update: Box<dyn Fn(ProviderUpdate) -> bool + Send>,
     next_revision: u64,
@@ -75,6 +79,7 @@ impl ProviderRunContext {
         provider: ProviderId,
         config_generation: u64,
         executable_path: Option<PathBuf>,
+        oauth_consent: bool,
         commands: Receiver<ProviderCommand>,
         emit_update: F,
     ) -> Self
@@ -85,6 +90,7 @@ impl ProviderRunContext {
             provider,
             config_generation,
             executable_path,
+            oauth_consent,
             commands,
             emit_update: Box::new(emit_update),
             next_revision: 0,

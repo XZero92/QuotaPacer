@@ -47,12 +47,21 @@ const savedSettings: EditableSettings = {
       enabled: true,
       executablePath: null,
       notificationsEnabled: false,
+      oauthConsent: false,
+    },
+    {
+      provider: "claude_code",
+      enabled: false,
+      executablePath: null,
+      notificationsEnabled: false,
+      oauthConsent: false,
     },
     {
       provider: "antigravity",
       enabled: false,
       executablePath: null,
       notificationsEnabled: false,
+      oauthConsent: false,
     },
   ],
   overlayOpacity: 100,
@@ -68,6 +77,17 @@ const defaultDiscovery: ProviderDiscoveryInfo[] = [
     version: "codex-cli 0.144.6",
     detectedPath: "C:\\tools\\codex.cmd",
     connection: "ready",
+    issueCode: null,
+    errorMessage: null,
+  },
+  {
+    provider: "claude_code",
+    initialScanCompleted: true,
+    detected: false,
+    compatible: false,
+    version: null,
+    detectedPath: null,
+    connection: "disabled",
     issueCode: null,
     errorMessage: null,
   },
@@ -711,8 +731,8 @@ describe("설정 창", () => {
     expect(screen.getByText("QuotaPacer")).toBeInTheDocument();
     expect(screen.queryByText("Codex Pace")).not.toBeInTheDocument();
     expect(screen.getByText("Codex")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Antigravity")).toBeInTheDocument();
-    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument();
     expect(screen.getByText("탐지됨 · codex-cli 0.144.6")).toBeInTheDocument();
 
     // Antigravity was detected after initial scan, stays disabled until user clicks hint/switch.
@@ -825,14 +845,140 @@ describe("설정 창", () => {
               enabled: true,
               executablePath: "C:\\custom\\codex.cmd",
               notificationsEnabled: false,
+              oauthConsent: false,
+            },
+            {
+              provider: "claude_code",
+              enabled: false,
+              executablePath: null,
+              notificationsEnabled: false,
+              oauthConsent: false,
             },
             {
               provider: "antigravity",
               enabled: true,
               executablePath: null,
               notificationsEnabled: false,
+              oauthConsent: false,
             },
           ],
+        }),
+        launchAtLogin: false,
+      }),
+    );
+  });
+
+  it("Claude Code OAuth 동의는 한/영 안내 문구와 함께 초안·저장·폐기 흐름으로 동작한다", async () => {
+    const claudeEnabledNoConsent: EditableSettings = {
+      ...savedSettings,
+      providers: [
+        {
+          provider: "codex",
+          enabled: true,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+        {
+          provider: "claude_code",
+          enabled: true,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+        {
+          provider: "antigravity",
+          enabled: false,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+      ],
+    };
+    const discoveryWithClaude: ProviderDiscoveryInfo[] = [
+      defaultDiscovery[0],
+      {
+        provider: "claude_code",
+        initialScanCompleted: true,
+        detected: true,
+        compatible: true,
+        version: "2.1.332 (Claude Code)",
+        detectedPath: "C:\\Users\\test\\.local\\bin\\claude.exe",
+        connection: "consent_required",
+        issueCode: "oauthConsentRequired",
+        errorMessage: null,
+      },
+      defaultDiscovery[2],
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: claudeEnabledNoConsent,
+            launchAtLogin: false,
+            providerDiscovery: discoveryWithClaude,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: discoveryWithClaude,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(within(claudeCard).getByText("동의 필요")).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(
+        "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+      ),
+    ).toBeInTheDocument();
+
+    const consentToggle = within(claudeCard).getByLabelText(
+      "Claude Code 사용량 조회 동의",
+    );
+    expect(consentToggle).not.toBeChecked();
+
+    // Toggling consent only updates draft; it never calls set_provider_oauth_consent directly.
+    fireEvent.click(consentToggle);
+    expect(consentToggle).toBeChecked();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_provider_oauth_consent",
+      expect.anything(),
+    );
+
+    // Switching language to English shows exact English consent description.
+    fireEvent.click(screen.getByRole("combobox", { name: "표시 언어" }));
+    fireEvent.click(screen.getByRole("option", { name: "English" }));
+    expect(
+      within(claudeCard).getByText(
+        "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
+      ),
+    ).toBeInTheDocument();
+
+    // Saving commits oauthConsent: true atomically.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("save_editable_settings", {
+        sessionId: 1,
+        settings: expect.objectContaining({
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              provider: "claude_code",
+              enabled: true,
+              oauthConsent: true,
+            }),
+          ]),
         }),
         launchAtLogin: false,
       }),

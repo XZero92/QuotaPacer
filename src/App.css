@@ -1532,6 +1532,43 @@ body,
   letter-spacing: 0.02em;
 }
 
+.provider-section-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.extra-usage-chip {
+  display: inline-flex;
+  max-width: 148px;
+  height: 18px;
+  padding: 0 6px;
+  align-items: center;
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 999px;
+}
+
+.extra-usage-chip.status-active {
+  color: #72e6ad;
+  background: rgb(114 230 173 / 14%);
+}
+
+.extra-usage-chip.status-limitReached {
+  color: #f4b95f;
+  background: rgb(244 185 95 / 16%);
+}
+
+.extra-usage-chip.status-spendManaged {
+  color: #b8bec7;
+  background: rgb(255 255 255 / 9%);
+}
+
 .provider-status-row {
   display: flex;
   height: 52px;
@@ -1591,6 +1628,17 @@ body,
 .provider-status-actions button.is-secondary {
   color: var(--color-secondary-text);
   background: transparent;
+}
+
+.provider-status-actions button.is-primary {
+  color: #0d1812;
+  background: #72e6ad;
+  border-color: #72e6ad;
+}
+
+.provider-status-actions button.is-primary:hover:not(:disabled) {
+  background: #8aefbc;
+  border-color: #8aefbc;
 }
 
 .display-only-row {

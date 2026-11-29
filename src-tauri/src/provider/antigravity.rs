@@ -214,6 +214,7 @@ impl AntigravitySnapshot {
         ProviderUpdateKind::Snapshot {
             windows: self.windows,
             fallback_active: false,
+            extra_usage: None,
             featured_window_id: self.featured_window_id,
             observed_at: self.observed_at,
             warning_code: None,
@@ -879,6 +880,7 @@ if (args.length !== expected.length || args.some((value, index) => value !== exp
             ProviderId::Antigravity,
             1,
             Some(executable),
+            false,
             cmd_rx,
             move |update| update_tx.send(update).is_ok(),
         );
@@ -1044,6 +1046,7 @@ if (args.length !== expected.length || args.some((value, index) => value !== exp
             ProviderId::Antigravity,
             1,
             Some(executable),
+            false,
             cmd_rx,
             move |update| update_tx.send(update).is_ok(),
         );

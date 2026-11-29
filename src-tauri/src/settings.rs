@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_OVERLAY_OPACITY: u8 = 100;
 pub const MIN_OVERLAY_OPACITY: u8 = 40;
-pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -105,6 +105,8 @@ pub struct EditableProviderSettings {
     pub enabled: bool,
     pub executable_path: Option<String>,
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub oauth_consent: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -174,6 +176,8 @@ pub struct ProviderSettings {
     pub initial_scan_completed: bool,
     #[serde(default)]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub oauth_consent: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -298,6 +302,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
                 executable_path: Some(path),
                 initial_scan_completed: true,
                 notifications_enabled: raw.pace.os_notifications_enabled,
+                oauth_consent: false,
             };
         } else {
             providers.codex = ProviderSettings {
@@ -305,6 +310,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
                 executable_path: None,
                 initial_scan_completed: false,
                 notifications_enabled: raw.pace.os_notifications_enabled,
+                oauth_consent: false,
             };
         }
         providers.claude_code = ProviderSettings {
@@ -312,18 +318,26 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
             executable_path: None,
             initial_scan_completed: false,
             notifications_enabled: false,
+            oauth_consent: false,
         };
         providers.antigravity = ProviderSettings {
             enabled: false,
             executable_path: None,
             initial_scan_completed: false,
             notifications_enabled: false,
+            oauth_consent: false,
         };
         true
-    } else if version < SETTINGS_SCHEMA_VERSION {
+    } else if version < 3 {
         providers.codex.notifications_enabled = raw.pace.os_notifications_enabled;
         providers.claude_code.notifications_enabled = false;
         providers.antigravity.notifications_enabled = false;
+        providers.codex.oauth_consent = false;
+        providers.claude_code.oauth_consent = false;
+        providers.antigravity.oauth_consent = false;
+        true
+    } else if version < SETTINGS_SCHEMA_VERSION {
+        // v3 -> v4: `oauth_consent` defaults to false via serde without altering existing fields.
         true
     } else {
         false
@@ -402,6 +416,24 @@ impl SettingsStore {
         let mut next = value.clone();
         let target = next.providers.get_mut(provider);
         target.enabled = enabled;
+        target.initial_scan_completed = true;
+        self.save_locked(&next)?;
+        *value = next;
+        Ok(())
+    }
+
+    pub fn set_provider_oauth_consent(
+        &self,
+        provider: ProviderId,
+        consented: bool,
+    ) -> Result<(), String> {
+        let mut value = self
+            .value
+            .lock()
+            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
+        let mut next = value.clone();
+        let target = next.providers.get_mut(provider);
+        target.oauth_consent = consented;
         target.initial_scan_completed = true;
         self.save_locked(&next)?;
         *value = next;
@@ -595,6 +627,7 @@ impl SettingsStore {
             target.executable_path =
                 normalize_executable_path(provider_draft.executable_path.clone());
             target.notifications_enabled = provider_draft.notifications_enabled;
+            target.oauth_consent = provider_draft.oauth_consent;
         }
         self.save_locked(&next)?;
         let saved = editable_from_app(&next);
@@ -636,6 +669,7 @@ fn editable_from_app(app: &AppSettings) -> EditableSettings {
                     enabled: entry.enabled,
                     executable_path: entry.executable_path.clone(),
                     notifications_enabled: entry.notifications_enabled,
+                    oauth_consent: entry.oauth_consent,
                 }
             })
             .collect(),
@@ -854,6 +888,7 @@ mod tests {
                     executable_path: Some("custom-codex".to_string()),
                     initial_scan_completed: true,
                     notifications_enabled: false,
+                    oauth_consent: false,
                 },
                 ..ProvidersSettings::default()
             },
@@ -878,12 +913,21 @@ mod tests {
                     enabled: true,
                     executable_path: Some("custom-codex".to_string()),
                     notifications_enabled: true,
+                    oauth_consent: false,
+                },
+                EditableProviderSettings {
+                    provider: ProviderId::ClaudeCode,
+                    enabled: true,
+                    executable_path: Some("custom-claude".to_string()),
+                    notifications_enabled: false,
+                    oauth_consent: true,
                 },
                 EditableProviderSettings {
                     provider: ProviderId::Antigravity,
                     enabled: true,
                     executable_path: Some("custom-agy".to_string()),
                     notifications_enabled: true,
+                    oauth_consent: false,
                 },
             ],
             overlay_opacity: 65,
@@ -901,6 +945,13 @@ mod tests {
             Some("custom-codex")
         );
         assert!(saved.providers.codex.notifications_enabled);
+        assert!(saved.providers.claude_code.enabled);
+        assert!(saved.providers.claude_code.initial_scan_completed);
+        assert!(saved.providers.claude_code.oauth_consent);
+        assert_eq!(
+            saved.providers.claude_code.executable_path.as_deref(),
+            Some("custom-claude")
+        );
         assert!(saved.providers.antigravity.enabled);
         assert!(saved.providers.antigravity.initial_scan_completed);
         assert!(saved.providers.antigravity.notifications_enabled);
@@ -938,12 +989,21 @@ mod tests {
                     enabled: true,
                     executable_path: Some("bad-codex".to_string()),
                     notifications_enabled: true,
+                    oauth_consent: false,
+                },
+                EditableProviderSettings {
+                    provider: ProviderId::ClaudeCode,
+                    enabled: true,
+                    executable_path: None,
+                    notifications_enabled: false,
+                    oauth_consent: true,
                 },
                 EditableProviderSettings {
                     provider: ProviderId::Antigravity,
                     enabled: true,
                     executable_path: None,
                     notifications_enabled: false,
+                    oauth_consent: false,
                 },
             ],
             overlay_opacity: 65,
@@ -1205,7 +1265,8 @@ mod tests {
     }
 
     #[test]
-    fn v3_settings_migration_is_idempotent() {
+    fn v3_settings_migrate_to_v4_preserving_fields_and_v4_is_idempotent() {
+        let path = unique_test_path("v3-to-v4");
         let v3_json = r#"{
             "schemaVersion": 3,
             "providers": {
@@ -1232,13 +1293,15 @@ mod tests {
             "largeProviderFilter": "antigravity",
             "overlayOpacity": 90
         }"#;
+        std::fs::write(&path, v3_json).unwrap();
 
         let (parsed, migrated) = parse_and_migrate_settings(v3_json).unwrap();
-        assert!(!migrated);
+        assert!(migrated);
         assert_eq!(parsed.schema_version, SETTINGS_SCHEMA_VERSION);
         assert!(!parsed.providers.codex.enabled);
         assert!(parsed.providers.codex.initial_scan_completed);
         assert!(!parsed.providers.codex.notifications_enabled);
+        assert!(!parsed.providers.claude_code.oauth_consent);
         assert!(parsed.providers.antigravity.enabled);
         assert!(parsed.providers.antigravity.notifications_enabled);
         assert_eq!(parsed.display_provider, ProviderId::Antigravity);
@@ -1246,6 +1309,45 @@ mod tests {
             parsed.large_provider_filter,
             LargeProviderFilter::Antigravity
         );
+
+        // Loading migrates atomically to v4; reloading must be idempotent.
+        let _store = SettingsStore::load(path.clone());
+        let persisted_raw = std::fs::read_to_string(&path).unwrap();
+        let (reparsed, migrated_again) = parse_and_migrate_settings(&persisted_raw).unwrap();
+        assert!(!migrated_again);
+        assert_eq!(reparsed.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(!reparsed.providers.claude_code.oauth_consent);
+        assert!(reparsed.providers.antigravity.notifications_enabled);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn provider_oauth_consent_persists_independently_of_enabled_flag() {
+        let path = unique_test_path("oauth-consent");
+        let store = SettingsStore::load(path.clone());
+        store
+            .set_provider_enabled(ProviderId::ClaudeCode, true)
+            .unwrap();
+        assert!(!store.provider(ProviderId::ClaudeCode).oauth_consent);
+
+        store
+            .set_provider_oauth_consent(ProviderId::ClaudeCode, true)
+            .unwrap();
+        let reloaded = SettingsStore::load(path.clone());
+        assert!(reloaded.provider(ProviderId::ClaudeCode).enabled);
+        assert!(reloaded.provider(ProviderId::ClaudeCode).oauth_consent);
+
+        reloaded
+            .set_provider_oauth_consent(ProviderId::ClaudeCode, false)
+            .unwrap();
+        let reloaded_again = SettingsStore::load(path.clone());
+        assert!(reloaded_again.provider(ProviderId::ClaudeCode).enabled);
+        assert!(
+            !reloaded_again
+                .provider(ProviderId::ClaudeCode)
+                .oauth_consent
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

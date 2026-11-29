@@ -2108,4 +2108,228 @@ describe("QuotaPacer 사용량 오버레이", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("Large 3-provider 필터 바와 Claude 동의 필요 52px 행의 즉시 동의 IPC를 지원한다", async () => {
+    const threeProviders = makeUsageView([
+      makeCodexProvider(),
+      {
+        provider: "claude_code",
+        enabled: true,
+        connection: "consent_required",
+        windows: [],
+        fallbackActive: false,
+        extraUsage: null,
+        featuredWindowId: null,
+        lastSuccessfulAt: null,
+        issueCode: "oauthConsentRequired",
+        errorMessage: null,
+      },
+      {
+        provider: "antigravity",
+        enabled: true,
+        connection: "ready",
+        windows: [
+          {
+            id: "antigravity/gemini-5h",
+            provider: "antigravity",
+            scope: "modelGroup",
+            scopeLabel: "Gemini Models",
+            role: "regular",
+            usedPercent: 25,
+            remainingPercent: 75,
+            windowDurationMins: 300,
+            resetsAt: 652_816,
+            freshness: "confirmed",
+            observedAt: 649_216,
+          },
+        ],
+        fallbackActive: false,
+        extraUsage: null,
+        featuredWindowId: "antigravity/gemini-5h",
+        lastSuccessfulAt: 649_216,
+        issueCode: null,
+        errorMessage: null,
+      },
+    ]);
+    mockStartup("large", threeProviders, weeklyPace);
+    const { container } = render(<App />);
+
+    const filterGroup = await screen.findByRole("group", {
+      name: "서비스 필터",
+    });
+    expect(
+      within(filterGroup)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["전체", "Codex", "Claude", "AGY"]);
+
+    const claudeSection = screen.getByRole("region", {
+      name: "QuotaPacer 페이스 예측",
+    });
+    const statusRow = container.querySelector<HTMLElement>(
+      ".provider-status-row.connection-consent_required",
+    );
+    expect(claudeSection).toBeInTheDocument();
+    expect(statusRow).not.toBeNull();
+    expect(getComputedStyle(statusRow as HTMLElement).height).toBe("52px");
+    expect(
+      within(statusRow as HTMLElement).getByText("동의 필요"),
+    ).toBeInTheDocument();
+
+    const agreeButton = within(statusRow as HTMLElement).getByRole("button", {
+      name: "동의",
+    });
+    fireEvent.pointerDown(agreeButton, { button: 0 });
+    expect(mocks.startDragging).not.toHaveBeenCalled();
+    fireEvent.click(agreeButton);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
+        provider: "claude_code",
+        consented: true,
+      }),
+    );
+  });
+
+  it("Small과 Middle은 Claude 동의 필요 상태만 표시하고 동의 버튼을 넣지 않는다", async () => {
+    const consentOnly = makeUsageView([
+      {
+        provider: "claude_code",
+        enabled: true,
+        connection: "consent_required",
+        windows: [],
+        fallbackActive: false,
+        extraUsage: null,
+        featuredWindowId: null,
+        lastSuccessfulAt: null,
+        issueCode: "oauthConsentRequired",
+        errorMessage: null,
+      },
+    ]);
+    const emptyPace: PaceViewState = { windows: [], updatedAtByProvider: {} };
+    mockStartup(
+      "small",
+      consentOnly,
+      emptyPace,
+      "deviation",
+      null,
+      null,
+      null,
+      "claude_code",
+    );
+    render(<App />);
+    expect(await screen.findByText("동의 필요")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "동의" }),
+    ).not.toBeInTheDocument();
+
+    mocks.listeners.get("ui://overlay-size-changed")?.({ payload: "middle" });
+    expect(await screen.findByText("Claude Code")).toBeInTheDocument();
+    expect(screen.getByText("동의 필요")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "동의" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Claude 추가 사용량 칩·0% 과금 안내·모델별 주간 라벨·SpendManaged를 행 높이 변경 없이 표시한다", async () => {
+    const claude5hExhausted: UsageWindow = {
+      id: "claude_code/five_hour",
+      provider: "claude_code",
+      scope: "account",
+      scopeLabel: null,
+      role: "regular",
+      usedPercent: 100,
+      remainingPercent: 0,
+      windowDurationMins: 300,
+      resetsAt: 652_816,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const claudeOpusWeekly: UsageWindow = {
+      id: "claude_code/weekly:claude-opus-4-6",
+      provider: "claude_code",
+      scope: "model",
+      scopeLabel: "Opus",
+      role: "regular",
+      usedPercent: 30,
+      remainingPercent: 70,
+      windowDurationMins: 10_080,
+      resetsAt: 700_000,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const activeExtraUsage = makeUsageView([
+      {
+        provider: "claude_code",
+        enabled: true,
+        connection: "ready",
+        windows: [claude5hExhausted, claudeOpusWeekly],
+        fallbackActive: false,
+        extraUsage: "active",
+        featuredWindowId: claude5hExhausted.id,
+        lastSuccessfulAt: 649_216,
+        issueCode: null,
+        errorMessage: null,
+      },
+    ]);
+    const emptyPace: PaceViewState = { windows: [], updatedAtByProvider: {} };
+    mockStartup(
+      "large",
+      activeExtraUsage,
+      emptyPace,
+      "deviation",
+      null,
+      null,
+      null,
+      "claude_code",
+    );
+    const { container } = render(<App />);
+
+    expect(await screen.findByText("추가 사용량 활성")).toBeInTheDocument();
+    expect(screen.getByText("Opus · 주간")).toBeInTheDocument();
+    expect(
+      screen.getByText(/추가 사용량으로 계속 사용 중\(과금\)/),
+    ).toBeInTheDocument();
+
+    const shortRow = container.querySelector<HTMLElement>(".short-pace-row");
+    expect(shortRow).not.toBeNull();
+    expect(getComputedStyle(shortRow as HTMLElement).height).toBe("80px");
+
+    // Small/Middle expose extra usage only via aria-label, never as a visible chip.
+    mocks.listeners.get("ui://overlay-size-changed")?.({ payload: "small" });
+    await waitFor(() =>
+      expect(container.querySelector(".extra-usage-chip")).toBeNull(),
+    );
+    expect(
+      container.querySelector(".small-card")?.getAttribute("aria-label"),
+    ).toContain("추가 사용량 활성");
+
+    // SpendManaged without basic windows stays Ready and shows the spend-managed notice in Large.
+    mocks.listeners.get("ui://overlay-size-changed")?.({ payload: "large" });
+    const spendManagedView = makeUsageView(
+      [
+        {
+          provider: "claude_code",
+          enabled: true,
+          connection: "ready",
+          windows: [],
+          fallbackActive: false,
+          extraUsage: "spendManaged",
+          featuredWindowId: null,
+          lastSuccessfulAt: 649_216,
+          issueCode: null,
+          errorMessage: null,
+        },
+      ],
+      "all",
+      2,
+    );
+    mocks.listeners.get("usage://view-changed")?.({
+      payload: spendManagedView,
+    });
+    expect(
+      await screen.findByText(
+        "지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
+      ),
+    ).toBeInTheDocument();
+  });
 });

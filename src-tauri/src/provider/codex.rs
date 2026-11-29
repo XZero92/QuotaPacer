@@ -158,6 +158,7 @@ impl CodexSnapshot {
         ProviderUpdateKind::Snapshot {
             windows: self.windows,
             fallback_active: self.fallback_active,
+            extra_usage: None,
             featured_window_id: self.featured_window_id,
             observed_at: self.observed_at,
             warning_code: self.warning_code,
@@ -832,6 +833,7 @@ input.on("line", (line) => {{
                 windows,
                 false,
                 None,
+                None,
                 TEST_OBSERVED_AT,
                 None,
                 None,
@@ -949,6 +951,7 @@ input.on("line", (line) => {{
             ProviderId::Codex,
             snapshot.windows,
             snapshot.fallback_active,
+            None,
             snapshot.featured_window_id,
             snapshot.observed_at,
             snapshot.warning_code,

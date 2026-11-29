@@ -898,6 +898,20 @@ input {
   gap: 2px;
 }
 
+.provider-consent-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-consent-help {
+  margin: 0;
+  color: #9da5af;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .provider-row-label {
   color: #aeb5be;
   font-size: 12px;

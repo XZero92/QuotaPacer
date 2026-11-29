@@ -7,18 +7,24 @@ import type {
 } from "./types";
 import {
   displayPercent,
+  extraUsageBadgeLabel,
+  extraUsageBilledNotice,
   formatCompactWindowDuration,
   formatWindowDuration,
   formatWindowLabel,
+  localizedConnectionTitle,
   localizedIssueDetail,
   otherProvidersWithExhaustionRisk,
   preferredCompactWindow,
+  providerDisplayName,
   providerShortName,
   resolveDisplayProvider,
   sortedLargeWindows,
   sortedWindows,
+  spendManagedDetail,
   staleAgeLabel,
   staleLabel,
+  staleReasonLabel,
   usageTone,
 } from "./usage";
 
@@ -224,22 +230,25 @@ describe("사용량 표시 규칙", () => {
     ).toBe("codex/codex:primary");
   });
 
-  it("displayProvider가 꺼져 있으면 첫 켜진 provider로 대체하고 미등록 provider는 숨긴다", () => {
+  it("displayProvider가 꺼져 있으면 등록 순서(Codex → Claude Code → Antigravity)의 첫 켜진 provider로 대체한다", () => {
     const view = usageView([
       providerState([], { provider: "codex", enabled: false }),
       providerState([], { provider: "claude_code", enabled: true }),
       providerState([], { provider: "antigravity", enabled: true }),
     ]);
 
-    expect(resolveDisplayProvider(view, "codex")?.provider).toBe("antigravity");
+    expect(resolveDisplayProvider(view, "codex")?.provider).toBe("claude_code");
     expect(resolveDisplayProvider(view, "antigravity")?.provider).toBe(
       "antigravity",
     );
+    expect(providerDisplayName("claude_code")).toBe("Claude Code");
+    expect(providerShortName("claude_code")).toBe("Claude");
     expect(providerShortName("antigravity")).toBe("AGY");
     expect(providerShortName("codex")).toBe("Codex");
 
     const noneEnabled = usageView([
       providerState([], { provider: "codex", enabled: false }),
+      providerState([], { provider: "claude_code", enabled: false }),
       providerState([], { provider: "antigravity", enabled: false }),
     ]);
     expect(resolveDisplayProvider(noneEnabled, "codex")).toBeNull();
@@ -318,6 +327,44 @@ describe("사용량 표시 규칙", () => {
     });
     expect(formatWindowLabel(agyGroup, "ko")).toBe("Gemini Models · 5시간");
     expect(formatWindowLabel(agyGroup, "en")).toBe("Gemini Models · 5 hours");
+
+    const claudeModel = window({
+      id: "claude_code/weekly:opus",
+      provider: "claude_code",
+      scope: "model",
+      scopeLabel: "Opus",
+      windowDurationMins: 10_080,
+    });
+    expect(formatWindowLabel(claudeModel, "ko")).toBe("Opus · 주간");
+    expect(formatWindowLabel(claudeModel, "en")).toBe("Opus · Weekly");
+  });
+
+  it("Claude 동의, 추가 사용량 배지, 토큰 만료 사유를 한/영으로 제공한다", () => {
+    expect(
+      localizedConnectionTitle("claude_code", "consent_required", "ko"),
+    ).toBe("동의 필요");
+    expect(
+      localizedConnectionTitle("claude_code", "consent_required", "en"),
+    ).toBe("Consent required");
+    expect(extraUsageBadgeLabel("active", "ko")).toBe("추가 사용량 활성");
+    expect(extraUsageBadgeLabel("limitReached", "ko")).toBe(
+      "추가 사용량 한도 도달",
+    );
+    expect(extraUsageBadgeLabel("spendManaged", "ko")).toBe("지출 한도 계정");
+    expect(extraUsageBadgeLabel(null, "ko")).toBeNull();
+    expect(extraUsageBilledNotice("ko")).toBe(
+      "추가 사용량으로 계속 사용 중(과금)",
+    );
+    expect(extraUsageBilledNotice("en")).toBe(
+      "Continuing with extra usage (billed)",
+    );
+    expect(spendManagedDetail("ko")).toContain("지출 한도로 관리되는 계정");
+    expect(staleReasonLabel("tokenRefreshOnNextRun", "ko")).toBe(
+      "다음 Claude 실행 때 갱신",
+    );
+    expect(staleReasonLabel("insufficientScope", "en")).toBe(
+      "Missing usage scope",
+    );
   });
 
   it("소수 퍼센트 반올림과 null 안전 처리를 제공한다", () => {

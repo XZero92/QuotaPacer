@@ -15,6 +15,7 @@ import {
   MIN_OVERLAY_OPACITY,
   REGISTERED_PROVIDERS,
   type CliInfo,
+  type ExtraUsageStatus,
   type Language,
   type LargePlanVisualization,
   type LargeProviderFilter,
@@ -40,6 +41,8 @@ import {
   canRecoverCli,
   displayPercent,
   enabledProviders,
+  extraUsageBadgeLabel,
+  extraUsageBilledNotice,
   formatCompactWindowDuration,
   formatResetTime,
   formatWindowDuration,
@@ -55,8 +58,10 @@ import {
   providerDisplayName,
   providerShortName,
   resolveDisplayProvider,
+  spendManagedDetail,
   staleAgeLabel,
   staleLabel,
+  staleReasonLabel,
   usageTone,
 } from "./usage";
 import "./App.css";
@@ -74,6 +79,23 @@ interface CliRecoveryActions {
   pending: boolean;
   choose: () => Promise<void>;
   useAutomatic: () => Promise<void>;
+}
+
+interface ConsentActions {
+  pending: boolean;
+  error: string | null;
+  grant: () => Promise<void>;
+}
+
+function ExtraUsageChip({
+  status,
+}: {
+  status: ExtraUsageStatus | null | undefined;
+}) {
+  const language = useLanguage();
+  const label = extraUsageBadgeLabel(status, language);
+  if (!label || !status) return null;
+  return <span className={`extra-usage-chip status-${status}`}>{label}</span>;
 }
 
 interface OverlayMenuPosition {
@@ -285,24 +307,39 @@ function EmptySurface({
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
   const language = useLanguage();
-  const title = localizedConnectionTitle(
-    providerState.provider,
-    providerState.connection,
-    language,
-  );
+  const isSpendManaged =
+    providerState.windows.length === 0 &&
+    providerState.extraUsage === "spendManaged";
+  const title = isSpendManaged
+    ? (extraUsageBadgeLabel("spendManaged", language) ??
+      localizedConnectionTitle(
+        providerState.provider,
+        providerState.connection,
+        language,
+      ))
+    : localizedConnectionTitle(
+        providerState.provider,
+        providerState.connection,
+        language,
+      );
   const detail =
     recovery?.error ??
-    localizedIssueDetail(
-      providerState.provider,
-      providerState.connection,
-      providerState.issueCode,
-      providerState.errorMessage,
-      language,
-    );
+    (isSpendManaged
+      ? spendManagedDetail(language)
+      : localizedIssueDetail(
+          providerState.provider,
+          providerState.connection,
+          providerState.issueCode,
+          providerState.errorMessage,
+          language,
+        ));
 
   if (compact) {
     return (
-      <div className="small-card is-empty" aria-label={title}>
+      <div
+        className="small-card is-empty"
+        aria-label={isSpendManaged ? `${title}. ${detail}` : title}
+      >
         <div className="small-ring" aria-hidden="true">
           <strong>—</strong>
         </div>
@@ -322,9 +359,13 @@ function EmptySurface({
             </button>
           ) : (
             <small>
-              {providerState.connection === "starting"
-                ? text(language, "확인 중", "Checking")
-                : text(language, "상태 확인", "Check status")}
+              {providerState.connection === "consent_required"
+                ? text(language, "동의 필요", "Consent required")
+                : isSpendManaged
+                  ? text(language, "지출 한도", "Spend limit")
+                  : providerState.connection === "starting"
+                    ? text(language, "확인 중", "Checking")
+                    : text(language, "상태 확인", "Check status")}
             </small>
           )}
         </div>
@@ -576,6 +617,11 @@ function SmallOverlay({
               "초기화까지 충분합니다",
               "Usage should last until reset",
             );
+  const extraUsageLabel = extraUsageBadgeLabel(
+    providerState.extraUsage,
+    language,
+  );
+  const extraUsageSuffix = extraUsageLabel ? ` · ${extraUsageLabel}` : "";
   const planLabel =
     plannedRemaining === null
       ? ""
@@ -593,11 +639,11 @@ function SmallOverlay({
       aria-label={text(
         language,
         short
-          ? `${providerName} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}`
-          : `${providerName} · ${windowName} 제한 ${remainingText} 남음`,
+          ? `${providerName} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}${extraUsageSuffix}`
+          : `${providerName} · ${windowName} 제한 ${remainingText} 남음${extraUsageSuffix}`,
         short
-          ? `The ${providerName} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " Updates are delayed." : ""}`
-          : `${providerName} · ${windowName} limit, ${remainingText} remaining`,
+          ? `The ${providerName} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " Updates are delayed." : ""}${extraUsageSuffix}`
+          : `${providerName} · ${windowName} limit, ${remainingText} remaining${extraUsageSuffix}`,
       )}
     >
       <div
@@ -701,6 +747,12 @@ function MiddleOverlay({
               `Runs out in ${riskDuration}`,
             )
           : text(language, "초기화까지 충분", "Enough until reset");
+  const extraUsageLabel = extraUsageBadgeLabel(
+    providerState.extraUsage,
+    language,
+  );
+  const extraUsageSuffix = extraUsageLabel ? `, ${extraUsageLabel}` : "";
+  const staleReason = staleReasonLabel(providerState.issueCode, language);
   const planLabel =
     plannedRemaining === null
       ? ""
@@ -730,8 +782,8 @@ function MiddleOverlay({
         className="usage-meter"
         aria-label={text(
           language,
-          `${remainingText} 남음${planLabel}`,
-          `${remainingText} remaining${planLabel}`,
+          `${remainingText} 남음${planLabel}${extraUsageSuffix}`,
+          `${remainingText} remaining${planLabel}${extraUsageSuffix}`,
         )}
       >
         <span
@@ -749,7 +801,8 @@ function MiddleOverlay({
       <div className="middle-footer">
         <small>
           {providerState.connection === "stale"
-            ? staleLabel(providerState.lastSuccessfulAt, undefined, language)
+            ? (staleReason ??
+              staleLabel(providerState.lastSuccessfulAt, undefined, language))
             : short
               ? resetCountdown(featured.resetsAt, updatedAt, language)
               : featured.resetsAt === null
@@ -1625,10 +1678,12 @@ function ShortPaceRow({
   window,
   pace,
   updatedAt,
+  extraUsage,
 }: {
   window: UsageWindow;
   pace: PaceWindowView | undefined;
   updatedAt: number | null;
+  extraUsage?: ExtraUsageStatus | null;
 }) {
   const language = useLanguage();
   const remainingValue = window.remainingPercent ?? 0;
@@ -1639,6 +1694,10 @@ function ShortPaceRow({
   const status = shortPaceStatus(pace, window.resetsAt);
   const exhaustionDuration = shortRiskDuration(pace, updatedAt, language);
   const observation = recentObservationLabel(pace, language);
+  const billedExtraUsage =
+    extraUsage === "active" &&
+    window.remainingPercent !== null &&
+    window.remainingPercent <= 0;
   const summary =
     status === "collecting"
       ? text(language, "페이스 관측 중", "Observing pace")
@@ -1664,8 +1723,14 @@ function ShortPaceRow({
           language,
         )
       : null;
-  const context =
-    status === "risk" && leadDuration !== null
+  const context = billedExtraUsage
+    ? [
+        extraUsageBilledNotice(language),
+        resetCountdown(window.resetsAt, updatedAt, language),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : status === "risk" && leadDuration !== null
       ? [
           text(
             language,
@@ -1782,25 +1847,40 @@ function DisplayOnlyRow({ window }: { window: UsageWindow }) {
 function ProviderStatusRow({
   providerState,
   recovery,
+  consent,
 }: {
   providerState: ProviderUsageState;
   recovery?: CliRecoveryActions;
+  consent?: ConsentActions;
 }) {
   const language = useLanguage();
-  const title = localizedConnectionTitle(
-    providerState.provider,
-    providerState.connection,
-    language,
-  );
+  const isSpendManaged =
+    providerState.windows.length === 0 &&
+    providerState.extraUsage === "spendManaged";
+  const title = isSpendManaged
+    ? (extraUsageBadgeLabel("spendManaged", language) ??
+      localizedConnectionTitle(
+        providerState.provider,
+        providerState.connection,
+        language,
+      ))
+    : localizedConnectionTitle(
+        providerState.provider,
+        providerState.connection,
+        language,
+      );
   const detail =
+    consent?.error ??
     recovery?.error ??
-    localizedIssueDetail(
-      providerState.provider,
-      providerState.connection,
-      providerState.issueCode,
-      providerState.errorMessage,
-      language,
-    );
+    (isSpendManaged
+      ? spendManagedDetail(language)
+      : localizedIssueDetail(
+          providerState.provider,
+          providerState.connection,
+          providerState.issueCode,
+          providerState.errorMessage,
+          language,
+        ));
 
   return (
     <article
@@ -1811,6 +1891,21 @@ function ProviderStatusRow({
         <strong>{title}</strong>
         <small>{detail}</small>
       </div>
+      {consent && providerState.connection === "consent_required" && (
+        <div className="provider-status-actions">
+          <button
+            type="button"
+            className="is-primary"
+            disabled={consent.pending}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => void consent.grant()}
+          >
+            {consent.pending
+              ? text(language, "동의 중", "Saving")
+              : text(language, "동의", "Agree")}
+          </button>
+        </div>
+      )}
       {recovery && (
         <div className="provider-status-actions">
           <button
@@ -1918,11 +2013,13 @@ function PaceRow({
   pace,
   updatedAt,
   visualization,
+  extraUsage,
 }: {
   window: UsageWindow;
   pace: PaceWindowView | undefined;
   updatedAt: number | null;
   visualization: LargePlanVisualization;
+  extraUsage?: ExtraUsageStatus | null;
 }) {
   const language = useLanguage();
   const usedPercent = Math.max(0, Math.min(100, window.usedPercent ?? 0));
@@ -1931,12 +2028,13 @@ function PaceRow({
     remainingDisplay !== null ? `${remainingDisplay}%` : "—";
   const status = paceDisplayStatus(pace, window.resetsAt);
   const basisLabel = forecastBasisLabel(pace, language);
-  const contextLabel = paceContextLabel(
-    pace,
-    window.resetsAt,
-    status,
-    language,
-  );
+  const billedExtraUsage =
+    extraUsage === "active" &&
+    window.remainingPercent !== null &&
+    window.remainingPercent <= 0;
+  const contextLabel = billedExtraUsage
+    ? extraUsageBilledNotice(language)
+    : paceContextLabel(pace, window.resetsAt, status, language);
 
   return (
     <article className={`pace-row status-${status}`}>
@@ -1988,18 +2086,16 @@ function FreshnessIndicator({
 }) {
   const language = useLanguage();
   if (providerState.connection === "stale") {
+    const reason = staleReasonLabel(providerState.issueCode, language);
     const compactStaleAge =
       staleAgeLabel(providerState.lastSuccessfulAt, undefined, language) ??
+      reason ??
       text(language, "지연", "Delayed");
+    const fullLabel = reason
+      ? `${staleLabel(providerState.lastSuccessfulAt, undefined, language)} · ${reason}`
+      : staleLabel(providerState.lastSuccessfulAt, undefined, language);
     return (
-      <span
-        className="pace-freshness-status is-stale"
-        aria-label={staleLabel(
-          providerState.lastSuccessfulAt,
-          undefined,
-          language,
-        )}
-      >
+      <span className="pace-freshness-status is-stale" aria-label={fullLabel}>
         <i className="pace-freshness" aria-hidden="true" />
         <small aria-hidden="true">{compactStaleAge}</small>
       </span>
@@ -2029,6 +2125,7 @@ function LargeOverlay({
   planVisualizationError,
   onPlanVisualizationChange,
   recoveryForProvider,
+  consentForProvider,
   onOpenSettings,
   onOpenMenu,
 }: {
@@ -2043,6 +2140,9 @@ function LargeOverlay({
   recoveryForProvider: (
     providerState: ProviderUsageState,
   ) => CliRecoveryActions | undefined;
+  consentForProvider: (
+    providerState: ProviderUsageState,
+  ) => ConsentActions | undefined;
   onOpenSettings: () => void;
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
@@ -2129,7 +2229,10 @@ function LargeOverlay({
         <div className="pace-list-title-status">
           <strong>QuotaPacer</strong>
           {headerProviderState && (
-            <FreshnessIndicator providerState={headerProviderState} />
+            <>
+              <ExtraUsageChip status={headerProviderState.extraUsage} />
+              <FreshnessIndicator providerState={headerProviderState} />
+            </>
           )}
         </div>
         <div className="pace-list-header-actions">
@@ -2220,6 +2323,7 @@ function LargeOverlay({
             providerState.lastSuccessfulAt ??
             null;
           const sectionRecovery = recoveryForProvider(providerState);
+          const sectionConsent = consentForProvider(providerState);
 
           return (
             <section
@@ -2232,7 +2336,10 @@ function LargeOverlay({
               {section.showHeader && (
                 <div className="provider-section-header">
                   <strong>{providerDisplayName(section.provider)}</strong>
-                  <FreshnessIndicator providerState={providerState} />
+                  <div className="provider-section-meta">
+                    <ExtraUsageChip status={providerState.extraUsage} />
+                    <FreshnessIndicator providerState={providerState} />
+                  </div>
                 </div>
               )}
               {section.rows.map((row, index) => {
@@ -2242,6 +2349,7 @@ function LargeOverlay({
                       key={`${section.provider}:status:${index}`}
                       providerState={providerState}
                       recovery={sectionRecovery}
+                      consent={sectionConsent}
                     />
                   );
                 }
@@ -2261,6 +2369,7 @@ function LargeOverlay({
                         window={window}
                         pace={paceByWindow.get(window.id)}
                         updatedAt={providerUpdatedAt}
+                        extraUsage={providerState.extraUsage}
                       />
                     );
                   case "detail":
@@ -2271,6 +2380,7 @@ function LargeOverlay({
                         pace={paceByWindow.get(window.id)}
                         updatedAt={providerUpdatedAt}
                         visualization={planVisualization}
+                        extraUsage={providerState.extraUsage}
                       />
                     );
                   case "reserveWaiting":
@@ -2315,6 +2425,12 @@ function App() {
   >({});
   const [cliActionPending, setCliActionPending] = useState<
     Partial<Record<ProviderId, boolean>>
+  >({});
+  const [consentPending, setConsentPending] = useState<
+    Partial<Record<ProviderId, boolean>>
+  >({});
+  const [consentErrors, setConsentErrors] = useState<
+    Partial<Record<ProviderId, string | null>>
   >({});
   const [planVisualizationError, setPlanVisualizationError] = useState<
     string | null
@@ -2609,6 +2725,47 @@ function App() {
     ],
   );
 
+  const grantOAuthConsent = useCallback(
+    async (provider: ProviderId) => {
+      setConsentPending((current) => ({ ...current, [provider]: true }));
+      setConsentErrors((current) => ({ ...current, [provider]: null }));
+      try {
+        await invoke("set_provider_oauth_consent", {
+          provider,
+          consented: true,
+        });
+      } catch (error) {
+        setConsentErrors((current) => ({
+          ...current,
+          [provider]:
+            language === "ko" && typeof error === "string"
+              ? error
+              : text(
+                  language,
+                  "동의를 저장하지 못했습니다.",
+                  "Couldn't save consent.",
+                ),
+        }));
+      } finally {
+        setConsentPending((current) => ({ ...current, [provider]: false }));
+      }
+    },
+    [language],
+  );
+
+  const consentForProvider = useCallback(
+    (providerState: ProviderUsageState): ConsentActions | undefined => {
+      if (providerState.connection !== "consent_required") return undefined;
+      const provider = providerState.provider;
+      return {
+        pending: consentPending[provider] ?? false,
+        error: consentErrors[provider] ?? null,
+        grant: () => grantOAuthConsent(provider),
+      };
+    },
+    [consentErrors, consentPending, grantOAuthConsent],
+  );
+
   const compactRecovery = displayProvider
     ? recoveryForProvider(displayProvider)
     : undefined;
@@ -2662,6 +2819,7 @@ function App() {
               void changePlanVisualization(visualization)
             }
             recoveryForProvider={recoveryForProvider}
+            consentForProvider={consentForProvider}
             onOpenSettings={openSettings}
             onOpenMenu={showMenuAt}
           />
