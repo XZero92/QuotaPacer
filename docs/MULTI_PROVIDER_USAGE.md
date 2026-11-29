@@ -2,7 +2,7 @@
 
 ## 문서 상태
 
-이 문서는 QuotaPacer를 **Codex 전용에서 Codex·Claude Code·Antigravity 다중 provider로 확장**하기 위한 설계안입니다. 아직 **구현되지 않은 예정 기능**이며, 제품 경계·원칙과의 관계는 [PROJECT_DIRECTION](./PROJECT_DIRECTION.md)을 따릅니다. 구현이 진행되면 각 단계에서 소스·테스트가 최종 기준이 되고, 이 문서는 그에 맞춰 갱신합니다.
+이 문서는 QuotaPacer를 **Codex 전용에서 Codex·Claude Code·Antigravity 다중 provider로 확장**하기 위한 설계안입니다. Phase 0~2(Codex provider 구조, Antigravity, 다중 provider UI·알림)는 구현되었고 **Phase 3(Claude Code)이 남아 있습니다**(§10). 제품 경계·원칙과의 관계는 [PROJECT_DIRECTION](./PROJECT_DIRECTION.md)을 따릅니다. 구현이 진행되면 각 단계에서 소스·테스트가 최종 기준이 되고, 이 문서는 그에 맞춰 갱신합니다.
 
 설계는 GPT-6.2-Sol·Gemini 4 Neon 에이전트와의 2라운드 토의와 Phase 0 로컬 실측으로 수렴한 결과입니다. 실측치는 2026-11-29 기준 로컬 환경(Windows 11, `codex`/`claude 2.1.332`/`agy 1.5.19`, Claude Team 플랜 계정)에서 확인했습니다.
 
@@ -376,7 +376,7 @@ struct UsageViewState { revision: u64, providers: Vec<ProviderUsageState> }
 - **Large(360px 폭)**: 활성 provider ≥2일 때만 헤더 아래 필터 바(`전체 | Codex | Claude | AGY`, 32px)와 provider별 섹션 헤더(28px, provider명+최신성)를 노출. 1개면 기존 밀도 유지. 높이 = 외곽16 + 헤더48 + 필터(0|32) + 섹션(28×N) + 행 합, **최대 520px**(모니터 작업영역도 상한), 초과 시 내부 스크롤. 행 높이: 단기 80, 장기 176, 표시전용 56, 폴백 48/56, 소진 44, 오류/대기 배너 52.
 - **Rust `overlay_dimensions`와 React 행 분류를 하나의 layout projection으로 공유**해 높이 드리프트를 막는다(현재 두 곳에 중복).
 - **설정 창**: "서비스 연결" 섹션 — provider별 활성화 스위치, 상태 배지(탐지됨+버전/미설치/동의 필요/로그인 필요/세션 대기/플랜 미지원), 실행 파일 경로 선택·자동 탐지 복귀, 첫 실행 이후 새로 발견된 CLI의 "발견됨 · 켜기" 안내. Claude는 OAuth 옵트인 동의(스캔으로 켜진 경우 `ConsentRequired` 해제), 그리고 프로필별 statusLine 상태(§2.2.4의 판정, 마지막 수신 시각, 디코딩한 원래 명령)와 연결·다시 연결·해제 버튼. Antigravity는 CLI 로그인 안내. 저장 성공 후에만 워커 활성/재시작 적용.
-- **트레이·컨텍스트 메뉴**: `표시 대상 ▸`(자동+provider 목록), `새로고침`은 활성 provider 병렬.
+- **트레이·컨텍스트 메뉴**: `표시 대상 ▸`(켜진 provider 목록만, 자동 항목 없음 — Small·Middle은 자동 전환하지 않음), `새로고침`은 켜진 provider 전체.
 
 ## 7. Pace 일반화
 
@@ -409,8 +409,8 @@ struct UsageViewState { revision: u64, providers: Vec<ProviderUsageState> }
 ## 10. 구현 단계
 
 - **Phase 0 (완료)**: Claude OAuth 응답·UA 필터·Team 반환 확인, Antigravity `/usage` 스키마·기간 필드·턴 미소비 확인. fixture 확보.
-- **Phase 1 — Rust 코어 + Codex 동등성**: provider 모듈·`usage_service`·공통 타입·`revision`, window id 네임스페이스, Luna Reserve 격리, settings/pace-history 마이그레이션. 기존 Codex 테스트 전부 통과 + v1→v2 이력/레거시 경로 승격 테스트.
-- **Phase 2 — Antigravity + 다중 provider UI**: `antigravity.rs`(가짜 CLI로 argv·버전·stdout/stderr·타임아웃·sentinel·누락 필드), `types.ts`/`App.tsx`/`SettingsApp.tsx`/`lib.rs`(헤더·대표 창·필터·섹션·높이 공유·트레이·설정). Vitest로 1/2/3 provider 조합·오류 격리·높이 키.
+- **Phase 1 (완료, `f5226a4`) — Rust 코어 + Codex 동등성**: provider 모듈·`usage_service`·공통 타입·`revision`, window id 네임스페이스, Luna Reserve 격리, settings/pace-history 마이그레이션. 기존 Codex 테스트 전부 통과 + v1→v2 이력/레거시 경로 승격 테스트.
+- **Phase 2 (완료) — Antigravity + 다중 provider UI**: 2a(`a321ded`)에서 `antigravity.rs`와 다중 provider IPC를 기존 IPC와 병행 추가하고, 2b에서 UI를 새 IPC로 전환하며 Phase 1 호환 projection·호환 동작을 제거했다. 2b는 Rust layout projection(`UsageViewState.large_layout`)을 Large 행 분류·높이의 단일 원천으로 두고, 설정 v3(provider별 알림, `displayProvider`, `largeProviderFilter`), provider 사유 코드(`UsageIssueCode`) 현지화를 포함한다. 어댑터가 있는 provider만 `ProviderId::REGISTERED`로 노출하므로 Phase 3은 Claude를 여기에 추가해 UI를 확장한다.
 - **Phase 3 — Claude**: `claude.rs` OAuth 폴러(401/403/429 처리, 관대한 파싱, UA 상수), `claude auth status --json`은 로그인·유형 판별에만 저빈도 사용(email·org 미저장). statusLine 브리지(`src-tauri/bridge`)와 체이닝 관리자(`statusline/`)를 v1에 포함한다. 착수 시 먼저 검증: Windows에서 Git Bash·PowerShell 각각으로 브리지 명령 문자열 해석(공백 경로 포함), 부모 셸 재사용, 취소 시 자식 종료, Team 플랜 statusLine의 `rate_limits` 수신 여부. 테스트: 판정 7종 fixture, 셸 문법이 섞인 원래 명령(따옴표·`&&`·파이프·환경변수 할당·여러 줄 출력)의 바이트 동일 전달과 종료 코드 보존, IPC 미수신 시 지연 없음, 쓰기 직전 동시 수정, 핑퐁 시나리오, 해제·언인스톨 복원.
 - **Phase 4 — 통합 검증**: typecheck·lint·test·rustfmt·clippy, Win/mac/Linux 수동 QA(동시 연결·드래그·투명도·트레이·OS 알림·다중 모니터), 문서 갱신.
 
