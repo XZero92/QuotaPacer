@@ -5,7 +5,7 @@ use crate::provider::{
 };
 use crate::usage::{
     compare_windows, namespaced_window_id, unix_timestamp, ConnectionState, Freshness, ProviderId,
-    ScopeKind, UsageWindow, UsageWindowRole,
+    ScopeKind, UsageIssueCode, UsageWindow, UsageWindowRole,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,9 +40,10 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn resolve_executable(&self, explicit: Option<&Path>) -> Result<PathBuf, ProviderFailure> {
-        resolve_executable(&CODEX_CLI_SPEC, explicit).map_err(|message| ProviderFailure {
+        resolve_executable(&CODEX_CLI_SPEC, explicit).map_err(|error| ProviderFailure {
             connection: ConnectionState::CliMissing,
-            message,
+            issue_code: error.issue_code,
+            message: error.message,
         })
     }
 
@@ -50,7 +51,7 @@ impl ProviderAdapter for CodexAdapter {
         let executable = self
             .resolve_executable(explicit.as_deref())
             .map_err(|failure| failure.message)?;
-        validate_compatible_cli(&executable)
+        validate_compatible_cli(&executable).map_err(|failure| failure.message)
     }
 
     fn run(&self, mut ctx: ProviderRunContext) {
@@ -75,6 +76,7 @@ impl ProviderAdapter for CodexAdapter {
                         "_process/exited" => {
                             if !ctx.emit(ProviderUpdateKind::Failure(ProviderFailure {
                                 connection: ConnectionState::Error,
+                                issue_code: UsageIssueCode::ProcessExited,
                                 message: "Codex app-server가 종료되었습니다.".to_string(),
                             })) {
                                 return;
@@ -147,6 +149,7 @@ struct CodexSnapshot {
     fallback_active: bool,
     featured_window_id: Option<String>,
     observed_at: i64,
+    warning_code: Option<UsageIssueCode>,
     warning: Option<String>,
 }
 
@@ -157,14 +160,16 @@ impl CodexSnapshot {
             fallback_active: self.fallback_active,
             featured_window_id: self.featured_window_id,
             observed_at: self.observed_at,
+            warning_code: self.warning_code,
             warning: self.warning,
         }
     }
 }
 
-fn rpc_failure(message: String) -> ProviderFailure {
+fn rpc_failure(issue_code: UsageIssueCode, message: String) -> ProviderFailure {
     ProviderFailure {
         connection: ConnectionState::Error,
+        issue_code,
         message,
     }
 }
@@ -174,13 +179,12 @@ fn connect(
     explicit_path: Option<&Path>,
 ) -> Result<(RpcProcess, CodexSnapshot), ProviderFailure> {
     let executable = adapter.resolve_executable(explicit_path)?;
-    let cli = validate_compatible_cli(&executable).map_err(|message| ProviderFailure {
-        connection: ConnectionState::CliUnsupported,
-        message,
-    })?;
+    let cli = validate_compatible_cli(&executable)?;
 
-    let mut rpc = RpcProcess::spawn(&executable).map_err(rpc_failure)?;
+    let mut rpc = RpcProcess::spawn(&executable)
+        .map_err(|message| rpc_failure(UsageIssueCode::QueryFailed, message))?;
     if !cli.meets_recommended_version {
+        rpc.compatibility_warning_code = Some(UsageIssueCode::RecommendedVersionWarning);
         rpc.compatibility_warning = Some(format!(
             "Codex CLI 0.144.6 이상을 권장합니다. 현재 버전: {}",
             cli.version
@@ -196,14 +200,11 @@ fn connect(
                 "version": env!("CARGO_PKG_VERSION")
             }
         })),
-    )
-    .map_err(rpc_failure)?;
+    )?;
     rpc.notify("initialized", Some(json!({})))
-        .map_err(rpc_failure)?;
+        .map_err(|message| rpc_failure(UsageIssueCode::QueryFailed, message))?;
 
-    let account = rpc
-        .request("account/read", Some(json!({ "refreshToken": false })))
-        .map_err(rpc_failure)?;
+    let account = rpc.request("account/read", Some(json!({ "refreshToken": false })))?;
     validate_account(&account)?;
 
     let snapshot = fetch_rate_limits(&mut rpc)?;
@@ -216,25 +217,27 @@ fn validate_account(value: &Value) -> Result<(), ProviderFailure> {
         Some("chatgpt" | "chatgptAuthTokens" | "agentIdentity" | "personalAccessToken") => Ok(()),
         Some("apiKey" | "amazonBedrock") => Err(ProviderFailure {
             connection: ConnectionState::UnsupportedAuth,
+            issue_code: UsageIssueCode::ApiKeyAuthUnsupported,
             message: "ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다.".to_string(),
         }),
         Some(_) => Err(ProviderFailure {
             connection: ConnectionState::UnsupportedAuth,
+            issue_code: UsageIssueCode::AuthUnsupported,
             message: "현재 Codex 인증 방식에서는 계정 사용량을 조회할 수 없습니다.".to_string(),
         }),
         None => Err(ProviderFailure {
             connection: ConnectionState::LoginRequired,
+            issue_code: UsageIssueCode::LoginRequired,
             message: "터미널에서 `codex login`을 실행해 주세요.".to_string(),
         }),
     }
 }
 
 fn fetch_rate_limits(rpc: &mut RpcProcess) -> Result<CodexSnapshot, ProviderFailure> {
-    let response = rpc
-        .request("account/rateLimits/read", None)
-        .map_err(rpc_failure)?;
+    let response = rpc.request("account/rateLimits/read", None)?;
     let observed_at = unix_timestamp();
-    let windows = normalize_rate_limits(response, observed_at).map_err(rpc_failure)?;
+    let windows = normalize_rate_limits(response, observed_at)
+        .map_err(|message| rpc_failure(UsageIssueCode::ParseError, message))?;
     let fallback_active = is_luna_reserve_active(&windows);
     let featured_window_id = windows.first().map(|window| window.id.clone());
     Ok(CodexSnapshot {
@@ -242,6 +245,7 @@ fn fetch_rate_limits(rpc: &mut RpcProcess) -> Result<CodexSnapshot, ProviderFail
         fallback_active,
         featured_window_id,
         observed_at,
+        warning_code: rpc.compatibility_warning_code,
         warning: rpc.compatibility_warning.clone(),
     })
 }
@@ -409,10 +413,18 @@ fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
     })
 }
 
-fn validate_compatible_cli(executable: &Path) -> Result<CliInfo, String> {
-    let cli = validate_cli(executable)?;
+fn validate_compatible_cli(executable: &Path) -> Result<CliInfo, ProviderFailure> {
+    let cli = validate_cli(executable).map_err(|message| ProviderFailure {
+        connection: ConnectionState::CliUnsupported,
+        issue_code: UsageIssueCode::CliAppServerUnsupported,
+        message,
+    })?;
     if !cli.app_server_supported {
-        return Err("설치된 Codex CLI가 app-server를 지원하지 않습니다.".to_string());
+        return Err(ProviderFailure {
+            connection: ConnectionState::CliUnsupported,
+            issue_code: UsageIssueCode::CliAppServerUnsupported,
+            message: "설치된 Codex CLI가 app-server를 지원하지 않습니다.".to_string(),
+        });
     }
     Ok(cli)
 }
@@ -434,6 +446,7 @@ struct RpcProcess {
     pending: Arc<Mutex<HashMap<u64, Sender<Value>>>>,
     notifications: Receiver<Value>,
     next_id: AtomicU64,
+    compatibility_warning_code: Option<UsageIssueCode>,
     compatibility_warning: Option<String>,
 }
 
@@ -494,11 +507,12 @@ impl RpcProcess {
             pending,
             notifications,
             next_id: AtomicU64::new(1),
+            compatibility_warning_code: None,
             compatibility_warning: None,
         })
     }
 
-    fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, String> {
+    fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, ProviderFailure> {
         self.request_with_timeout(method, params, REQUEST_TIMEOUT)
     }
 
@@ -507,12 +521,17 @@ impl RpcProcess {
         method: &str,
         params: Option<Value>,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, ProviderFailure> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
         self.pending
             .lock()
-            .map_err(|_| "app-server 요청 상태를 잠글 수 없습니다.".to_string())?
+            .map_err(|_| {
+                rpc_failure(
+                    UsageIssueCode::QueryFailed,
+                    "app-server 요청 상태를 잠글 수 없습니다.".to_string(),
+                )
+            })?
             .insert(id, sender);
 
         let mut message = json!({ "method": method, "id": id });
@@ -523,14 +542,20 @@ impl RpcProcess {
             if let Ok(mut pending) = self.pending.lock() {
                 pending.remove(&id);
             }
-            return Err(error);
+            return Err(rpc_failure(UsageIssueCode::QueryFailed, error));
         }
 
-        let response = receiver
-            .recv_timeout(timeout)
-            .map_err(|_| format!("app-server 요청 시간이 초과되었습니다: {method}"))?;
+        let response = receiver.recv_timeout(timeout).map_err(|_| {
+            rpc_failure(
+                UsageIssueCode::Timeout,
+                format!("app-server 요청 시간이 초과되었습니다: {method}"),
+            )
+        })?;
         if let Some(error) = response.get("error") {
-            return Err(format!("app-server 오류: {error}"));
+            return Err(rpc_failure(
+                UsageIssueCode::QueryFailed,
+                format!("app-server 오류: {error}"),
+            ));
         }
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -694,10 +719,11 @@ input.on("line", (line) => {{
         assert_eq!(snapshot.windows.len(), 1);
         assert_eq!(snapshot.windows[0].id, "codex/codex:primary");
         assert_eq!(snapshot.windows[0].window_duration_mins, Some(10_080));
-        assert!(rpc
+        let timeout_err = rpc
             .request_with_timeout("hang", None, Duration::from_millis(30))
-            .unwrap_err()
-            .contains("시간이 초과"));
+            .unwrap_err();
+        assert_eq!(timeout_err.issue_code, UsageIssueCode::Timeout);
+        assert!(timeout_err.message.contains("시간이 초과"));
 
         drop(rpc);
         let protocol = fs::read_to_string(log).unwrap();
@@ -807,6 +833,7 @@ input.on("line", (line) => {{
                 false,
                 None,
                 TEST_OBSERVED_AT,
+                None,
                 None,
             )
             .connection,
@@ -924,6 +951,7 @@ input.on("line", (line) => {{
             snapshot.fallback_active,
             snapshot.featured_window_id,
             snapshot.observed_at,
+            snapshot.warning_code,
             snapshot.warning,
         );
         assert!(matches!(

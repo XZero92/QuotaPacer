@@ -1423,6 +1423,205 @@ body,
   color: var(--color-actual);
 }
 
+.other-provider-risk-dot {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 4;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+  background: var(--color-exhaustion-danger);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgb(255 107 114 / 16%);
+}
+
+.empty-guide-body {
+  display: flex;
+  height: 176px;
+  padding: 16px 20px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.empty-guide-body > strong {
+  color: var(--color-primary-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.empty-guide-body > p {
+  margin: 0;
+  color: var(--color-secondary-text);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.empty-guide-button {
+  height: 28px;
+  padding: 0 12px;
+  margin-top: 4px;
+  color: var(--color-primary-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #2c3139;
+  border: 1px solid #565f6b;
+  border-radius: 8px;
+}
+
+.empty-guide-button:hover {
+  background: #353b44;
+  border-color: #6a7482;
+}
+
+.large-filter-bar {
+  display: flex;
+  height: 32px;
+  padding: 0 14px;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid rgb(255 255 255 / 7%);
+}
+
+.large-filter-button {
+  height: 22px;
+  padding: 0 9px;
+  color: var(--color-secondary-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+.large-filter-button:hover {
+  color: var(--color-primary-text);
+  background: rgb(255 255 255 / 6%);
+}
+
+.large-filter-button.is-active {
+  color: var(--color-primary-text);
+  background: #2c3139;
+  border-color: #565f6b;
+}
+
+.provider-section + .provider-section {
+  border-top: 1px solid rgb(255 255 255 / 9%);
+}
+
+.provider-section-header {
+  display: flex;
+  height: 28px;
+  padding: 0 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.provider-section-header > strong {
+  color: var(--color-secondary-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.provider-status-row {
+  display: flex;
+  height: 52px;
+  padding: 6px 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.provider-status-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.provider-status-copy > strong {
+  overflow: hidden;
+  color: var(--color-primary-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-status-copy > small {
+  overflow: hidden;
+  color: var(--color-secondary-text);
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-status-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.provider-status-actions button {
+  height: 24px;
+  padding: 0 8px;
+  color: var(--color-primary-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #2c3139;
+  border: 1px solid #565f6b;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.provider-status-actions button.is-secondary {
+  color: var(--color-secondary-text);
+  background: transparent;
+}
+
+.display-only-row {
+  display: flex;
+  height: 56px;
+  padding: 7px 2px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+
+.display-only-detail {
+  overflow: hidden;
+  color: var(--color-secondary-text);
+  font-size: 11px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pace-row + .display-only-row,
+.short-pace-row + .display-only-row,
+.display-only-row + .pace-row,
+.display-only-row + .short-pace-row,
+.display-only-row + .display-only-row,
+.provider-status-row + .pace-row,
+.provider-status-row + .short-pace-row,
+.provider-status-row + .display-only-row {
+  border-top: 1px solid rgb(255 255 255 / 7%);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .overlay:not(.is-appearance-previewing) {
     transition: opacity 120ms ease;

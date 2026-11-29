@@ -1,8 +1,15 @@
+use crate::usage::UsageIssueCode;
 use std::env;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CliLocatorError {
+    pub issue_code: UsageIssueCode,
+    pub message: String,
+}
 
 pub struct CliLocatorSpec<'a> {
     pub display_name: &'a str,
@@ -14,7 +21,7 @@ pub struct CliLocatorSpec<'a> {
 pub fn resolve_executable(
     spec: &CliLocatorSpec<'_>,
     explicit_path: Option<&Path>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, CliLocatorError> {
     if let Some(path) = explicit_path {
         return validate_candidate(spec.display_name, path.to_path_buf());
     }
@@ -41,20 +48,26 @@ pub fn resolve_executable(
         return Ok(path.clone());
     }
 
-    Err(format!(
-        "{}를 찾을 수 없습니다. CLI를 설치하거나 실행 파일 경로를 선택해 주세요.",
-        spec.display_name
-    ))
+    Err(CliLocatorError {
+        issue_code: UsageIssueCode::CliNotFound,
+        message: format!(
+            "{}를 찾을 수 없습니다. CLI를 설치하거나 실행 파일 경로를 선택해 주세요.",
+            spec.display_name
+        ),
+    })
 }
 
-fn validate_candidate(display_name: &str, path: PathBuf) -> Result<PathBuf, String> {
+fn validate_candidate(display_name: &str, path: PathBuf) -> Result<PathBuf, CliLocatorError> {
     if path.is_file() {
         Ok(path)
     } else {
-        Err(format!(
-            "{display_name} 실행 파일이 존재하지 않습니다: {}",
-            path.display()
-        ))
+        Err(CliLocatorError {
+            issue_code: UsageIssueCode::CliExecutableNotFound,
+            message: format!(
+                "{display_name} 실행 파일이 존재하지 않습니다: {}",
+                path.display()
+            ),
+        })
     }
 }
 
@@ -194,7 +207,8 @@ mod tests {
 
         let missing_explicit = dir.join("missing-explicit.exe");
         let error = resolve_executable(&spec, Some(&missing_explicit)).unwrap_err();
-        assert!(error.contains("존재하지 않습니다"));
+        assert_eq!(error.issue_code, UsageIssueCode::CliExecutableNotFound);
+        assert!(error.message.contains("존재하지 않습니다"));
 
         fs::remove_dir_all(dir).unwrap();
     }

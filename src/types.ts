@@ -1,4 +1,16 @@
+export type ProviderId = "codex" | "claude_code" | "antigravity";
+export type RegisteredProviderId = "codex" | "antigravity";
+
+export const REGISTERED_PROVIDERS: readonly RegisteredProviderId[] = [
+  "codex",
+  "antigravity",
+];
+
+export type LargeProviderFilter =
+  "all" | "codex" | "claude_code" | "antigravity";
+
 export type ConnectionState =
+  | "disabled"
   | "starting"
   | "ready"
   | "stale"
@@ -9,27 +21,86 @@ export type ConnectionState =
   | "unsupported_auth"
   | "error";
 
-export type UsageWindowKind = "regular" | "lunaReserve";
+export type UsageIssueCode =
+  | "cliNotFound"
+  | "cliExecutableNotFound"
+  | "cliUnsupportedVersion"
+  | "cliAppServerUnsupported"
+  | "cliUsageUnsupported"
+  | "loginRequired"
+  | "apiKeyAuthUnsupported"
+  | "authUnsupported"
+  | "processExited"
+  | "timeout"
+  | "parseError"
+  | "queryFailed"
+  | "recommendedVersionWarning";
+
+export type ScopeKind = "account" | "modelGroup";
+export type UsageWindowRole = "regular" | "fallbackReserve";
+export type Freshness = "confirmed" | "stale";
 
 export interface UsageWindow {
   id: string;
-  bucketId: string;
-  bucketLabel: string | null;
-  kind: UsageWindowKind;
-  usedPercent: number;
-  remainingPercent: number;
+  provider: ProviderId;
+  scope: ScopeKind;
+  scopeLabel: string | null;
+  role: UsageWindowRole;
+  usedPercent: number | null;
+  remainingPercent: number | null;
   windowDurationMins: number | null;
   resetsAt: number | null;
+  freshness: Freshness;
+  observedAt: number | null;
+}
+
+export interface ProviderUsageState {
+  provider: ProviderId;
+  enabled: boolean;
+  connection: ConnectionState;
+  windows: UsageWindow[];
+  fallbackActive: boolean;
+  featuredWindowId: string | null;
+  lastSuccessfulAt: number | null;
+  issueCode: UsageIssueCode | null;
+  errorMessage: string | null;
+}
+
+export type LargeRowKind =
+  | "short"
+  | "detail"
+  | "displayOnly"
+  | "reserveWaiting"
+  | "reserveAvailable"
+  | "reserveExhausted"
+  | "regularExhausted"
+  | "statusBanner";
+
+export interface LargeLayoutRow {
+  kind: LargeRowKind;
+  windowId: string | null;
+  height: number;
+}
+
+export interface LargeLayoutSection {
+  provider: ProviderId;
+  showHeader: boolean;
+  rows: LargeLayoutRow[];
+}
+
+export interface LargeLayoutProjection {
+  width: number;
+  height: number;
+  showFilterBar: boolean;
+  activeFilter: LargeProviderFilter;
+  isEmptyGuide: boolean;
+  sections: LargeLayoutSection[];
 }
 
 export interface UsageViewState {
-  connection: ConnectionState;
-  windows: UsageWindow[];
-  lunaReserveActive: boolean;
-  featuredWindowId: string | null;
-  fetchedAt: number | null;
-  lastSuccessfulAt: number | null;
-  errorMessage: string | null;
+  revision: number;
+  providers: ProviderUsageState[];
+  largeLayout: LargeLayoutProjection;
 }
 
 export interface CliInfo {
@@ -74,7 +145,7 @@ export interface PaceWindowView {
 
 export interface PaceViewState {
   windows: PaceWindowView[];
-  updatedAt: number | null;
+  updatedAtByProvider: Partial<Record<ProviderId, number>>;
 }
 
 export type LargePlanVisualization = "deviation" | "weeklyAllocation";
@@ -82,19 +153,39 @@ export type Language = "ko" | "en";
 
 export interface PaceSettings {
   weekdayWeights: number[];
-  osNotificationsEnabled: boolean;
+}
+
+export interface EditableProviderSettings {
+  provider: ProviderId;
+  enabled: boolean;
+  executablePath: string | null;
+  notificationsEnabled: boolean;
 }
 
 export interface EditableSettings {
   paceSettings: PaceSettings;
+  providers: EditableProviderSettings[];
   overlayOpacity: number;
   language: Language;
+}
+
+export interface ProviderDiscoveryInfo {
+  provider: ProviderId;
+  initialScanCompleted: boolean;
+  detected: boolean;
+  compatible: boolean;
+  version: string | null;
+  detectedPath: string | null;
+  connection: ConnectionState;
+  issueCode: UsageIssueCode | null;
+  errorMessage: string | null;
 }
 
 export interface SettingsSession {
   sessionId: number;
   settings: EditableSettings;
   launchAtLogin: boolean;
+  providerDiscovery: ProviderDiscoveryInfo[];
 }
 
 export interface OverlayAppearance {

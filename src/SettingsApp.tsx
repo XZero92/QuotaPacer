@@ -9,13 +9,26 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   isPermissionGranted,
   requestPermission,
 } from "@tauri-apps/plugin-notification";
-import type { EditableSettings, PaceSettings, SettingsSession } from "./types";
-import { DEFAULT_OVERLAY_OPACITY, MIN_OVERLAY_OPACITY } from "./types";
+import {
+  DEFAULT_OVERLAY_OPACITY,
+  MIN_OVERLAY_OPACITY,
+  REGISTERED_PROVIDERS,
+  type CliInfo,
+  type EditableProviderSettings,
+  type EditableSettings,
+  type Language,
+  type PaceSettings,
+  type ProviderDiscoveryInfo,
+  type ProviderId,
+  type SettingsSession,
+} from "./types";
 import { DEFAULT_LANGUAGE, text } from "./i18n";
+import { providerDisplayName } from "./usage";
 import "./SettingsApp.css";
 
 const KOREAN_DAY_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
@@ -47,10 +60,18 @@ const WEEKDAY_WEIGHT_PRESETS = {
 
 const DEFAULT_PACE_SETTINGS: PaceSettings = {
   weekdayWeights: DEFAULT_WEEKDAY_WEIGHTS,
-  osNotificationsEnabled: false,
 };
+const DEFAULT_PROVIDERS: EditableProviderSettings[] = REGISTERED_PROVIDERS.map(
+  (provider) => ({
+    provider,
+    enabled: false,
+    executablePath: null,
+    notificationsEnabled: false,
+  }),
+);
 const DEFAULT_EDITABLE_SETTINGS: EditableSettings = {
   paceSettings: DEFAULT_PACE_SETTINGS,
+  providers: DEFAULT_PROVIDERS,
   overlayOpacity: DEFAULT_OVERLAY_OPACITY,
   language: DEFAULT_LANGUAGE,
 };
@@ -65,18 +86,134 @@ const LANGUAGE_OPTIONS: ReadonlyArray<{
 
 type PermissionStatus = "checking" | "granted" | "denied";
 
+function normalizeProviders(
+  providers: EditableProviderSettings[] | undefined,
+): EditableProviderSettings[] {
+  const byId = new Map(
+    (providers ?? []).map((entry) => [entry.provider, entry]),
+  );
+  return REGISTERED_PROVIDERS.map((provider) => {
+    const existing = byId.get(provider);
+    return {
+      provider,
+      enabled: existing?.enabled ?? false,
+      executablePath: existing?.executablePath ?? null,
+      notificationsEnabled: existing?.notificationsEnabled ?? false,
+    };
+  });
+}
+
 function settingsEqual(left: EditableSettings, right: EditableSettings) {
+  const leftProviders = normalizeProviders(left.providers);
+  const rightProviders = normalizeProviders(right.providers);
   return (
     left.overlayOpacity === right.overlayOpacity &&
     left.language === right.language &&
-    left.paceSettings.osNotificationsEnabled ===
-      right.paceSettings.osNotificationsEnabled &&
     left.paceSettings.weekdayWeights.length ===
       right.paceSettings.weekdayWeights.length &&
     left.paceSettings.weekdayWeights.every((value, index) =>
       Object.is(value, right.paceSettings.weekdayWeights[index]),
-    )
+    ) &&
+    leftProviders.every((entry, index) => {
+      const other = rightProviders[index];
+      return (
+        entry.provider === other.provider &&
+        entry.enabled === other.enabled &&
+        entry.executablePath === other.executablePath &&
+        entry.notificationsEnabled === other.notificationsEnabled
+      );
+    })
   );
+}
+
+function providerStatusBadge(
+  draft: EditableProviderSettings,
+  persisted: EditableProviderSettings | undefined,
+  discovery: ProviderDiscoveryInfo | undefined,
+  inspectedVersion: string | null | undefined,
+  language: Language,
+): { label: string; tone: "ok" | "warn" | "error" | "muted" } {
+  const version = inspectedVersion ?? discovery?.version ?? null;
+  const versionSuffix = version ? ` · ${version}` : "";
+
+  if (!draft.enabled) {
+    return {
+      label: text(language, "꺼짐", "Off"),
+      tone: "muted",
+    };
+  }
+
+  const unchangedEnabled =
+    persisted?.enabled === true &&
+    persisted.executablePath === draft.executablePath;
+  if (unchangedEnabled && discovery) {
+    switch (discovery.connection) {
+      case "ready":
+      case "no_limits":
+        return {
+          label: `${text(language, "탐지됨", "Detected")}${versionSuffix}`,
+          tone: "ok",
+        };
+      case "stale":
+        return {
+          label: text(language, "업데이트 지연", "Update delayed"),
+          tone: "warn",
+        };
+      case "login_required":
+        return {
+          label: text(language, "로그인 필요", "Login required"),
+          tone: "warn",
+        };
+      case "unsupported_auth":
+        return {
+          label:
+            discovery.issueCode === "apiKeyAuthUnsupported"
+              ? text(language, "API 키 인증", "API key auth")
+              : text(language, "지원하지 않는 인증", "Unsupported auth"),
+          tone: "warn",
+        };
+      case "cli_unsupported":
+        return {
+          label: text(language, "미지원 버전", "Unsupported version"),
+          tone: "error",
+        };
+      case "cli_missing":
+        return {
+          label: text(language, "미설치", "Not installed"),
+          tone: "error",
+        };
+      case "error":
+        return {
+          label: text(language, "오류", "Error"),
+          tone: "error",
+        };
+      default:
+        break;
+    }
+  }
+
+  if (inspectedVersion) {
+    return {
+      label: `${text(language, "탐지됨", "Detected")} · ${inspectedVersion}`,
+      tone: "ok",
+    };
+  }
+  if (discovery?.detected && discovery.compatible) {
+    return {
+      label: `${text(language, "탐지됨", "Detected")}${versionSuffix}`,
+      tone: "ok",
+    };
+  }
+  if (discovery && !discovery.detected) {
+    return {
+      label: text(language, "미설치", "Not installed"),
+      tone: "error",
+    };
+  }
+  return {
+    label: text(language, "확인 중", "Checking"),
+    tone: "muted",
+  };
 }
 
 function weekdayWeightsValid(weights: number[]) {
@@ -133,6 +270,14 @@ function SettingsApp() {
   const [draftSettings, setDraftSettings] = useState(DEFAULT_EDITABLE_SETTINGS);
   const [persistedLaunchAtLogin, setPersistedLaunchAtLogin] = useState(false);
   const [draftLaunchAtLogin, setDraftLaunchAtLogin] = useState(false);
+  const [providerDiscovery, setProviderDiscovery] = useState<
+    ProviderDiscoveryInfo[]
+  >([]);
+  const [inspectedVersions, setInspectedVersions] = useState<
+    Partial<Record<ProviderId, string | null>>
+  >({});
+  const [inspectingProvider, setInspectingProvider] =
+    useState<ProviderId | null>(null);
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [permission, setPermission] = useState<PermissionStatus>("checking");
   const [message, setMessage] = useState("");
@@ -180,7 +325,8 @@ function SettingsApp() {
   const dirty =
     !settingsEqual(persistedSettings, draftSettings) ||
     persistedLaunchAtLogin !== draftLaunchAtLogin;
-  const formBusy = saving || requestingPermission;
+  const formBusy =
+    saving || requestingPermission || inspectingProvider !== null;
   const selectedLanguageIndex = Math.max(
     0,
     LANGUAGE_OPTIONS.findIndex((option) => option.value === language),
@@ -229,25 +375,31 @@ function SettingsApp() {
       cancelScheduledPreview();
       hideOpacityTooltip();
       const launchAtLogin = session.launchAtLogin ?? false;
+      const normalizedSessionSettings: EditableSettings = {
+        ...session.settings,
+        providers: normalizeProviders(session.settings.providers),
+      };
       const recovered = !weekdayWeightsValid(
-        session.settings.paceSettings.weekdayWeights,
+        normalizedSessionSettings.paceSettings.weekdayWeights,
       );
       const recoveredSettings = recovered
         ? {
-            ...session.settings,
+            ...normalizedSessionSettings,
             paceSettings: {
-              ...session.settings.paceSettings,
+              ...normalizedSessionSettings.paceSettings,
               weekdayWeights: [...DEFAULT_WEEKDAY_WEIGHTS],
             },
           }
-        : session.settings;
+        : normalizedSessionSettings;
       sessionIdRef.current = session.sessionId;
       previewRevisionRef.current = 0;
       languagePreviewRevisionRef.current = 0;
-      pendingOpacityRef.current = session.settings.overlayOpacity;
+      pendingOpacityRef.current = normalizedSessionSettings.overlayOpacity;
       setSessionId(session.sessionId);
-      setPersistedSettings(session.settings);
+      setPersistedSettings(normalizedSessionSettings);
       setDraftSettings(recoveredSettings);
+      setProviderDiscovery(session.providerDiscovery ?? []);
+      setInspectedVersions({});
       setPersistedLaunchAtLogin(launchAtLogin);
       setDraftLaunchAtLogin(launchAtLogin);
       setCloseDialogOpen(false);
@@ -394,6 +546,7 @@ function SettingsApp() {
       setSessionId(null);
       setDraftSettings(persistedSettings);
       setDraftLaunchAtLogin(persistedLaunchAtLogin);
+      setInspectedVersions({});
       setCloseDialogOpen(false);
       setMessage("");
       await getCurrentWindow().hide();
@@ -560,14 +713,77 @@ function SettingsApp() {
     setMessage("");
   };
 
-  const toggleNotifications = async (enabled: boolean) => {
-    if (!enabled) {
-      setDraftSettings((current) => ({
+  const updateProviderDraft = (
+    provider: ProviderId,
+    updater: (entry: EditableProviderSettings) => EditableProviderSettings,
+  ) => {
+    setDraftSettings((current) => ({
+      ...current,
+      providers: normalizeProviders(current.providers).map((entry) =>
+        entry.provider === provider ? updater(entry) : entry,
+      ),
+    }));
+  };
+
+  const toggleProviderEnabled = (provider: ProviderId, enabled: boolean) => {
+    updateProviderDraft(provider, (entry) => ({ ...entry, enabled }));
+    setMessage("");
+  };
+
+  const chooseProviderExecutable = async (provider: ProviderId) => {
+    const name = providerDisplayName(provider);
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      title: text(
+        language,
+        `${name} CLI 실행 파일 선택`,
+        `Choose the ${name} CLI executable`,
+      ),
+    });
+    if (typeof selected !== "string") return;
+    setInspectingProvider(provider);
+    setMessage("");
+    try {
+      const cli = await invoke<CliInfo>("inspect_provider_cli", {
+        provider,
+        path: selected,
+      });
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        executablePath: selected,
+      }));
+      setInspectedVersions((current) => ({
         ...current,
-        paceSettings: {
-          ...current.paceSettings,
-          osNotificationsEnabled: false,
-        },
+        [provider]: cli.version,
+      }));
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setInspectingProvider(null);
+    }
+  };
+
+  const clearProviderExecutableDraft = (provider: ProviderId) => {
+    updateProviderDraft(provider, (entry) => ({
+      ...entry,
+      executablePath: null,
+    }));
+    setInspectedVersions((current) => ({
+      ...current,
+      [provider]: undefined,
+    }));
+    setMessage("");
+  };
+
+  const toggleProviderNotifications = async (
+    provider: ProviderId,
+    enabled: boolean,
+  ) => {
+    if (!enabled) {
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        notificationsEnabled: false,
       }));
       setMessage("");
       return;
@@ -578,12 +794,9 @@ function SettingsApp() {
       let granted = await isPermissionGranted();
       if (!granted) granted = (await requestPermission()) === "granted";
       setPermission(granted ? "granted" : "denied");
-      setDraftSettings((current) => ({
-        ...current,
-        paceSettings: {
-          ...current.paceSettings,
-          osNotificationsEnabled: granted,
-        },
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        notificationsEnabled: granted,
       }));
       if (!granted) {
         setMessage(
@@ -610,12 +823,7 @@ function SettingsApp() {
 
   const save = async (closeAfterSave = false) => {
     const activeSessionId = sessionIdRef.current;
-    if (
-      activeSessionId === null ||
-      !weightsValid ||
-      saving ||
-      requestingPermission
-    ) {
+    if (activeSessionId === null || !weightsValid || formBusy) {
       return;
     }
     cancelScheduledPreview();
@@ -673,7 +881,7 @@ function SettingsApp() {
     <main className="settings-page">
       <header data-tauri-drag-region>
         <div data-tauri-drag-region>
-          <p data-tauri-drag-region>Codex Pace</p>
+          <p data-tauri-drag-region>QuotaPacer</p>
           <h1 data-tauri-drag-region>{text(language, "설정", "Settings")}</h1>
         </div>
         <button
@@ -1059,39 +1267,166 @@ function SettingsApp() {
           </div>
         </section>
 
-        <section>
-          <div className="setting-row">
-            <div>
-              <h2>
-                {text(language, "OS 경고 알림", "OS warning notifications")}
-              </h2>
-              <p className="section-help">
-                {text(
-                  language,
-                  "계획 초과나 초기화 전 소진 위험을 창 세대별로 한 번 알립니다.",
-                  "Alerts once per limit window when usage exceeds the plan or may run out before reset.",
-                )}
-              </p>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                aria-label={text(
-                  language,
-                  "OS 경고 알림 사용",
-                  "Enable OS warning notifications",
-                )}
-                checked={paceSettings.osNotificationsEnabled}
-                disabled={formBusy}
-                onChange={(event) =>
-                  void toggleNotifications(event.target.checked)
-                }
-              />
-              <span />
-            </label>
+        <section
+          aria-label={text(language, "서비스 연결", "Connected services")}
+        >
+          <div className="services-heading">
+            <h2>{text(language, "서비스 연결", "Connected services")}</h2>
+            <p className="section-help">
+              {text(
+                language,
+                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
+                "Manage connected AI services, CLI paths, and per-service OS notifications.",
+              )}
+            </p>
+          </div>
+          <div className="provider-card-list">
+            {normalizeProviders(draftSettings.providers).map((draftEntry) => {
+              const provider = draftEntry.provider;
+              const name = providerDisplayName(provider);
+              const persistedEntry = normalizeProviders(
+                persistedSettings.providers,
+              ).find((item) => item.provider === provider);
+              const discovery = providerDiscovery.find(
+                (item) => item.provider === provider,
+              );
+              const badge = providerStatusBadge(
+                draftEntry,
+                persistedEntry,
+                discovery,
+                inspectedVersions[provider],
+                language,
+              );
+              const showDetectedHint =
+                !draftEntry.enabled &&
+                Boolean(discovery?.initialScanCompleted) &&
+                Boolean(discovery?.detected) &&
+                Boolean(discovery?.compatible);
+
+              return (
+                <div className="provider-card" key={provider}>
+                  <div className="provider-card-header">
+                    <div className="provider-card-title">
+                      <h3>{name}</h3>
+                      <span className={`provider-badge tone-${badge.tone}`}>
+                        {badge.label}
+                      </span>
+                      {showDetectedHint && (
+                        <button
+                          type="button"
+                          className="provider-detected-hint"
+                          disabled={formBusy || sessionId === null}
+                          onClick={() => toggleProviderEnabled(provider, true)}
+                        >
+                          {text(
+                            language,
+                            "발견됨 · 켜기",
+                            "Detected · Turn on",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label={text(
+                          language,
+                          `${name} 사용`,
+                          `Enable ${name}`,
+                        )}
+                        checked={draftEntry.enabled}
+                        disabled={formBusy || sessionId === null}
+                        onChange={(event) =>
+                          toggleProviderEnabled(provider, event.target.checked)
+                        }
+                      />
+                      <span />
+                    </label>
+                  </div>
+
+                  <div className="provider-card-row">
+                    <div className="provider-path-copy">
+                      <span className="provider-row-label">
+                        {text(language, "실행 파일", "Executable")}
+                      </span>
+                      <span className="provider-path-value">
+                        {draftEntry.executablePath ??
+                          (discovery?.detectedPath
+                            ? text(
+                                language,
+                                `자동 탐지 (${discovery.detectedPath})`,
+                                `Auto-detect (${discovery.detectedPath})`,
+                              )
+                            : text(language, "자동 탐지", "Auto-detect"))}
+                      </span>
+                    </div>
+                    <div className="provider-path-actions">
+                      <button
+                        type="button"
+                        className="secondary-button compact-button"
+                        disabled={formBusy || sessionId === null}
+                        aria-label={text(
+                          language,
+                          `${name} 실행 파일 선택`,
+                          `Choose ${name} executable`,
+                        )}
+                        onClick={() => void chooseProviderExecutable(provider)}
+                      >
+                        {inspectingProvider === provider
+                          ? text(language, "확인 중", "Checking")
+                          : text(language, "선택", "Choose")}
+                      </button>
+                      {draftEntry.executablePath !== null && (
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          disabled={formBusy || sessionId === null}
+                          onClick={() => clearProviderExecutableDraft(provider)}
+                        >
+                          {text(
+                            language,
+                            "자동 탐지로 되돌리기",
+                            "Reset to auto-detect",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="provider-card-row">
+                    <span className="provider-row-label">
+                      {text(
+                        language,
+                        "OS 경고 알림",
+                        "OS warning notifications",
+                      )}
+                    </span>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label={text(
+                          language,
+                          `${name} OS 경고 알림`,
+                          `${name} OS warning notifications`,
+                        )}
+                        checked={draftEntry.notificationsEnabled}
+                        disabled={formBusy || sessionId === null}
+                        onChange={(event) =>
+                          void toggleProviderNotifications(
+                            provider,
+                            event.target.checked,
+                          )
+                        }
+                      />
+                      <span />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
           </div>
           <p className="permission-state">
-            {text(language, "권한:", "Permission:")}{" "}
+            {text(language, "알림 권한:", "Notification permission:")}{" "}
             {permission === "checking"
               ? text(language, "확인 중", "Checking")
               : permission === "granted"

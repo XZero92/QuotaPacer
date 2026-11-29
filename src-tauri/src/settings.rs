@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_OVERLAY_OPACITY: u8 = 100;
 pub const MIN_OVERLAY_OPACITY: u8 = 40;
-pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -70,19 +70,48 @@ pub enum OverlaySize {
     Large,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LargeProviderFilter {
+    #[default]
+    All,
+    Codex,
+    ClaudeCode,
+    Antigravity,
+}
+
+impl LargeProviderFilter {
+    pub const fn provider(self) -> Option<ProviderId> {
+        match self {
+            Self::All => None,
+            Self::Codex => Some(ProviderId::Codex),
+            Self::ClaudeCode => Some(ProviderId::ClaudeCode),
+            Self::Antigravity => Some(ProviderId::Antigravity),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaceSettings {
     #[serde(default = "default_weekday_weights")]
     pub weekday_weights: [u8; 7],
-    #[serde(default)]
-    pub os_notifications_enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableProviderSettings {
+    pub provider: ProviderId,
+    pub enabled: bool,
+    pub executable_path: Option<String>,
+    pub notifications_enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditableSettings {
     pub pace_settings: PaceSettings,
+    pub providers: Vec<EditableProviderSettings>,
     pub overlay_opacity: u8,
     pub language: Language,
 }
@@ -104,7 +133,6 @@ impl Default for PaceSettings {
     fn default() -> Self {
         Self {
             weekday_weights: default_weekday_weights(),
-            os_notifications_enabled: false,
         }
     }
 }
@@ -144,6 +172,8 @@ pub struct ProviderSettings {
     pub executable_path: Option<String>,
     #[serde(default)]
     pub initial_scan_completed: bool,
+    #[serde(default)]
+    pub notifications_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -181,6 +211,10 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub providers: ProvidersSettings,
+    #[serde(default = "default_display_provider")]
+    pub display_provider: ProviderId,
+    #[serde(default)]
+    pub large_provider_filter: LargeProviderFilter,
     pub window_position: Option<StoredPosition>,
     #[serde(default)]
     pub overlay_size: OverlaySize,
@@ -199,6 +233,8 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             providers: ProvidersSettings::default(),
+            display_provider: default_display_provider(),
+            large_provider_filter: LargeProviderFilter::default(),
             window_position: None,
             overlay_size: OverlaySize::default(),
             overlay_opacity: DEFAULT_OVERLAY_OPACITY,
@@ -211,12 +247,32 @@ impl Default for AppSettings {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawPaceSettings {
+    #[serde(default = "default_weekday_weights")]
+    weekday_weights: [u8; 7],
+    #[serde(default)]
+    os_notifications_enabled: bool,
+}
+
+impl Default for RawPaceSettings {
+    fn default() -> Self {
+        Self {
+            weekday_weights: default_weekday_weights(),
+            os_notifications_enabled: false,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawAppSettings {
     schema_version: Option<u32>,
     #[serde(default)]
     codex_executable: Option<String>,
     #[serde(default)]
     providers: ProvidersSettings,
+    display_provider: Option<ProviderId>,
+    large_provider_filter: Option<LargeProviderFilter>,
     window_position: Option<StoredPosition>,
     #[serde(default)]
     overlay_size: OverlaySize,
@@ -225,7 +281,7 @@ struct RawAppSettings {
     #[serde(default)]
     large_plan_visualization: LargePlanVisualization,
     #[serde(default)]
-    pace: PaceSettings,
+    pace: RawPaceSettings,
     #[serde(default)]
     language: Language,
 }
@@ -234,34 +290,40 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
     let raw: RawAppSettings = serde_json::from_str(contents)?;
     let version = raw.schema_version.unwrap_or(1);
     let mut providers = raw.providers;
-    let migrated = if version < SETTINGS_SCHEMA_VERSION {
-        let legacy_codex_executable = raw
-            .codex_executable
-            .map(|path| path.trim().to_string())
-            .filter(|path| !path.is_empty());
+    let migrated = if version < 2 {
+        let legacy_codex_executable = normalize_executable_path(raw.codex_executable);
         if let Some(path) = legacy_codex_executable {
             providers.codex = ProviderSettings {
                 enabled: true,
                 executable_path: Some(path),
                 initial_scan_completed: true,
+                notifications_enabled: raw.pace.os_notifications_enabled,
             };
         } else {
             providers.codex = ProviderSettings {
                 enabled: false,
                 executable_path: None,
                 initial_scan_completed: false,
+                notifications_enabled: raw.pace.os_notifications_enabled,
             };
         }
         providers.claude_code = ProviderSettings {
             enabled: false,
             executable_path: None,
             initial_scan_completed: false,
+            notifications_enabled: false,
         };
         providers.antigravity = ProviderSettings {
             enabled: false,
             executable_path: None,
             initial_scan_completed: false,
+            notifications_enabled: false,
         };
+        true
+    } else if version < SETTINGS_SCHEMA_VERSION {
+        providers.codex.notifications_enabled = raw.pace.os_notifications_enabled;
+        providers.claude_code.notifications_enabled = false;
+        providers.antigravity.notifications_enabled = false;
         true
     } else {
         false
@@ -270,11 +332,17 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
     let settings = AppSettings {
         schema_version: SETTINGS_SCHEMA_VERSION,
         providers,
+        display_provider: raw
+            .display_provider
+            .unwrap_or_else(default_display_provider),
+        large_provider_filter: raw.large_provider_filter.unwrap_or_default(),
         window_position: raw.window_position,
         overlay_size: raw.overlay_size,
         overlay_opacity: normalize_overlay_opacity(raw.overlay_opacity),
         large_plan_visualization: raw.large_plan_visualization,
-        pace: raw.pace,
+        pace: PaceSettings {
+            weekday_weights: raw.pace.weekday_weights,
+        },
         language: raw.language,
     };
     Ok((settings, migrated))
@@ -326,28 +394,6 @@ impl SettingsStore {
         })
     }
 
-    pub fn codex_executable(&self) -> Option<PathBuf> {
-        self.provider_executable(ProviderId::Codex)
-    }
-
-    pub fn set_codex_executable(&self, path: Option<PathBuf>) -> Result<(), String> {
-        let mut value = self
-            .value
-            .lock()
-            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
-        let mut next = value.clone();
-        next.providers.codex.executable_path = path
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned());
-        // Phase 1 호환 동작: Phase 1 UI에는 provider 켜기 스위치가 없으므로
-        // 실행 파일 선택과 자동 탐지 복귀(None) 모두 사용자가 직접 Codex를 켠 동작으로 취급한다.
-        next.providers.codex.enabled = true;
-        next.providers.codex.initial_scan_completed = true;
-        self.save_locked(&next)?;
-        *value = next;
-        Ok(())
-    }
-
     pub fn set_provider_enabled(&self, provider: ProviderId, enabled: bool) -> Result<(), String> {
         let mut value = self
             .value
@@ -372,29 +418,51 @@ impl SettingsStore {
             .lock()
             .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
         let mut next = value.clone();
-        next.providers.get_mut(provider).executable_path = path
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned());
+        next.providers.get_mut(provider).executable_path = normalize_executable_path(
+            path.as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
         self.save_locked(&next)?;
         *value = next;
         Ok(())
     }
 
-    pub fn enable_provider(&self, provider: ProviderId) -> Result<bool, String> {
+    pub fn display_provider(&self) -> ProviderId {
+        self.value
+            .lock()
+            .map(|value| value.display_provider)
+            .unwrap_or_else(|_| default_display_provider())
+    }
+
+    pub fn set_display_provider(&self, provider: ProviderId) -> Result<(), String> {
         let mut value = self
             .value
             .lock()
             .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
-        if value.providers.get(provider).enabled {
-            return Ok(false);
-        }
         let mut next = value.clone();
-        let target = next.providers.get_mut(provider);
-        target.enabled = true;
-        target.initial_scan_completed = true;
+        next.display_provider = provider;
         self.save_locked(&next)?;
         *value = next;
-        Ok(true)
+        Ok(())
+    }
+
+    pub fn large_provider_filter(&self) -> LargeProviderFilter {
+        self.value
+            .lock()
+            .map(|value| value.large_provider_filter)
+            .unwrap_or_default()
+    }
+
+    pub fn set_large_provider_filter(&self, filter: LargeProviderFilter) -> Result<(), String> {
+        let mut value = self
+            .value
+            .lock()
+            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
+        let mut next = value.clone();
+        next.large_provider_filter = filter;
+        self.save_locked(&next)?;
+        *value = next;
+        Ok(())
     }
 
     pub fn ensure_initial_scan<F>(&self, provider: ProviderId, scan: F) -> Result<bool, String>
@@ -470,16 +538,8 @@ impl SettingsStore {
     pub fn editable_settings(&self) -> EditableSettings {
         self.value
             .lock()
-            .map(|value| EditableSettings {
-                pace_settings: value.pace.clone(),
-                overlay_opacity: value.overlay_opacity,
-                language: value.language,
-            })
-            .unwrap_or_else(|_| EditableSettings {
-                pace_settings: PaceSettings::default(),
-                overlay_opacity: DEFAULT_OVERLAY_OPACITY,
-                language: Language::default(),
-            })
+            .map(|value| editable_from_app(&value))
+            .unwrap_or_else(|_| editable_from_app(&AppSettings::default()))
     }
 
     pub fn overlay_appearance(&self) -> OverlayAppearanceSettings {
@@ -526,9 +586,20 @@ impl SettingsStore {
         next.pace = settings.pace_settings.clone();
         next.overlay_opacity = settings.overlay_opacity;
         next.language = settings.language;
+        for provider_draft in &settings.providers {
+            let target = next.providers.get_mut(provider_draft.provider);
+            if target.enabled != provider_draft.enabled {
+                target.enabled = provider_draft.enabled;
+                target.initial_scan_completed = true;
+            }
+            target.executable_path =
+                normalize_executable_path(provider_draft.executable_path.clone());
+            target.notifications_enabled = provider_draft.notifications_enabled;
+        }
         self.save_locked(&next)?;
+        let saved = editable_from_app(&next);
         *value = next;
-        Ok(settings)
+        Ok(saved)
     }
 
     pub fn pace_settings(&self) -> PaceSettings {
@@ -551,6 +622,35 @@ impl SettingsStore {
         write_file_atomically(&self.path, contents.as_bytes())
             .map_err(|error| format!("설정을 저장할 수 없습니다: {error}"))
     }
+}
+
+fn editable_from_app(app: &AppSettings) -> EditableSettings {
+    EditableSettings {
+        pace_settings: app.pace.clone(),
+        providers: ProviderId::REGISTERED
+            .into_iter()
+            .map(|provider| {
+                let entry = app.providers.get(provider);
+                EditableProviderSettings {
+                    provider,
+                    enabled: entry.enabled,
+                    executable_path: entry.executable_path.clone(),
+                    notifications_enabled: entry.notifications_enabled,
+                }
+            })
+            .collect(),
+        overlay_opacity: app.overlay_opacity,
+        language: app.language,
+    }
+}
+
+fn normalize_executable_path(path: Option<String>) -> Option<String> {
+    path.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+const fn default_display_provider() -> ProviderId {
+    ProviderId::Codex
 }
 
 const fn default_schema_version() -> u32 {
@@ -579,9 +679,10 @@ pub fn validate_overlay_opacity(opacity: u8) -> Result<(), String> {
 mod tests {
     use super::{
         normalize_overlay_opacity, parse_and_migrate_settings, validate_overlay_opacity,
-        write_file_atomically, AppSettings, EditableSettings, Language, LargePlanVisualization,
-        OverlaySize, PaceSettings, ProviderSettings, ProvidersSettings, SettingsStore,
-        StoredPosition, DEFAULT_OVERLAY_OPACITY, MIN_OVERLAY_OPACITY, SETTINGS_SCHEMA_VERSION,
+        write_file_atomically, AppSettings, EditableProviderSettings, EditableSettings, Language,
+        LargePlanVisualization, LargeProviderFilter, OverlaySize, PaceSettings, ProviderSettings,
+        ProvidersSettings, SettingsStore, StoredPosition, DEFAULT_OVERLAY_OPACITY,
+        MIN_OVERLAY_OPACITY, SETTINGS_SCHEMA_VERSION,
     };
     use crate::usage::ProviderId;
     use std::path::PathBuf;
@@ -596,23 +697,26 @@ mod tests {
         assert_eq!(settings.schema_version, SETTINGS_SCHEMA_VERSION);
         assert_eq!(settings.overlay_size, OverlaySize::Middle);
         assert_eq!(settings.overlay_opacity, DEFAULT_OVERLAY_OPACITY);
+        assert_eq!(settings.display_provider, ProviderId::Codex);
+        assert_eq!(settings.large_provider_filter, LargeProviderFilter::All);
         assert_eq!(
             settings.providers.codex.executable_path.as_deref(),
             Some("codex")
         );
         assert!(settings.providers.codex.enabled);
+        assert!(!settings.providers.codex.notifications_enabled);
         assert_eq!(settings.pace.weekday_weights, [5; 7]);
         assert_eq!(
             settings.large_plan_visualization,
             LargePlanVisualization::Deviation
         );
-        assert!(!settings.pace.os_notifications_enabled);
         assert_eq!(settings.language, Language::Ko);
         let serialized = serde_json::to_string(&settings).unwrap();
         assert!(serialized.contains(r#""weekdayWeights":[5,5,5,5,5,5,5]"#));
         assert!(!serialized.contains("planMode"));
         assert!(!serialized.contains("weekdayAllocations"));
         assert!(!serialized.contains("codexExecutable"));
+        assert!(!serialized.contains("osNotificationsEnabled"));
     }
 
     #[test]
@@ -626,26 +730,31 @@ mod tests {
     }
 
     #[test]
-    fn custom_codex_executable_can_return_to_automatic_detection() {
-        let path = unique_test_path("codex-executable-clear");
+    fn custom_provider_executable_can_return_to_automatic_detection_without_changing_enabled() {
+        let path = unique_test_path("provider-executable-clear");
         let store = SettingsStore::load(path.clone());
+        store
+            .set_provider_enabled(ProviderId::Codex, false)
+            .unwrap();
 
         store
-            .set_codex_executable(Some(PathBuf::from("custom-codex")))
+            .set_provider_executable(ProviderId::Codex, Some(PathBuf::from("custom-codex")))
             .unwrap();
         assert_eq!(
-            store.codex_executable(),
+            store.provider_executable(ProviderId::Codex),
             Some(PathBuf::from("custom-codex"))
         );
-        assert!(store.provider(ProviderId::Codex).enabled);
+        assert!(!store.provider(ProviderId::Codex).enabled);
 
-        store.set_codex_executable(None).unwrap();
+        store
+            .set_provider_executable(ProviderId::Codex, None)
+            .unwrap();
         let saved: AppSettings =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
-        assert_eq!(store.codex_executable(), None);
+        assert_eq!(store.provider_executable(ProviderId::Codex), None);
         assert_eq!(saved.providers.codex.executable_path, None);
-        assert!(saved.providers.codex.enabled);
+        assert!(!saved.providers.codex.enabled);
         let _ = std::fs::remove_file(path);
     }
 
@@ -692,22 +801,45 @@ mod tests {
     }
 
     #[test]
+    fn display_provider_and_large_filter_persist_independently() {
+        let path = unique_test_path("display-provider-and-filter");
+        let store = SettingsStore::load(path.clone());
+
+        assert_eq!(store.display_provider(), ProviderId::Codex);
+        assert_eq!(store.large_provider_filter(), LargeProviderFilter::All);
+
+        store.set_display_provider(ProviderId::Antigravity).unwrap();
+        store
+            .set_large_provider_filter(LargeProviderFilter::Antigravity)
+            .unwrap();
+
+        let reloaded = SettingsStore::load(path.clone());
+        assert_eq!(reloaded.display_provider(), ProviderId::Antigravity);
+        assert_eq!(
+            reloaded.large_provider_filter(),
+            LargeProviderFilter::Antigravity
+        );
+        assert_eq!(
+            reloaded.large_provider_filter().provider(),
+            Some(ProviderId::Antigravity)
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn pace_settings_require_valid_weekday_weights() {
         let invalid = PaceSettings {
             weekday_weights: [0; 7],
-            os_notifications_enabled: true,
         };
         assert!(invalid.validate().unwrap_err().contains("최소 한 요일"));
 
         let valid = PaceSettings {
             weekday_weights: [10, 10, 0, 10, 0, 10, 0],
-            ..invalid
         };
         assert!(valid.validate().is_ok());
 
         let out_of_range = PaceSettings {
             weekday_weights: [11, 5, 5, 5, 5, 5, 5],
-            ..valid
         };
         assert!(out_of_range.validate().unwrap_err().contains("0~10"));
     }
@@ -721,9 +853,12 @@ mod tests {
                     enabled: true,
                     executable_path: Some("custom-codex".to_string()),
                     initial_scan_completed: true,
+                    notifications_enabled: false,
                 },
                 ..ProvidersSettings::default()
             },
+            display_provider: ProviderId::Antigravity,
+            large_provider_filter: LargeProviderFilter::Codex,
             window_position: Some(StoredPosition { x: 42, y: 84 }),
             overlay_size: OverlaySize::Large,
             large_plan_visualization: LargePlanVisualization::WeeklyAllocation,
@@ -735,22 +870,46 @@ mod tests {
         };
         let editable = EditableSettings {
             pace_settings: PaceSettings {
-                os_notifications_enabled: true,
-                ..PaceSettings::default()
+                weekday_weights: [8, 8, 8, 8, 8, 2, 2],
             },
+            providers: vec![
+                EditableProviderSettings {
+                    provider: ProviderId::Codex,
+                    enabled: true,
+                    executable_path: Some("custom-codex".to_string()),
+                    notifications_enabled: true,
+                },
+                EditableProviderSettings {
+                    provider: ProviderId::Antigravity,
+                    enabled: true,
+                    executable_path: Some("custom-agy".to_string()),
+                    notifications_enabled: true,
+                },
+            ],
             overlay_opacity: 65,
             language: Language::En,
         };
 
-        store.set_editable_settings(editable.clone()).unwrap();
+        let saved_editable = store.set_editable_settings(editable.clone()).unwrap();
         let saved: AppSettings =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
+        assert_eq!(saved_editable, editable);
         assert_eq!(store.editable_settings(), editable);
         assert_eq!(
             saved.providers.codex.executable_path.as_deref(),
             Some("custom-codex")
         );
+        assert!(saved.providers.codex.notifications_enabled);
+        assert!(saved.providers.antigravity.enabled);
+        assert!(saved.providers.antigravity.initial_scan_completed);
+        assert!(saved.providers.antigravity.notifications_enabled);
+        assert_eq!(
+            saved.providers.antigravity.executable_path.as_deref(),
+            Some("custom-agy")
+        );
+        assert_eq!(saved.display_provider, ProviderId::Antigravity);
+        assert_eq!(saved.large_provider_filter, LargeProviderFilter::Codex);
         assert_eq!(saved.window_position.unwrap().x, 42);
         assert_eq!(saved.overlay_size, OverlaySize::Large);
         assert_eq!(saved.language, Language::En);
@@ -768,24 +927,31 @@ mod tests {
             path: std::env::temp_dir(),
             value: Arc::new(Mutex::new(original)),
         };
+        let baseline = store.editable_settings();
         let changed = EditableSettings {
             pace_settings: PaceSettings {
-                os_notifications_enabled: true,
-                ..PaceSettings::default()
+                weekday_weights: [9, 9, 9, 9, 9, 1, 1],
             },
+            providers: vec![
+                EditableProviderSettings {
+                    provider: ProviderId::Codex,
+                    enabled: true,
+                    executable_path: Some("bad-codex".to_string()),
+                    notifications_enabled: true,
+                },
+                EditableProviderSettings {
+                    provider: ProviderId::Antigravity,
+                    enabled: true,
+                    executable_path: None,
+                    notifications_enabled: false,
+                },
+            ],
             overlay_opacity: 65,
             language: Language::En,
         };
 
         assert!(store.set_editable_settings(changed).is_err());
-        assert_eq!(
-            store.editable_settings(),
-            EditableSettings {
-                pace_settings: PaceSettings::default(),
-                overlay_opacity: DEFAULT_OVERLAY_OPACITY,
-                language: Language::Ko,
-            }
-        );
+        assert_eq!(store.editable_settings(), baseline);
     }
 
     #[test]
@@ -829,8 +995,8 @@ mod tests {
     }
 
     #[test]
-    fn v1_settings_with_codex_executable_migrate_to_v2_and_preserve_all_fields() {
-        let path = unique_test_path("v1-to-v2-with-path");
+    fn v1_settings_with_codex_executable_migrate_to_v3_and_preserve_all_fields() {
+        let path = unique_test_path("v1-to-v3-with-path");
         let v1_json = r#"{
             "codexExecutable": "C:\\tools\\codex.cmd",
             "windowPosition": { "x": 120, "y": 240 },
@@ -851,7 +1017,16 @@ mod tests {
 
         assert_eq!(persisted_json["schemaVersion"], SETTINGS_SCHEMA_VERSION);
         assert!(persisted_json.get("codexExecutable").is_none());
+        assert!(persisted_json["pace"]
+            .get("osNotificationsEnabled")
+            .is_none());
+        assert_eq!(persisted_json["displayProvider"], "codex");
+        assert_eq!(persisted_json["largeProviderFilter"], "all");
         assert_eq!(persisted_json["providers"]["codex"]["enabled"], true);
+        assert_eq!(
+            persisted_json["providers"]["codex"]["notificationsEnabled"],
+            true
+        );
         assert_eq!(
             persisted_json["providers"]["codex"]["executablePath"],
             "C:\\tools\\codex.cmd"
@@ -862,18 +1037,32 @@ mod tests {
         );
         assert_eq!(persisted_json["providers"]["claude_code"]["enabled"], false);
         assert_eq!(
+            persisted_json["providers"]["claude_code"]["notificationsEnabled"],
+            false
+        );
+        assert_eq!(
             persisted_json["providers"]["claude_code"]["initialScanCompleted"],
             false
         );
         assert_eq!(persisted_json["providers"]["antigravity"]["enabled"], false);
+        assert_eq!(
+            persisted_json["providers"]["antigravity"]["notificationsEnabled"],
+            false
+        );
         assert_eq!(
             persisted_json["providers"]["antigravity"]["initialScanCompleted"],
             false
         );
 
         assert_eq!(
-            store.codex_executable(),
+            store.provider_executable(ProviderId::Codex),
             Some(PathBuf::from(r"C:\tools\codex.cmd"))
+        );
+        assert!(store.provider(ProviderId::Codex).notifications_enabled);
+        assert!(
+            !store
+                .provider(ProviderId::Antigravity)
+                .notifications_enabled
         );
         assert_eq!(
             store.window_position(),
@@ -886,10 +1075,9 @@ mod tests {
             LargePlanVisualization::WeeklyAllocation
         );
         assert_eq!(store.pace_settings().weekday_weights, [8, 8, 8, 8, 8, 5, 5]);
-        assert!(store.pace_settings().os_notifications_enabled);
         assert_eq!(store.language(), Language::En);
 
-        // Reloading the migrated v2 file must be idempotent and never re-scan Codex.
+        // Reloading the migrated v3 file must be idempotent and never re-scan Codex.
         let reloaded = SettingsStore::load(path.clone());
         let mut scanned = false;
         let enabled = reloaded
@@ -900,8 +1088,9 @@ mod tests {
             .unwrap();
         assert!(!scanned);
         assert!(enabled);
+        assert!(reloaded.provider(ProviderId::Codex).notifications_enabled);
         assert_eq!(
-            reloaded.codex_executable(),
+            reloaded.provider_executable(ProviderId::Codex),
             Some(PathBuf::from(r"C:\tools\codex.cmd"))
         );
         let _ = std::fs::remove_file(path);
@@ -909,7 +1098,7 @@ mod tests {
 
     #[test]
     fn v1_settings_without_codex_executable_leave_all_provider_scans_pending() {
-        let path = unique_test_path("v1-to-v2-no-path");
+        let path = unique_test_path("v1-to-v3-no-path");
         std::fs::write(&path, r#"{"codexExecutable":null,"overlayOpacity":80}"#).unwrap();
 
         let store = SettingsStore::load(path.clone());
@@ -918,6 +1107,7 @@ mod tests {
             assert!(!entry.enabled);
             assert_eq!(entry.executable_path, None);
             assert!(!entry.initial_scan_completed);
+            assert!(!entry.notifications_enabled);
         }
         assert_eq!(store.overlay_appearance().overlay_opacity, 80);
 
@@ -959,13 +1149,14 @@ mod tests {
     }
 
     #[test]
-    fn v2_settings_migration_is_idempotent() {
+    fn v2_settings_migrate_to_v3_moving_notifications_to_codex_and_preserving_providers() {
+        let path = unique_test_path("v2-to-v3");
         let v2_json = r#"{
             "schemaVersion": 2,
             "providers": {
                 "codex": {
-                    "enabled": false,
-                    "executablePath": null,
+                    "enabled": true,
+                    "executablePath": "C:\\tools\\codex.cmd",
                     "initialScanCompleted": true
                 },
                 "claude_code": {
@@ -974,40 +1165,87 @@ mod tests {
                     "initialScanCompleted": false
                 },
                 "antigravity": {
-                    "enabled": false,
-                    "executablePath": null,
-                    "initialScanCompleted": false
+                    "enabled": true,
+                    "executablePath": "C:\\tools\\agy.exe",
+                    "initialScanCompleted": true
                 }
+            },
+            "pace": {
+                "weekdayWeights": [7, 7, 7, 7, 7, 3, 3],
+                "osNotificationsEnabled": true
             },
             "overlayOpacity": 90
         }"#;
+        std::fs::write(&path, v2_json).unwrap();
 
-        let (parsed, migrated) = parse_and_migrate_settings(v2_json).unwrap();
+        let store = SettingsStore::load(path.clone());
+        let persisted_raw = std::fs::read_to_string(&path).unwrap();
+        let (reparsed, migrated_again) = parse_and_migrate_settings(&persisted_raw).unwrap();
+
+        assert!(!migrated_again);
+        assert_eq!(reparsed.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(reparsed.providers.codex.enabled);
+        assert!(reparsed.providers.codex.notifications_enabled);
+        assert_eq!(
+            reparsed.providers.codex.executable_path.as_deref(),
+            Some(r"C:\tools\codex.cmd")
+        );
+        assert!(reparsed.providers.antigravity.enabled);
+        assert!(!reparsed.providers.antigravity.notifications_enabled);
+        assert_eq!(
+            reparsed.providers.antigravity.executable_path.as_deref(),
+            Some(r"C:\tools\agy.exe")
+        );
+        assert!(!reparsed.providers.claude_code.notifications_enabled);
+        assert_eq!(reparsed.display_provider, ProviderId::Codex);
+        assert_eq!(reparsed.large_provider_filter, LargeProviderFilter::All);
+        assert_eq!(store.pace_settings().weekday_weights, [7, 7, 7, 7, 7, 3, 3]);
+        assert!(!persisted_raw.contains("osNotificationsEnabled"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn v3_settings_migration_is_idempotent() {
+        let v3_json = r#"{
+            "schemaVersion": 3,
+            "providers": {
+                "codex": {
+                    "enabled": false,
+                    "executablePath": null,
+                    "initialScanCompleted": true,
+                    "notificationsEnabled": false
+                },
+                "claude_code": {
+                    "enabled": false,
+                    "executablePath": null,
+                    "initialScanCompleted": false,
+                    "notificationsEnabled": false
+                },
+                "antigravity": {
+                    "enabled": true,
+                    "executablePath": null,
+                    "initialScanCompleted": true,
+                    "notificationsEnabled": true
+                }
+            },
+            "displayProvider": "antigravity",
+            "largeProviderFilter": "antigravity",
+            "overlayOpacity": 90
+        }"#;
+
+        let (parsed, migrated) = parse_and_migrate_settings(v3_json).unwrap();
         assert!(!migrated);
         assert_eq!(parsed.schema_version, SETTINGS_SCHEMA_VERSION);
         assert!(!parsed.providers.codex.enabled);
         assert!(parsed.providers.codex.initial_scan_completed);
-        assert!(!parsed.providers.claude_code.initial_scan_completed);
-        assert!(!parsed.providers.antigravity.initial_scan_completed);
-    }
-
-    #[test]
-    fn clearing_codex_executable_re_enables_a_disabled_codex_provider() {
-        let path = unique_test_path("codex-clear-reenables");
-        let store = SettingsStore::load(path.clone());
-        assert!(!store
-            .ensure_initial_scan(ProviderId::Codex, || false)
-            .unwrap());
-        assert!(!store.provider(ProviderId::Codex).enabled);
-
-        store.set_codex_executable(None).unwrap();
-
-        let reloaded = SettingsStore::load(path.clone());
-        let codex = reloaded.provider(ProviderId::Codex);
-        assert!(codex.enabled);
-        assert!(codex.initial_scan_completed);
-        assert_eq!(codex.executable_path, None);
-        let _ = std::fs::remove_file(path);
+        assert!(!parsed.providers.codex.notifications_enabled);
+        assert!(parsed.providers.antigravity.enabled);
+        assert!(parsed.providers.antigravity.notifications_enabled);
+        assert_eq!(parsed.display_provider, ProviderId::Antigravity);
+        assert_eq!(
+            parsed.large_provider_filter,
+            LargeProviderFilter::Antigravity
+        );
     }
 
     #[test]

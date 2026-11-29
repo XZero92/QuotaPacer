@@ -10,19 +10,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import type {
-  CliInfo,
-  Language,
-  LargePlanVisualization,
-  OverlayAppearancePhase,
-  OverlayAppearanceUpdate,
-  PacePlanBreakdownView,
-  PaceViewState,
-  PaceWindowView,
-  UsageViewState,
-  UsageWindow,
+import {
+  DEFAULT_OVERLAY_OPACITY,
+  MIN_OVERLAY_OPACITY,
+  REGISTERED_PROVIDERS,
+  type CliInfo,
+  type Language,
+  type LargePlanVisualization,
+  type LargeProviderFilter,
+  type OverlayAppearancePhase,
+  type OverlayAppearanceUpdate,
+  type PacePlanBreakdownView,
+  type PaceViewState,
+  type PaceWindowView,
+  type ProviderId,
+  type ProviderUsageState,
+  type UsageViewState,
+  type UsageWindow,
 } from "./types";
-import { DEFAULT_OVERLAY_OPACITY, MIN_OVERLAY_OPACITY } from "./types";
 import {
   DEFAULT_LANGUAGE,
   isLanguage,
@@ -32,13 +37,24 @@ import {
   useLanguage,
 } from "./i18n";
 import {
-  formatResetTime,
+  canRecoverCli,
+  displayPercent,
+  enabledProviders,
   formatCompactWindowDuration,
+  formatResetTime,
   formatWindowDuration,
+  formatWindowLabel,
   INITIAL_USAGE_STATE,
+  isLargeProviderFilter,
   isLunaReserve,
+  isProviderId,
+  localizedConnectionTitle,
+  localizedIssueDetail,
+  otherProvidersWithExhaustionRisk,
   preferredCompactWindow,
-  sortedLargeWindows,
+  providerDisplayName,
+  providerShortName,
+  resolveDisplayProvider,
   staleAgeLabel,
   staleLabel,
   usageTone,
@@ -46,7 +62,10 @@ import {
 import "./App.css";
 
 type OverlaySize = "small" | "middle" | "large";
-const INITIAL_PACE_STATE: PaceViewState = { windows: [], updatedAt: null };
+const INITIAL_PACE_STATE: PaceViewState = {
+  windows: [],
+  updatedAtByProvider: {},
+};
 const PLAN_DEVIATION_RANGE = 20;
 
 interface CliRecoveryActions {
@@ -72,73 +91,34 @@ function isLargePlanVisualization(
   return value === "deviation" || value === "weeklyAllocation";
 }
 
-function errorTitle(
-  connection: UsageViewState["connection"],
+function cliActionErrorMessage(
+  provider: ProviderId,
+  error: unknown,
   language: Language,
 ) {
-  switch (connection) {
-    case "cli_missing":
-      return text(language, "Codex CLI가 필요합니다", "Codex CLI required");
-    case "cli_unsupported":
-      return text(
-        language,
-        "Codex CLI를 업데이트해 주세요",
-        "Update Codex CLI",
-      );
-    case "login_required":
-      return text(
-        language,
-        "Codex 로그인이 필요합니다",
-        "Codex login required",
-      );
-    case "unsupported_auth":
-      return text(
-        language,
-        "ChatGPT 로그인이 필요합니다",
-        "ChatGPT login required",
-      );
-    case "error":
-      return text(
-        language,
-        "사용량을 불러오지 못했습니다",
-        "Couldn't load usage",
-      );
-    default:
-      return text(language, "Codex 사용량", "Codex usage");
-  }
-}
-
-function canRecoverCli(connection: UsageViewState["connection"]) {
-  return connection === "cli_missing" || connection === "cli_unsupported";
-}
-
-function cliActionErrorMessage(error: unknown, language: Language) {
   if (language === "ko") {
     if (typeof error === "string") return error;
     if (error instanceof Error) return error.message;
   }
+  const name = providerDisplayName(provider);
   return text(
     language,
-    "Codex CLI 설정을 변경하지 못했습니다.",
-    "Couldn't change the Codex CLI setting.",
+    `${name} CLI 설정을 변경하지 못했습니다.`,
+    `Couldn't change the ${name} CLI setting.`,
   );
-}
-
-function windowLabel(window: UsageWindow, language: Language) {
-  const duration = formatWindowDuration(window.windowDurationMins, language);
-  if (isLunaReserve(window)) return `Luna Reserve · ${duration}`;
-  return window.bucketLabel ? `${duration} · ${window.bucketLabel}` : duration;
 }
 
 function WindowHeadingLabel({ window }: { window: UsageWindow }) {
   const language = useLanguage();
   return (
     <strong className="window-label">
-      <span className="brand-label">Codex</span>
+      <span className="brand-label">
+        {providerDisplayName(window.provider)}
+      </span>
       <span className="label-separator" aria-hidden="true">
         ·
       </span>
-      <span>{windowLabel(window, language)}</span>
+      <span>{formatWindowLabel(window, language)}</span>
     </strong>
   );
 }
@@ -170,24 +150,155 @@ function MoreMenuButton({
   );
 }
 
-function EmptySurface({
-  usage,
-  compact = false,
-  recovery,
+function OtherProviderRiskDot({ providers }: { providers: ProviderId[] }) {
+  const language = useLanguage();
+  if (providers.length === 0) return null;
+  const names = providers.map(providerDisplayName).join(", ");
+  const label = text(
+    language,
+    `다른 서비스 소진 위험: ${names}`,
+    `Exhaustion risk in other service: ${names}`,
+  );
+  return (
+    <span
+      className="other-provider-risk-dot"
+      role="img"
+      title={label}
+      aria-label={label}
+    />
+  );
+}
+
+function EmptyGuide({
+  size,
+  onOpenSettings,
   onOpenMenu,
 }: {
-  usage: UsageViewState;
-  compact?: boolean;
-  recovery?: CliRecoveryActions;
+  size: OverlaySize;
+  onOpenSettings: () => void;
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
   const language = useLanguage();
-  const title =
-    usage.connection === "starting"
-      ? text(language, "사용량 확인 중", "Checking usage")
-      : usage.connection === "no_limits"
-        ? text(language, "사용량 한도 없음", "No usage limits")
-        : errorTitle(usage.connection, language);
+  const title = text(
+    language,
+    "설정에서 서비스를 연결하세요",
+    "Connect a service in Settings",
+  );
+  const actionLabel = text(language, "설정 열기", "Open settings");
+
+  if (size === "small") {
+    return (
+      <div className="small-card is-empty is-empty-guide" aria-label={title}>
+        <div className="small-ring" aria-hidden="true">
+          <strong>—</strong>
+        </div>
+        <div className="small-copy">
+          <strong>QuotaPacer</strong>
+          <button
+            type="button"
+            className="cli-recovery-compact"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={onOpenSettings}
+          >
+            {actionLabel}
+          </button>
+        </div>
+        <MoreMenuButton onOpen={onOpenMenu} />
+      </div>
+    );
+  }
+
+  if (size === "middle") {
+    return (
+      <div className="empty-surface is-actionable is-empty-guide">
+        <div className="empty-surface-copy">
+          <strong>
+            <span className="brand-label">QuotaPacer</span>
+          </strong>
+          <small>{title}</small>
+        </div>
+        <div className="cli-recovery-actions">
+          <button
+            type="button"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={onOpenSettings}
+          >
+            {actionLabel}
+          </button>
+        </div>
+        <MoreMenuButton onOpen={onOpenMenu} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="pace-list is-empty-guide"
+      role="region"
+      aria-label={text(
+        language,
+        "QuotaPacer 사용량 안내",
+        "QuotaPacer usage guide",
+      )}
+    >
+      <header className="pace-list-header">
+        <div className="pace-list-title-status">
+          <strong>QuotaPacer</strong>
+        </div>
+        <div className="pace-list-header-actions">
+          <MoreMenuButton onOpen={onOpenMenu} />
+        </div>
+      </header>
+      <div className="empty-guide-body">
+        <strong>{title}</strong>
+        <p>
+          {text(
+            language,
+            "연결할 AI 서비스를 켜면 사용량과 페이스를 바로 확인할 수 있습니다.",
+            "Enable an AI service to track usage and pace here.",
+          )}
+        </p>
+        <button
+          type="button"
+          className="empty-guide-button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={onOpenSettings}
+        >
+          {actionLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EmptySurface({
+  providerState,
+  compact = false,
+  recovery,
+  otherRiskProviders = [],
+  onOpenMenu,
+}: {
+  providerState: ProviderUsageState;
+  compact?: boolean;
+  recovery?: CliRecoveryActions;
+  otherRiskProviders?: ProviderId[];
+  onOpenMenu: (position: OverlayMenuPosition) => void;
+}) {
+  const language = useLanguage();
+  const title = localizedConnectionTitle(
+    providerState.provider,
+    providerState.connection,
+    language,
+  );
+  const detail =
+    recovery?.error ??
+    localizedIssueDetail(
+      providerState.provider,
+      providerState.connection,
+      providerState.issueCode,
+      providerState.errorMessage,
+      language,
+    );
 
   if (compact) {
     return (
@@ -196,7 +307,7 @@ function EmptySurface({
           <strong>—</strong>
         </div>
         <div className="small-copy">
-          <strong>Codex</strong>
+          <strong>{providerShortName(providerState.provider)}</strong>
           {recovery ? (
             <button
               type="button"
@@ -211,7 +322,7 @@ function EmptySurface({
             </button>
           ) : (
             <small>
-              {usage.connection === "starting"
+              {providerState.connection === "starting"
                 ? text(language, "확인 중", "Checking")
                 : text(language, "상태 확인", "Check status")}
             </small>
@@ -226,19 +337,13 @@ function EmptySurface({
     <div className={`empty-surface ${recovery ? "is-actionable" : ""}`}>
       <div className="empty-surface-copy">
         <strong>
-          <span className="brand-label">Codex</span>
+          <span className="brand-label">
+            {providerDisplayName(providerState.provider)}
+          </span>
           <span aria-hidden="true"> · </span>
           <span>{title}</span>
         </strong>
-        <small>
-          {recovery?.error ??
-            (language === "ko" ? usage.errorMessage : null) ??
-            text(
-              language,
-              "Codex 계정 상태를 확인합니다",
-              "Check your Codex account status",
-            )}
-        </small>
+        <small>{detail}</small>
       </div>
       {recovery && (
         <div className="cli-recovery-actions">
@@ -250,9 +355,9 @@ function EmptySurface({
           >
             {recovery.pending
               ? text(language, "확인 중", "Checking")
-              : usage.connection === "cli_unsupported"
+              : providerState.connection === "cli_unsupported"
                 ? text(language, "다른 CLI 선택", "Choose another CLI")
-                : text(language, "CLI 선택", "Choose CLI")}
+                : text(language, "실행 파일 선택", "Choose executable")}
           </button>
           {recovery.configuredPath && (
             <button
@@ -267,6 +372,7 @@ function EmptySurface({
           )}
         </div>
       )}
+      <OtherProviderRiskDot providers={otherRiskProviders} />
       <MoreMenuButton onOpen={onOpenMenu} />
     </div>
   );
@@ -396,25 +502,36 @@ function recentObservationLabel(
 }
 
 function SmallOverlay({
-  usage,
+  providerState,
   featured,
   pace,
   updatedAt,
   recovery,
+  onOpenSettings,
   onOpenMenu,
 }: {
-  usage: UsageViewState;
+  providerState: ProviderUsageState | null;
   featured: UsageWindow | null;
   pace: PaceWindowView | undefined;
   updatedAt: number | null;
   recovery?: CliRecoveryActions;
+  onOpenSettings: () => void;
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
   const language = useLanguage();
+  if (!providerState) {
+    return (
+      <EmptyGuide
+        size="small"
+        onOpenSettings={onOpenSettings}
+        onOpenMenu={onOpenMenu}
+      />
+    );
+  }
   if (!featured) {
     return (
       <EmptySurface
-        usage={usage}
+        providerState={providerState}
         compact
         recovery={recovery}
         onOpenMenu={onOpenMenu}
@@ -422,8 +539,12 @@ function SmallOverlay({
     );
   }
 
+  const remainingValue = featured.remainingPercent ?? 0;
+  const remainingDisplay = displayPercent(featured.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
   const plannedRemaining = plannedRemainingPercent(pace);
-  const short = isShortWindow(featured);
+  const short = isShortWindow(featured) && featured.resetsAt !== null;
   const shortStatus = shortPaceStatus(pace, featured.resetsAt);
   const durationLabel = formatWindowDuration(
     featured.windowDurationMins,
@@ -433,6 +554,11 @@ function SmallOverlay({
     featured.windowDurationMins,
     language,
   );
+  const providerName = providerDisplayName(providerState.provider);
+  const shortBrand = isLunaReserve(featured)
+    ? "Luna Reserve"
+    : providerShortName(providerState.provider);
+  const windowName = formatWindowLabel(featured, language);
   const riskDuration = shortRiskDuration(pace, updatedAt, language);
   const confidenceLabel =
     shortStatus === "collecting"
@@ -462,30 +588,30 @@ function SmallOverlay({
   return (
     <div
       className={`small-card tone-${usageTone(featured.remainingPercent)} ${
-        usage.connection === "stale" ? "is-stale" : ""
+        providerState.connection === "stale" ? "is-stale" : ""
       }`}
       aria-label={text(
         language,
         short
-          ? `Codex ${windowLabel(featured, language)} 제한은 ${featured.remainingPercent}% 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${usage.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}`
-          : `Codex · ${windowLabel(featured, language)} 제한 ${featured.remainingPercent}% 남음`,
+          ? `${providerName} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}`
+          : `${providerName} · ${windowName} 제한 ${remainingText} 남음`,
         short
-          ? `The Codex ${windowLabel(featured, language)} limit has ${featured.remainingPercent}% remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${usage.connection === "stale" ? " Updates are delayed." : ""}`
-          : `Codex · ${windowLabel(featured, language)} limit, ${featured.remainingPercent}% remaining`,
+          ? `The ${providerName} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " Updates are delayed." : ""}`
+          : `${providerName} · ${windowName} limit, ${remainingText} remaining`,
       )}
     >
       <div
         className="small-ring"
         style={
           {
-            "--remaining": featured.remainingPercent,
+            "--remaining": remainingValue,
             "--plan-remaining": plannedRemaining ?? 0,
           } as React.CSSProperties
         }
         aria-label={text(
           language,
-          `${featured.remainingPercent}% 남음 원형 게이지${planLabel}`,
-          `Circular gauge, ${featured.remainingPercent}% remaining${planLabel}`,
+          `${remainingText} 남음 원형 게이지${planLabel}`,
+          `Circular gauge, ${remainingText} remaining${planLabel}`,
         )}
       >
         {!short && plannedRemaining !== null && (
@@ -496,18 +622,18 @@ function SmallOverlay({
             !
           </span>
         )}
-        <strong>{featured.remainingPercent}%</strong>
+        <strong>{remainingText}</strong>
       </div>
       <div className="small-copy">
-        <strong>{isLunaReserve(featured) ? "Luna Reserve" : "Codex"}</strong>
+        <strong>{shortBrand}</strong>
         <small>
           {short ? compactDurationLabel : durationLabel}
-          {!short && usage.connection === "stale"
+          {!short && providerState.connection === "stale"
             ? text(language, " · 지연", " · delayed")
             : ""}
         </small>
       </div>
-      {usage.connection === "stale" && (
+      {providerState.connection === "stale" && (
         <i className="stale-dot" aria-hidden="true" />
       )}
       <MoreMenuButton onOpen={onOpenMenu} />
@@ -516,29 +642,51 @@ function SmallOverlay({
 }
 
 function MiddleOverlay({
-  usage,
+  providerState,
   featured,
   pace,
   updatedAt,
+  otherRiskProviders,
   recovery,
+  onOpenSettings,
   onOpenMenu,
 }: {
-  usage: UsageViewState;
+  providerState: ProviderUsageState | null;
   featured: UsageWindow | null;
   pace: PaceWindowView | undefined;
   updatedAt: number | null;
+  otherRiskProviders: ProviderId[];
   recovery?: CliRecoveryActions;
+  onOpenSettings: () => void;
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
   const language = useLanguage();
+  if (!providerState) {
+    return (
+      <EmptyGuide
+        size="middle"
+        onOpenSettings={onOpenSettings}
+        onOpenMenu={onOpenMenu}
+      />
+    );
+  }
   if (!featured) {
     return (
-      <EmptySurface usage={usage} recovery={recovery} onOpenMenu={onOpenMenu} />
+      <EmptySurface
+        providerState={providerState}
+        recovery={recovery}
+        otherRiskProviders={otherRiskProviders}
+        onOpenMenu={onOpenMenu}
+      />
     );
   }
 
+  const remainingValue = featured.remainingPercent ?? 0;
+  const remainingDisplay = displayPercent(featured.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
   const plannedRemaining = plannedRemainingPercent(pace);
-  const short = isShortWindow(featured);
+  const short = isShortWindow(featured) && featured.resetsAt !== null;
   const shortStatus = shortPaceStatus(pace, featured.resetsAt);
   const riskDuration = shortRiskDuration(pace, updatedAt, language);
   const shortFooterStatus =
@@ -572,8 +720,8 @@ function MiddleOverlay({
           >
             {text(
               language,
-              `${featured.remainingPercent}% 남음`,
-              `${featured.remainingPercent}% remaining`,
+              `${remainingText} 남음`,
+              `${remainingText} remaining`,
             )}
           </span>
         )}
@@ -582,13 +730,13 @@ function MiddleOverlay({
         className="usage-meter"
         aria-label={text(
           language,
-          `${featured.remainingPercent}% 남음${planLabel}`,
-          `${featured.remainingPercent}% remaining${planLabel}`,
+          `${remainingText} 남음${planLabel}`,
+          `${remainingText} remaining${planLabel}`,
         )}
       >
         <span
           className={`tone-${usageTone(featured.remainingPercent)}`}
-          style={{ width: `${featured.remainingPercent}%` }}
+          style={{ width: `${remainingValue}%` }}
         />
         {!short && plannedRemaining !== null && (
           <i
@@ -600,15 +748,17 @@ function MiddleOverlay({
       </div>
       <div className="middle-footer">
         <small>
-          {usage.connection === "stale"
-            ? staleLabel(usage.lastSuccessfulAt, undefined, language)
+          {providerState.connection === "stale"
+            ? staleLabel(providerState.lastSuccessfulAt, undefined, language)
             : short
               ? resetCountdown(featured.resetsAt, updatedAt, language)
-              : text(
-                  language,
-                  `${formatResetTime(featured.resetsAt, language)} 리셋`,
-                  `Resets ${formatResetTime(featured.resetsAt, language)}`,
-                )}
+              : featured.resetsAt === null
+                ? text(language, "리셋 시각 미정", "Reset time unknown")
+                : text(
+                    language,
+                    `${formatResetTime(featured.resetsAt, language)} 리셋`,
+                    `Resets ${formatResetTime(featured.resetsAt, language)}`,
+                  )}
         </small>
         <span
           className={`middle-remaining tone-text-${usageTone(featured.remainingPercent)}`}
@@ -618,11 +768,12 @@ function MiddleOverlay({
             ? shortFooterStatus
             : text(
                 language,
-                `${featured.remainingPercent}% 남음`,
-                `${featured.remainingPercent}% remaining`,
+                `${remainingText} 남음`,
+                `${remainingText} remaining`,
               )}
         </span>
       </div>
+      <OtherProviderRiskDot providers={otherRiskProviders} />
       <MoreMenuButton onOpen={onOpenMenu} />
     </div>
   );
@@ -691,11 +842,7 @@ function paceSummaryLabel(
       );
     }
     case "collecting":
-      return text(
-        language,
-        "초기 페이스 관측 중",
-        "Observing initial pace",
-      );
+      return text(language, "초기 페이스 관측 중", "Observing initial pace");
     case "earlyRisk":
       return text(
         language,
@@ -1484,6 +1631,11 @@ function ShortPaceRow({
   updatedAt: number | null;
 }) {
   const language = useLanguage();
+  const remainingValue = window.remainingPercent ?? 0;
+  const remainingDisplay = displayPercent(window.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
+  const label = formatWindowLabel(window, language);
   const status = shortPaceStatus(pace, window.resetsAt);
   const exhaustionDuration = shortRiskDuration(pace, updatedAt, language);
   const observation = recentObservationLabel(pace, language);
@@ -1533,21 +1685,19 @@ function ShortPaceRow({
       className={`short-pace-row status-${status}`}
       aria-label={text(
         language,
-        `${windowLabel(window, language)}, ${window.remainingPercent}% 남음. ${summary}. ${context}.`,
-        `${windowLabel(window, language)}, ${window.remainingPercent}% remaining. ${summary}. ${context}.`,
+        `${label}, ${remainingText} 남음. ${summary}. ${context}.`,
+        `${label}, ${remainingText} remaining. ${summary}. ${context}.`,
       )}
     >
       <div className="pace-heading">
-        <strong className="window-label">
-          {windowLabel(window, language)}
-        </strong>
+        <strong className="window-label">{label}</strong>
         <span
           className={`pace-remaining tone-text-${usageTone(window.remainingPercent)}`}
         >
           {text(
             language,
-            `${window.remainingPercent}% 남음`,
-            `${window.remainingPercent}% remaining`,
+            `${remainingText} 남음`,
+            `${remainingText} remaining`,
           )}
         </span>
       </div>
@@ -1563,15 +1713,129 @@ function ShortPaceRow({
         role="img"
         aria-label={text(
           language,
-          `남은 용량 ${window.remainingPercent}%`,
-          `${window.remainingPercent}% capacity remaining`,
+          `남은 용량 ${remainingText}`,
+          `${remainingText} capacity remaining`,
         )}
       >
         <span
           className={`tone-${usageTone(window.remainingPercent)}`}
-          style={{ width: `${window.remainingPercent}%` }}
+          style={{ width: `${remainingValue}%` }}
         />
       </div>
+    </article>
+  );
+}
+
+function DisplayOnlyRow({ window }: { window: UsageWindow }) {
+  const language = useLanguage();
+  const remainingValue = window.remainingPercent ?? 0;
+  const remainingDisplay = displayPercent(window.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
+  const label = formatWindowLabel(window, language);
+  const detail = text(
+    language,
+    "초기화 시각 미정 · 페이스 예측 미지원",
+    "Reset time unknown · Pace forecast unavailable",
+  );
+
+  return (
+    <article
+      className="display-only-row"
+      aria-label={text(
+        language,
+        `${label}, ${remainingText} 남음. ${detail}.`,
+        `${label}, ${remainingText} remaining. ${detail}.`,
+      )}
+    >
+      <div className="pace-heading">
+        <strong className="window-label">{label}</strong>
+        <span
+          className={`pace-remaining tone-text-${usageTone(window.remainingPercent)}`}
+        >
+          {text(
+            language,
+            `${remainingText} 남음`,
+            `${remainingText} remaining`,
+          )}
+        </span>
+      </div>
+      <small className="display-only-detail">{detail}</small>
+      <div
+        className="short-capacity-meter"
+        role="img"
+        aria-label={text(
+          language,
+          `남은 용량 ${remainingText}`,
+          `${remainingText} capacity remaining`,
+        )}
+      >
+        <span
+          className={`tone-${usageTone(window.remainingPercent)}`}
+          style={{ width: `${remainingValue}%` }}
+        />
+      </div>
+    </article>
+  );
+}
+
+function ProviderStatusRow({
+  providerState,
+  recovery,
+}: {
+  providerState: ProviderUsageState;
+  recovery?: CliRecoveryActions;
+}) {
+  const language = useLanguage();
+  const title = localizedConnectionTitle(
+    providerState.provider,
+    providerState.connection,
+    language,
+  );
+  const detail =
+    recovery?.error ??
+    localizedIssueDetail(
+      providerState.provider,
+      providerState.connection,
+      providerState.issueCode,
+      providerState.errorMessage,
+      language,
+    );
+
+  return (
+    <article
+      className={`provider-status-row connection-${providerState.connection}`}
+      aria-label={`${providerDisplayName(providerState.provider)} · ${title}`}
+    >
+      <div className="provider-status-copy">
+        <strong>{title}</strong>
+        <small>{detail}</small>
+      </div>
+      {recovery && (
+        <div className="provider-status-actions">
+          <button
+            type="button"
+            disabled={recovery.pending}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => void recovery.choose()}
+          >
+            {recovery.pending
+              ? text(language, "확인 중", "Checking")
+              : text(language, "실행 파일 선택", "Choose executable")}
+          </button>
+          {recovery.configuredPath && (
+            <button
+              type="button"
+              className="is-secondary"
+              disabled={recovery.pending}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => void recovery.useAutomatic()}
+            >
+              {text(language, "자동 탐지", "Auto-detect")}
+            </button>
+          )}
+        </div>
+      )}
     </article>
   );
 }
@@ -1589,6 +1853,9 @@ function LimitStatusRow({
 }) {
   const language = useLanguage();
   const reserve = isLunaReserve(window);
+  const remainingDisplay = displayPercent(window.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
   const summary =
     status === "reserveWaiting"
       ? text(
@@ -1614,7 +1881,7 @@ function LimitStatusRow({
   const combinedDetail =
     status === "regularExhausted" ? `${summary} · ${context}` : summary;
   const label = reserve
-    ? windowLabel(window, language)
+    ? formatWindowLabel(window, language)
     : formatWindowDuration(window.windowDurationMins, language);
 
   return (
@@ -1622,8 +1889,8 @@ function LimitStatusRow({
       className={`short-pace-row limit-status-row status-${status}`}
       aria-label={text(
         language,
-        `${label}, ${window.remainingPercent}% 남음. ${summary}. ${context}.`,
-        `${label}, ${window.remainingPercent}% remaining. ${summary}. ${context}.`,
+        `${label}, ${remainingText} 남음. ${summary}. ${context}.`,
+        `${label}, ${remainingText} remaining. ${summary}. ${context}.`,
       )}
     >
       <div className="pace-heading">
@@ -1633,8 +1900,8 @@ function LimitStatusRow({
         >
           {text(
             language,
-            `${window.remainingPercent}% 남음`,
-            `${window.remainingPercent}% remaining`,
+            `${remainingText} 남음`,
+            `${remainingText} remaining`,
           )}
         </span>
       </div>
@@ -1658,7 +1925,10 @@ function PaceRow({
   visualization: LargePlanVisualization;
 }) {
   const language = useLanguage();
-  const usedPercent = Math.max(0, Math.min(100, window.usedPercent));
+  const usedPercent = Math.max(0, Math.min(100, window.usedPercent ?? 0));
+  const remainingDisplay = displayPercent(window.remainingPercent);
+  const remainingText =
+    remainingDisplay !== null ? `${remainingDisplay}%` : "—";
   const status = paceDisplayStatus(pace, window.resetsAt);
   const basisLabel = forecastBasisLabel(pace, language);
   const contextLabel = paceContextLabel(
@@ -1672,15 +1942,15 @@ function PaceRow({
     <article className={`pace-row status-${status}`}>
       <div className="pace-heading">
         <strong className="window-label">
-          {windowLabel(window, language)}
+          {formatWindowLabel(window, language)}
         </strong>
         <span
           className={`pace-remaining tone-text-${usageTone(window.remainingPercent)}`}
         >
           {text(
             language,
-            `${window.remainingPercent}% 남음`,
-            `${window.remainingPercent}% remaining`,
+            `${remainingText} 남음`,
+            `${remainingText} remaining`,
           )}
         </span>
       </div>
@@ -1711,50 +1981,98 @@ function PaceRow({
   );
 }
 
+function FreshnessIndicator({
+  providerState,
+}: {
+  providerState: ProviderUsageState;
+}) {
+  const language = useLanguage();
+  if (providerState.connection === "stale") {
+    const compactStaleAge =
+      staleAgeLabel(providerState.lastSuccessfulAt, undefined, language) ??
+      text(language, "지연", "Delayed");
+    return (
+      <span
+        className="pace-freshness-status is-stale"
+        aria-label={staleLabel(
+          providerState.lastSuccessfulAt,
+          undefined,
+          language,
+        )}
+      >
+        <i className="pace-freshness" aria-hidden="true" />
+        <small aria-hidden="true">{compactStaleAge}</small>
+      </span>
+    );
+  }
+  if (
+    providerState.connection === "ready" ||
+    providerState.connection === "no_limits"
+  ) {
+    return (
+      <span
+        className="pace-freshness"
+        aria-label={text(language, "최신 사용량", "Latest usage")}
+      />
+    );
+  }
+  return null;
+}
+
 function LargeOverlay({
   usage,
   pace,
+  largeFilter,
+  onLargeFilterChange,
   planVisualization,
   planVisualizationPending,
   planVisualizationError,
   onPlanVisualizationChange,
-  recovery,
+  recoveryForProvider,
+  onOpenSettings,
   onOpenMenu,
 }: {
   usage: UsageViewState;
   pace: PaceViewState;
+  largeFilter: LargeProviderFilter;
+  onLargeFilterChange: (filter: LargeProviderFilter) => void;
   planVisualization: LargePlanVisualization;
   planVisualizationPending: boolean;
   planVisualizationError: string | null;
   onPlanVisualizationChange: (visualization: LargePlanVisualization) => void;
-  recovery?: CliRecoveryActions;
+  recoveryForProvider: (
+    providerState: ProviderUsageState,
+  ) => CliRecoveryActions | undefined;
+  onOpenSettings: () => void;
   onOpenMenu: (position: OverlayMenuPosition) => void;
 }) {
   const language = useLanguage();
-  const windows = useMemo(
-    () => sortedLargeWindows(usage.windows),
-    [usage.windows],
-  );
-  const visibleWindows = useMemo(
+  const enabledList = useMemo(() => enabledProviders(usage), [usage]);
+  const providersById = useMemo(
     () =>
-      usage.lunaReserveActive
-        ? windows.filter(
-            (window) => isLunaReserve(window) || window.remainingPercent === 0,
-          )
-        : windows,
-    [usage.lunaReserveActive, windows],
+      new Map(usage.providers.map((provider) => [provider.provider, provider])),
+    [usage.providers],
   );
   const paceByWindow = useMemo(
     () => new Map(pace.windows.map((window) => [window.windowId, window])),
     [pace.windows],
   );
-  const canTogglePlanVisualization = visibleWindows.some(
-    (window) =>
-      !isLunaReserve(window) &&
-      !isShortWindow(window) &&
-      !(usage.lunaReserveActive && window.remainingPercent === 0) &&
-      canUseWeeklyAllocation(paceByWindow.get(window.id)),
+
+  const layout = usage.largeLayout;
+  const activeFilter = layout.activeFilter ?? largeFilter;
+  const canTogglePlanVisualization = useMemo(
+    () =>
+      layout.sections.some((section) =>
+        section.rows.some(
+          (row) =>
+            row.kind === "detail" &&
+            row.windowId !== null &&
+            canUseWeeklyAllocation(paceByWindow.get(row.windowId)),
+        ),
+      ),
+    [layout.sections, paceByWindow],
   );
+
   const currentVisualizationLabel =
     planVisualization === "deviation"
       ? text(language, "계획 대비", "Plan variance")
@@ -1776,42 +2094,42 @@ function LargeOverlay({
         `현재 7일 계획 표시: ${currentVisualizationLabel}. 클릭하면 ${nextVisualizationAction} 전환합니다.`,
         `Current 7-day plan display: ${currentVisualizationLabel}. Click to switch ${nextVisualizationAction}.`,
       );
-  if (windows.length === 0) {
+
+  if (layout.isEmptyGuide || enabledList.length === 0) {
     return (
-      <EmptySurface usage={usage} recovery={recovery} onOpenMenu={onOpenMenu} />
+      <EmptyGuide
+        size="large"
+        onOpenSettings={onOpenSettings}
+        onOpenMenu={onOpenMenu}
+      />
     );
   }
 
-  const compactStaleAge =
-    staleAgeLabel(usage.lastSuccessfulAt, undefined, language) ??
-    text(language, "지연", "Delayed");
+  const singleVisibleSection =
+    layout.sections.length === 1 && !layout.sections[0].showHeader
+      ? layout.sections[0]
+      : null;
+  const headerProviderState = singleVisibleSection
+    ? providersById.get(singleVisibleSection.provider)
+    : undefined;
 
   return (
     <div
-      className={`pace-list ${usage.connection === "stale" ? "is-stale" : ""}`}
+      className={`pace-list ${
+        headerProviderState?.connection === "stale" ? "is-stale" : ""
+      }`}
       role="region"
-      aria-label={text(language, "Codex 페이스 예측", "Codex pace forecast")}
+      aria-label={text(
+        language,
+        "QuotaPacer 페이스 예측",
+        "QuotaPacer pace forecast",
+      )}
     >
       <header className="pace-list-header">
         <div className="pace-list-title-status">
-          <strong>Codex Pace</strong>
-          {usage.connection === "stale" ? (
-            <span
-              className="pace-freshness-status is-stale"
-              aria-label={staleLabel(
-                usage.lastSuccessfulAt,
-                undefined,
-                language,
-              )}
-            >
-              <i className="pace-freshness" aria-hidden="true" />
-              <small aria-hidden="true">{compactStaleAge}</small>
-            </span>
-          ) : (
-            <span
-              className="pace-freshness"
-              aria-label={text(language, "최신 사용량", "Latest usage")}
-            />
+          <strong>QuotaPacer</strong>
+          {headerProviderState && (
+            <FreshnessIndicator providerState={headerProviderState} />
           )}
         </div>
         <div className="pace-list-header-actions">
@@ -1857,43 +2175,120 @@ function LargeOverlay({
           )}
         </div>
       </header>
+      {layout.showFilterBar && (
+        <div
+          className="large-filter-bar"
+          role="group"
+          aria-label={text(language, "서비스 필터", "Service filter")}
+        >
+          <button
+            type="button"
+            className={`large-filter-button ${
+              activeFilter === "all" ? "is-active" : ""
+            }`}
+            aria-pressed={activeFilter === "all"}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => onLargeFilterChange("all")}
+          >
+            {text(language, "전체", "All")}
+          </button>
+          {enabledList.map((provider) => (
+            <button
+              key={provider.provider}
+              type="button"
+              className={`large-filter-button ${
+                activeFilter === provider.provider ? "is-active" : ""
+              }`}
+              aria-pressed={activeFilter === provider.provider}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => onLargeFilterChange(provider.provider)}
+            >
+              {providerShortName(provider.provider)}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="pace-rows">
-        {visibleWindows.map((window) =>
-          isLunaReserve(window) ? (
-            <LimitStatusRow
-              key={window.id}
-              window={window}
-              status={
-                usage.lunaReserveActive
-                  ? window.remainingPercent > 0
-                    ? "reserveAvailable"
-                    : "reserveExhausted"
-                  : "reserveWaiting"
-              }
-            />
-          ) : usage.lunaReserveActive && window.remainingPercent === 0 ? (
-            <LimitStatusRow
-              key={window.id}
-              window={window}
-              status="regularExhausted"
-            />
-          ) : isShortWindow(window) ? (
-            <ShortPaceRow
-              key={window.id}
-              window={window}
-              pace={paceByWindow.get(window.id)}
-              updatedAt={pace.updatedAt}
-            />
-          ) : (
-            <PaceRow
-              key={window.id}
-              window={window}
-              pace={paceByWindow.get(window.id)}
-              updatedAt={pace.updatedAt}
-              visualization={planVisualization}
-            />
-          ),
-        )}
+        {layout.sections.map((section) => {
+          const providerState = providersById.get(section.provider);
+          if (!providerState) return null;
+          const windowsById = new Map(
+            providerState.windows.map((window) => [window.id, window]),
+          );
+          const providerUpdatedAt =
+            pace.updatedAtByProvider[providerState.provider] ??
+            providerState.lastSuccessfulAt ??
+            null;
+          const sectionRecovery = recoveryForProvider(providerState);
+
+          return (
+            <section
+              key={section.provider}
+              className={`provider-section ${
+                providerState.connection === "stale" ? "is-stale" : ""
+              }`}
+              aria-label={providerDisplayName(section.provider)}
+            >
+              {section.showHeader && (
+                <div className="provider-section-header">
+                  <strong>{providerDisplayName(section.provider)}</strong>
+                  <FreshnessIndicator providerState={providerState} />
+                </div>
+              )}
+              {section.rows.map((row, index) => {
+                if (row.kind === "statusBanner") {
+                  return (
+                    <ProviderStatusRow
+                      key={`${section.provider}:status:${index}`}
+                      providerState={providerState}
+                      recovery={sectionRecovery}
+                    />
+                  );
+                }
+                const window =
+                  row.windowId !== null
+                    ? windowsById.get(row.windowId)
+                    : undefined;
+                if (!window) return null;
+
+                switch (row.kind) {
+                  case "displayOnly":
+                    return <DisplayOnlyRow key={window.id} window={window} />;
+                  case "short":
+                    return (
+                      <ShortPaceRow
+                        key={window.id}
+                        window={window}
+                        pace={paceByWindow.get(window.id)}
+                        updatedAt={providerUpdatedAt}
+                      />
+                    );
+                  case "detail":
+                    return (
+                      <PaceRow
+                        key={window.id}
+                        window={window}
+                        pace={paceByWindow.get(window.id)}
+                        updatedAt={providerUpdatedAt}
+                        visualization={planVisualization}
+                      />
+                    );
+                  case "reserveWaiting":
+                  case "reserveAvailable":
+                  case "reserveExhausted":
+                  case "regularExhausted":
+                    return (
+                      <LimitStatusRow
+                        key={window.id}
+                        window={window}
+                        status={row.kind}
+                      />
+                    );
+                }
+              })}
+            </section>
+          );
+        })}
       </div>
     </div>
   );
@@ -1904,16 +2299,23 @@ function App() {
   const [usage, setUsage] = useState<UsageViewState>(INITIAL_USAGE_STATE);
   const [pace, setPace] = useState<PaceViewState>(INITIAL_PACE_STATE);
   const [sizeMode, setSizeMode] = useState<OverlaySize>("middle");
+  const [savedDisplayProvider, setSavedDisplayProvider] =
+    useState<ProviderId>("codex");
+  const [largeFilter, setLargeFilter] = useState<LargeProviderFilter>("all");
   const [largePlanVisualization, setLargePlanVisualization] =
     useState<LargePlanVisualization>("deviation");
   const [opacity, setOpacity] = useState(DEFAULT_OVERLAY_OPACITY);
   const [appearancePhase, setAppearancePhase] =
     useState<OverlayAppearancePhase>("committed");
-  const [configuredCliPath, setConfiguredCliPath] = useState<string | null>(
-    null,
-  );
-  const [cliActionError, setCliActionError] = useState<string | null>(null);
-  const [cliActionPending, setCliActionPending] = useState(false);
+  const [configuredCliPaths, setConfiguredCliPaths] = useState<
+    Partial<Record<ProviderId, string | null>>
+  >({});
+  const [cliActionErrors, setCliActionErrors] = useState<
+    Partial<Record<ProviderId, string | null>>
+  >({});
+  const [cliActionPending, setCliActionPending] = useState<
+    Partial<Record<ProviderId, boolean>>
+  >({});
   const [planVisualizationError, setPlanVisualizationError] = useState<
     string | null
   >(null);
@@ -1923,17 +2325,19 @@ function App() {
   const draggingRef = useRef(false);
   const planVisualizationPendingRef = useRef(false);
   const lastAppearanceUpdateIdRef = useRef(-1);
-  const overlayLayoutKey = useMemo(
-    () =>
-      usage.windows
-        .map(
-          (window) =>
-            `${window.id}:${window.kind}:${window.windowDurationMins ?? "unknown"}:${window.remainingPercent === 0 ? "exhausted" : "remaining"}`,
-        )
-        .sort()
-        .join("|") + `:${usage.lunaReserveActive ? "reserve" : "regular"}`,
-    [usage.lunaReserveActive, usage.windows],
-  );
+
+  const overlayLayoutKey = useMemo(() => {
+    const layout = usage.largeLayout;
+    const sectionsKey = layout.sections
+      .map(
+        (section) =>
+          `${section.provider}:${section.showHeader ? "h" : "n"}:${section.rows
+            .map((row) => `${row.kind}:${row.windowId ?? ""}:${row.height}`)
+            .join(",")}`,
+      )
+      .join("|");
+    return `${layout.height}:${layout.showFilterBar ? "f" : "n"}:${layout.activeFilter}:${layout.isEmptyGuide ? "e" : "v"}:${sectionsKey}`;
+  }, [usage.largeLayout]);
 
   const applyAppearanceUpdate = useCallback(
     (update: OverlayAppearanceUpdate) => {
@@ -1974,40 +2378,65 @@ function App() {
     },
     [],
   );
-  const chooseCli = useCallback(async () => {
-    const path = await open({
-      multiple: false,
-      directory: false,
-      title: text(
-        language,
-        "Codex CLI 실행 파일 선택",
-        "Choose the Codex CLI executable",
-      ),
-    });
-    if (typeof path !== "string") return;
-    setCliActionPending(true);
-    setCliActionError(null);
-    try {
-      await invoke<CliInfo>("set_codex_executable", { path });
-      setConfiguredCliPath(path);
-    } catch (error) {
-      setCliActionError(cliActionErrorMessage(error, language));
-    } finally {
-      setCliActionPending(false);
-    }
-  }, [language]);
-  const useAutomaticCli = useCallback(async () => {
-    setCliActionPending(true);
-    setCliActionError(null);
-    try {
-      await invoke("clear_codex_executable");
-      setConfiguredCliPath(null);
-    } catch (error) {
-      setCliActionError(cliActionErrorMessage(error, language));
-    } finally {
-      setCliActionPending(false);
-    }
-  }, [language]);
+
+  const chooseCli = useCallback(
+    async (provider: ProviderId) => {
+      const name = providerDisplayName(provider);
+      const path = await open({
+        multiple: false,
+        directory: false,
+        title: text(
+          language,
+          `${name} CLI 실행 파일 선택`,
+          `Choose the ${name} CLI executable`,
+        ),
+      });
+      if (typeof path !== "string") return;
+      setCliActionPending((current) => ({ ...current, [provider]: true }));
+      setCliActionErrors((current) => ({ ...current, [provider]: null }));
+      try {
+        await invoke<CliInfo>("set_provider_executable", { provider, path });
+        setConfiguredCliPaths((current) => ({ ...current, [provider]: path }));
+      } catch (error) {
+        setCliActionErrors((current) => ({
+          ...current,
+          [provider]: cliActionErrorMessage(provider, error, language),
+        }));
+      } finally {
+        setCliActionPending((current) => ({ ...current, [provider]: false }));
+      }
+    },
+    [language],
+  );
+
+  const useAutomaticCli = useCallback(
+    async (provider: ProviderId) => {
+      setCliActionPending((current) => ({ ...current, [provider]: true }));
+      setCliActionErrors((current) => ({ ...current, [provider]: null }));
+      try {
+        await invoke("clear_provider_executable", { provider });
+        setConfiguredCliPaths((current) => ({ ...current, [provider]: null }));
+      } catch (error) {
+        setCliActionErrors((current) => ({
+          ...current,
+          [provider]: cliActionErrorMessage(provider, error, language),
+        }));
+      } finally {
+        setCliActionPending((current) => ({ ...current, [provider]: false }));
+      }
+    },
+    [language],
+  );
+
+  const changeLargeFilter = useCallback((filter: LargeProviderFilter) => {
+    setLargeFilter(filter);
+    void invoke<LargeProviderFilter>("set_large_provider_filter", { filter });
+  }, []);
+
+  const openSettings = useCallback(() => {
+    void invoke("show_pace_settings");
+  }, []);
+
   const changePlanVisualization = useCallback(
     async (visualization: LargePlanVisualization) => {
       if (planVisualizationPendingRef.current) return;
@@ -2029,6 +2458,7 @@ function App() {
     },
     [applyAppearanceUpdate],
   );
+
   const showContextMenu = useCallback(
     (event: React.MouseEvent<HTMLElement>) => {
       event.preventDefault();
@@ -2037,6 +2467,7 @@ function App() {
     },
     [],
   );
+
   const showMenuAt = useCallback((position: OverlayMenuPosition) => {
     void invoke("show_overlay_context_menu", { position });
   }, []);
@@ -2045,7 +2476,7 @@ function App() {
     void invoke<Language>("get_language").then((value) => {
       if (isLanguage(value)) setLanguage(value);
     });
-    void invoke<UsageViewState>("get_usage_state").then(setUsage);
+    void invoke<UsageViewState>("get_usage_view").then(setUsage);
     void invoke<PaceViewState>("get_pace_state").then(setPace);
     void Promise.all([
       invoke<OverlaySize>("get_overlay_size").then((size) => {
@@ -2054,12 +2485,32 @@ function App() {
       invoke<OverlayAppearanceUpdate>("get_effective_overlay_appearance").then(
         applyAppearanceUpdate,
       ),
-      invoke<string | null>("get_codex_executable_preference").then((path) => {
-        setConfiguredCliPath(typeof path === "string" ? path : null);
-      }),
+      invoke<ProviderId>("get_display_provider")
+        .then((provider) => {
+          if (isProviderId(provider)) setSavedDisplayProvider(provider);
+        })
+        .catch(() => undefined),
+      invoke<LargeProviderFilter>("get_large_provider_filter")
+        .then((filter) => {
+          if (isLargeProviderFilter(filter)) setLargeFilter(filter);
+        })
+        .catch(() => undefined),
+      ...REGISTERED_PROVIDERS.map((provider) =>
+        invoke<string | null>("get_provider_executable_preference", {
+          provider,
+        })
+          .then((path) => {
+            setConfiguredCliPaths((current) => ({
+              ...current,
+              [provider]: typeof path === "string" ? path : null,
+            }));
+          })
+          .catch(() => undefined),
+      ),
     ]).finally(() => setSizeReady(true));
+
     const unlistenUsage = listen<UsageViewState>(
-      "usage://state-changed",
+      "usage://view-changed",
       (event) => setUsage(event.payload),
     );
     const unlistenOverlaySize = listen<OverlaySize>(
@@ -2082,12 +2533,26 @@ function App() {
         if (isLanguage(event.payload)) setLanguage(event.payload);
       },
     );
+    const unlistenDisplayProvider = listen<ProviderId>(
+      "ui://display-provider-changed",
+      (event) => {
+        if (isProviderId(event.payload)) setSavedDisplayProvider(event.payload);
+      },
+    );
+    const unlistenLargeFilter = listen<LargeProviderFilter>(
+      "ui://large-provider-filter-changed",
+      (event) => {
+        if (isLargeProviderFilter(event.payload)) setLargeFilter(event.payload);
+      },
+    );
     return () => {
       void unlistenUsage.then((unlisten) => unlisten());
       void unlistenOverlaySize.then((unlisten) => unlisten());
       void unlistenOverlayAppearance.then((unlisten) => unlisten());
       void unlistenPace.then((unlisten) => unlisten());
       void unlistenLanguage.then((unlisten) => unlisten());
+      void unlistenDisplayProvider.then((unlisten) => unlisten());
+      void unlistenLargeFilter.then((unlisten) => unlisten());
     };
   }, [applyAppearanceUpdate]);
 
@@ -2100,18 +2565,52 @@ function App() {
     void invoke("set_overlay_layout", { size: sizeMode });
   }, [overlayLayoutKey, sizeMode, sizeReady]);
 
-  const featured = preferredCompactWindow(usage);
+  const displayProvider = useMemo(
+    () => resolveDisplayProvider(usage, savedDisplayProvider),
+    [usage, savedDisplayProvider],
+  );
+  const featured = preferredCompactWindow(displayProvider);
   const featuredPace = featured
     ? pace.windows.find((window) => window.windowId === featured.id)
     : undefined;
-  const cliRecovery = canRecoverCli(usage.connection)
-    ? {
-        configuredPath: configuredCliPath,
-        error: cliActionError,
-        pending: cliActionPending,
-        choose: chooseCli,
-        useAutomatic: useAutomaticCli,
-      }
+  const displayProviderUpdatedAt = displayProvider
+    ? (pace.updatedAtByProvider[displayProvider.provider] ??
+      displayProvider.lastSuccessfulAt ??
+      null)
+    : null;
+  const otherRiskProviders = useMemo(
+    () =>
+      otherProvidersWithExhaustionRisk(
+        usage,
+        pace,
+        displayProvider?.provider ?? null,
+      ),
+    [usage, pace, displayProvider],
+  );
+
+  const recoveryForProvider = useCallback(
+    (providerState: ProviderUsageState): CliRecoveryActions | undefined => {
+      if (!canRecoverCli(providerState.connection)) return undefined;
+      const provider = providerState.provider;
+      return {
+        configuredPath: configuredCliPaths[provider] ?? null,
+        error: cliActionErrors[provider] ?? null,
+        pending: cliActionPending[provider] ?? false,
+        choose: () => chooseCli(provider),
+        useAutomatic: () => useAutomaticCli(provider),
+      };
+    },
+    [
+      chooseCli,
+      cliActionErrors,
+      cliActionPending,
+      configuredCliPaths,
+      useAutomaticCli,
+    ],
+  );
+
+  const compactRecovery = displayProvider
+    ? recoveryForProvider(displayProvider)
     : undefined;
 
   return (
@@ -2131,33 +2630,39 @@ function App() {
       >
         {sizeMode === "small" ? (
           <SmallOverlay
-            usage={usage}
+            providerState={displayProvider}
             featured={featured}
             pace={featuredPace}
-            updatedAt={pace.updatedAt}
-            recovery={cliRecovery}
+            updatedAt={displayProviderUpdatedAt}
+            recovery={compactRecovery}
+            onOpenSettings={openSettings}
             onOpenMenu={showMenuAt}
           />
         ) : sizeMode === "middle" ? (
           <MiddleOverlay
-            usage={usage}
+            providerState={displayProvider}
             featured={featured}
             pace={featuredPace}
-            updatedAt={pace.updatedAt}
-            recovery={cliRecovery}
+            updatedAt={displayProviderUpdatedAt}
+            otherRiskProviders={otherRiskProviders}
+            recovery={compactRecovery}
+            onOpenSettings={openSettings}
             onOpenMenu={showMenuAt}
           />
         ) : (
           <LargeOverlay
             usage={usage}
             pace={pace}
+            largeFilter={largeFilter}
+            onLargeFilterChange={changeLargeFilter}
             planVisualization={largePlanVisualization}
             planVisualizationPending={planVisualizationPending}
             planVisualizationError={planVisualizationError}
             onPlanVisualizationChange={(visualization) =>
               void changePlanVisualization(visualization)
             }
-            recovery={cliRecovery}
+            recoveryForProvider={recoveryForProvider}
+            onOpenSettings={openSettings}
             onOpenMenu={showMenuAt}
           />
         )}

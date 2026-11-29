@@ -2,7 +2,7 @@ pub mod antigravity;
 pub mod cli_locator;
 pub mod codex;
 
-use crate::usage::{ConnectionState, ProviderId, UsageWindow};
+use crate::usage::{ConnectionState, ProviderId, UsageIssueCode, UsageWindow};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -29,6 +29,7 @@ pub struct CliInfo {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderFailure {
     pub connection: ConnectionState,
+    pub issue_code: UsageIssueCode,
     pub message: String,
 }
 
@@ -46,6 +47,7 @@ pub enum ProviderUpdateKind {
         fallback_active: bool,
         featured_window_id: Option<String>,
         observed_at: i64,
+        warning_code: Option<UsageIssueCode>,
         warning: Option<String>,
     },
     Failure(ProviderFailure),

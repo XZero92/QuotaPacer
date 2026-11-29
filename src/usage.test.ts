@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type { UsageViewState, UsageWindow } from "./types";
+import type {
+  PaceViewState,
+  ProviderUsageState,
+  UsageViewState,
+  UsageWindow,
+} from "./types";
 import {
-  featuredWindow,
+  displayPercent,
   formatCompactWindowDuration,
   formatWindowDuration,
+  formatWindowLabel,
+  localizedIssueDetail,
+  otherProvidersWithExhaustionRisk,
   preferredCompactWindow,
+  providerShortName,
+  resolveDisplayProvider,
   sortedLargeWindows,
   sortedWindows,
   staleAgeLabel,
@@ -14,32 +24,56 @@ import {
 
 function window(overrides: Partial<UsageWindow>): UsageWindow {
   return {
-    id: "codex:primary",
-    bucketId: "codex",
-    bucketLabel: null,
-    kind: "regular",
+    id: "codex/codex:primary",
+    provider: "codex",
+    scope: "account",
+    scopeLabel: null,
+    role: "regular",
     usedPercent: 20,
     remainingPercent: 80,
     windowDurationMins: 300,
-    resetsAt: null,
+    resetsAt: 2_000_000,
+    freshness: "confirmed",
+    observedAt: 1_000_000,
     ...overrides,
   };
 }
 
-function state(windows: UsageWindow[]): UsageViewState {
+function providerState(
+  windows: UsageWindow[],
+  overrides: Partial<ProviderUsageState> = {},
+): ProviderUsageState {
   return {
+    provider: "codex",
+    enabled: true,
     connection: "ready",
     windows,
-    lunaReserveActive: false,
+    fallbackActive: false,
     featuredWindowId: null,
-    fetchedAt: 1,
     lastSuccessfulAt: 1,
+    issueCode: null,
     errorMessage: null,
+    ...overrides,
+  };
+}
+
+function usageView(providers: ProviderUsageState[]): UsageViewState {
+  return {
+    revision: 1,
+    providers,
+    largeLayout: {
+      width: 360,
+      height: 240,
+      showFilterBar: false,
+      activeFilter: "all",
+      isEmptyGuide: providers.every((provider) => !provider.enabled),
+      sections: [],
+    },
   };
 }
 
 describe("사용량 표시 규칙", () => {
-  it("남은 비율, 리셋, 지속시간, ID 순으로 대표 창을 선택한다", () => {
+  it("남은 비율, 리셋, 지속시간, ID 순으로 창을 정렬한다", () => {
     const windows = [
       window({
         id: "z",
@@ -61,7 +95,6 @@ describe("사용량 표시 규칙", () => {
       }),
       window({ id: "most", remainingPercent: 70 }),
     ];
-    expect(featuredWindow(state(windows))?.id).toBe("a");
     expect(sortedWindows(windows).map(({ id }) => id)).toEqual([
       "a",
       "b",
@@ -72,17 +105,17 @@ describe("사용량 표시 규칙", () => {
 
   it("Compact는 주간 잔량과 관계없이 300분 창을 우선한다", () => {
     const weekly = window({
-      id: "weekly",
+      id: "codex/weekly",
       remainingPercent: 5,
       windowDurationMins: 10_080,
     });
     const fiveHours = window({
-      id: "five-hours",
+      id: "codex/five-hours",
       remainingPercent: 98,
       windowDurationMins: 300,
     });
-    expect(preferredCompactWindow(state([weekly, fiveHours]))?.id).toBe(
-      "five-hours",
+    expect(preferredCompactWindow(providerState([weekly, fiveHours]))?.id).toBe(
+      "codex/five-hours",
     );
   });
 
@@ -116,9 +149,8 @@ describe("사용량 표시 규칙", () => {
         windowDurationMins: null,
       }),
       window({
-        id: "gpt-reserve:primary",
-        bucketId: "gpt-reserve",
-        kind: "lunaReserve",
+        id: "codex/gpt-reserve:primary",
+        role: "fallbackReserve",
         remainingPercent: 0,
         windowDurationMins: 45,
       }),
@@ -130,7 +162,7 @@ describe("사용량 표시 규칙", () => {
       "five-hours-later",
       "weekly",
       "unknown-duration",
-      "gpt-reserve:primary",
+      "codex/gpt-reserve:primary",
     ]);
   });
 
@@ -150,48 +182,125 @@ describe("사용량 표시 규칙", () => {
       remainingPercent: 40,
       resetsAt: 100,
     });
-    expect(preferredCompactWindow(state([weekly, later, sooner]))?.id).toBe(
-      "sooner",
+    expect(
+      preferredCompactWindow(providerState([weekly, later, sooner]))?.id,
+    ).toBe("sooner");
+    expect(preferredCompactWindow(providerState([weekly]))?.id).toBe("weekly");
+    expect(preferredCompactWindow(providerState([weekly, later]))?.id).toBe(
+      "later",
     );
-    expect(preferredCompactWindow(state([weekly]))?.id).toBe("weekly");
-    expect(preferredCompactWindow(state([weekly, later]))?.id).toBe("later");
   });
 
   it("Reserve 우선 표시에서는 남은 Luna Reserve 창을 Compact 대표로 선택한다", () => {
     const regular = window({
-      id: "codex:primary",
+      id: "codex/codex:primary",
       remainingPercent: 0,
       windowDurationMins: 300,
     });
     const reserve = window({
-      id: "gpt-reserve:primary",
-      bucketId: "gpt-reserve",
-      kind: "lunaReserve",
+      id: "codex/gpt-reserve:primary",
+      role: "fallbackReserve",
       remainingPercent: 80,
       windowDurationMins: 10_080,
     });
     const reserveFiveHours = window({
-      id: "gpt-reserve:secondary",
-      bucketId: "gpt-reserve",
-      kind: "lunaReserve",
+      id: "codex/gpt-reserve:secondary",
+      role: "fallbackReserve",
       remainingPercent: 60,
       windowDurationMins: 300,
     });
 
     expect(
-      preferredCompactWindow({
-        ...state([regular, reserve, reserveFiveHours]),
-        lunaReserveActive: true,
-      })?.id,
-    ).toBe("gpt-reserve:secondary");
+      preferredCompactWindow(
+        providerState([regular, reserve, reserveFiveHours], {
+          fallbackActive: true,
+        }),
+      )?.id,
+    ).toBe("codex/gpt-reserve:secondary");
     expect(
       preferredCompactWindow(
-        state([{ ...regular, remainingPercent: 80 }, reserve]),
+        providerState([{ ...regular, remainingPercent: 80 }, reserve]),
       )?.id,
-    ).toBe("codex:primary");
+    ).toBe("codex/codex:primary");
   });
 
-  it("고정 및 동적 지속시간 라벨을 만든다", () => {
+  it("displayProvider가 꺼져 있으면 첫 켜진 provider로 대체하고 미등록 provider는 숨긴다", () => {
+    const view = usageView([
+      providerState([], { provider: "codex", enabled: false }),
+      providerState([], { provider: "claude_code", enabled: true }),
+      providerState([], { provider: "antigravity", enabled: true }),
+    ]);
+
+    expect(resolveDisplayProvider(view, "codex")?.provider).toBe("antigravity");
+    expect(resolveDisplayProvider(view, "antigravity")?.provider).toBe(
+      "antigravity",
+    );
+    expect(providerShortName("antigravity")).toBe("AGY");
+    expect(providerShortName("codex")).toBe("Codex");
+
+    const noneEnabled = usageView([
+      providerState([], { provider: "codex", enabled: false }),
+      providerState([], { provider: "antigravity", enabled: false }),
+    ]);
+    expect(resolveDisplayProvider(noneEnabled, "codex")).toBeNull();
+  });
+
+  it("다른 켜진 provider의 confirmed exhaustionRisk만 Middle 경고 대상으로 검출한다", () => {
+    const codexWin = window({
+      id: "codex/codex:weekly",
+      provider: "codex",
+      windowDurationMins: 10_080,
+      resetsAt: 2_000_000,
+    });
+    const agyWin = window({
+      id: "antigravity/gemini-weekly",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Gemini Models",
+      windowDurationMins: 10_080,
+      resetsAt: 2_000_000,
+    });
+    const view = usageView([
+      providerState([codexWin], { provider: "codex", enabled: true }),
+      providerState([agyWin], { provider: "antigravity", enabled: true }),
+    ]);
+    const confirmedPace: PaceViewState = {
+      windows: [
+        {
+          windowId: agyWin.id,
+          forecastBasis: "periodAverage",
+          forecastConfidence: "confirmed",
+          observedSeconds: 50_000,
+          recentUsedPercentPoints: null,
+          projectedExhaustionAt: 1_500_000,
+          projectedEndPercent: 140,
+          plannedUsedPercent: 40,
+          planDeltaPercentPoints: 30,
+          status: "exhaustionRisk",
+        },
+      ],
+      updatedAtByProvider: { codex: 1_000_000, antigravity: 1_000_000 },
+    };
+
+    expect(
+      otherProvidersWithExhaustionRisk(view, confirmedPace, "codex"),
+    ).toEqual(["antigravity"]);
+    expect(
+      otherProvidersWithExhaustionRisk(view, confirmedPace, "antigravity"),
+    ).toEqual([]);
+
+    const provisionalPace: PaceViewState = {
+      ...confirmedPace,
+      windows: [
+        { ...confirmedPace.windows[0], forecastConfidence: "provisional" },
+      ],
+    };
+    expect(
+      otherProvidersWithExhaustionRisk(view, provisionalPace, "codex"),
+    ).toEqual([]);
+  });
+
+  it("고정 및 동적 지속시간과 Antigravity 모델 그룹 라벨을 만든다", () => {
     expect(formatWindowDuration(300)).toBe("5시간");
     expect(formatWindowDuration(10_080)).toBe("주간");
     expect(formatWindowDuration(90)).toBe("90분");
@@ -199,6 +308,47 @@ describe("사용량 표시 규칙", () => {
     expect(formatWindowDuration(null)).toBe("사용량 한도");
     expect(formatWindowDuration(10_080, "en")).toBe("Weekly");
     expect(formatWindowDuration(90, "en")).toBe("90 min");
+
+    const agyGroup = window({
+      id: "antigravity/gemini-5h",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Gemini Models",
+      windowDurationMins: 300,
+    });
+    expect(formatWindowLabel(agyGroup, "ko")).toBe("Gemini Models · 5시간");
+    expect(formatWindowLabel(agyGroup, "en")).toBe("Gemini Models · 5 hours");
+  });
+
+  it("소수 퍼센트 반올림과 null 안전 처리를 제공한다", () => {
+    expect(displayPercent(77.658)).toBe(78);
+    expect(displayPercent(22.341)).toBe(22);
+    expect(displayPercent(null)).toBeNull();
+    expect(displayPercent(Number.NaN)).toBeNull();
+  });
+
+  it("issueCode 기준으로 한/영 오류 문구를 선택하고 없을 때만 fallback한다", () => {
+    expect(
+      localizedIssueDetail(
+        "antigravity",
+        "unsupported_auth",
+        "apiKeyAuthUnsupported",
+        "fallback raw",
+        "en",
+      ),
+    ).toContain("API key auth");
+    expect(
+      localizedIssueDetail(
+        "codex",
+        "login_required",
+        "loginRequired",
+        "fallback raw",
+        "en",
+      ),
+    ).toContain("codex login");
+    expect(
+      localizedIssueDetail("codex", "error", null, "custom fallback", "ko"),
+    ).toBe("custom fallback");
   });
 
   it("Small용 지속시간은 영어 단위를 한 줄 축약형으로 만든다", () => {
@@ -213,6 +363,7 @@ describe("사용량 표시 규칙", () => {
     expect(usageTone(50)).toBe("warning");
     expect(usageTone(20)).toBe("warning");
     expect(usageTone(19)).toBe("danger");
+    expect(usageTone(null)).toBe("normal");
   });
 
   it("stale 경과 시간의 전체 라벨과 축약 라벨을 같은 기준으로 만든다", () => {

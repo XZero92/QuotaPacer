@@ -5,7 +5,7 @@ use crate::provider::{
 };
 use crate::usage::{
     compare_windows, namespaced_window_id, unix_timestamp, ConnectionState, Freshness, ProviderId,
-    ScopeKind, UsageWindow, UsageWindowRole,
+    ScopeKind, UsageIssueCode, UsageWindow, UsageWindowRole,
 };
 use chrono::DateTime;
 use serde_json::Value;
@@ -63,9 +63,10 @@ impl ProviderAdapter for AntigravityAdapter {
             env_var: "AGY_CLI_PATH",
             default_paths: &defaults,
         };
-        resolve_executable(&spec, explicit).map_err(|message| ProviderFailure {
+        resolve_executable(&spec, explicit).map_err(|error| ProviderFailure {
             connection: ConnectionState::CliMissing,
-            message,
+            issue_code: error.issue_code,
+            message: error.message,
         })
     }
 
@@ -116,6 +117,7 @@ impl ProviderAdapter for AntigravityAdapter {
                     if let Err(message) = validate_compatible_cli(&resolved, &self.working_dir) {
                         if !ctx.emit(ProviderUpdateKind::Failure(ProviderFailure {
                             connection: ConnectionState::CliUnsupported,
+                            issue_code: UsageIssueCode::CliUnsupportedVersion,
                             message,
                         })) {
                             return;
@@ -214,6 +216,7 @@ impl AntigravitySnapshot {
             fallback_active: false,
             featured_window_id: self.featured_window_id,
             observed_at: self.observed_at,
+            warning_code: None,
             warning: None,
         }
     }
@@ -316,6 +319,7 @@ fn poll_usage(
     let outcome = run_usage_command(executable, working_dir, timeout, commands).map_err(|_| {
         PollError::Failure(ProviderFailure {
             connection: ConnectionState::Error,
+            issue_code: UsageIssueCode::QueryFailed,
             message: "Antigravity CLI를 실행할 수 없습니다.".to_string(),
         })
     })?;
@@ -324,6 +328,7 @@ fn poll_usage(
         CommandOutcome::Shutdown => Err(PollError::Shutdown),
         CommandOutcome::TimedOut => Err(PollError::Failure(ProviderFailure {
             connection: ConnectionState::Error,
+            issue_code: UsageIssueCode::Timeout,
             message: "Antigravity 사용량 조회 시간이 초과되었습니다.".to_string(),
         })),
         CommandOutcome::Exited { status, stdout } => {
@@ -331,11 +336,13 @@ fn poll_usage(
                 if status.code() == Some(2) {
                     return Err(PollError::Failure(ProviderFailure {
                         connection: ConnectionState::UnsupportedAuth,
+                        issue_code: UsageIssueCode::ApiKeyAuthUnsupported,
                         message: "Antigravity가 API 키 인증으로 연결되어 있습니다. 계정 로그인 상태의 Antigravity CLI가 필요합니다.".to_string(),
                     }));
                 }
                 return Err(PollError::Failure(ProviderFailure {
                     connection: ConnectionState::Error,
+                    issue_code: UsageIssueCode::QueryFailed,
                     message: "Antigravity 사용량을 조회하지 못했습니다.".to_string(),
                 }));
             }
@@ -424,6 +431,7 @@ fn kill_process_tree(child: &mut Child) {
 fn unsupported_usage_failure() -> ProviderFailure {
     ProviderFailure {
         connection: ConnectionState::CliUnsupported,
+        issue_code: UsageIssueCode::CliUsageUnsupported,
         message: "설치된 Antigravity CLI가 구조화된 /usage 조회를 지원하지 않아 자동 조회를 중지했습니다.".to_string(),
     }
 }
@@ -432,6 +440,7 @@ fn parse_usage_response(stdout: &[u8], observed_at: i64) -> Result<AntigravitySn
     let root: Value = serde_json::from_slice(stdout).map_err(|_| {
         PollError::Failure(ProviderFailure {
             connection: ConnectionState::Error,
+            issue_code: UsageIssueCode::ParseError,
             message: "Antigravity 사용량 응답을 해석할 수 없습니다.".to_string(),
         })
     })?;
@@ -445,6 +454,7 @@ fn parse_usage_response(stdout: &[u8], observed_at: i64) -> Result<AntigravitySn
     if root.get("status").and_then(Value::as_str) != Some("SUCCESS") {
         return Err(PollError::Failure(ProviderFailure {
             connection: ConnectionState::Error,
+            issue_code: UsageIssueCode::QueryFailed,
             message: "Antigravity 사용량 조회가 실패했습니다.".to_string(),
         }));
     }

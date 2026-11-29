@@ -7,11 +7,19 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  LargeLayoutProjection,
+  LargeLayoutRow,
+  LargeLayoutSection,
   LargePlanVisualization,
+  LargeProviderFilter,
   OverlayAppearanceUpdate,
   PaceViewState,
+  ProviderId,
+  ProviderUsageState,
   UsageViewState,
+  UsageWindow,
 } from "./types";
+import { sortedLargeWindows } from "./usage";
 import App from "./App";
 
 const mocks = vi.hoisted(() => ({
@@ -35,31 +43,156 @@ vi.mock("@tauri-apps/api/window", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
 
-const weeklyOnly: UsageViewState = {
-  connection: "ready",
-  windows: [
-    {
-      id: "codex:primary",
-      bucketId: "codex",
-      bucketLabel: null,
-      kind: "regular",
-      usedPercent: 26,
-      remainingPercent: 74,
-      windowDurationMins: 10_080,
-      resetsAt: 1_000_000,
-    },
-  ],
-  lunaReserveActive: false,
-  featuredWindowId: "codex:primary",
-  fetchedAt: 649_216,
-  lastSuccessfulAt: 649_216,
-  errorMessage: null,
+function projectTestLargeLayout(
+  providers: ProviderUsageState[],
+  requestedFilter: LargeProviderFilter = "all",
+): LargeLayoutProjection {
+  const enabled = providers.filter((provider) => provider.enabled);
+  if (enabled.length === 0) {
+    return {
+      width: 360,
+      height: 240,
+      showFilterBar: false,
+      activeFilter: "all",
+      isEmptyGuide: true,
+      sections: [],
+    };
+  }
+  const showFilterBar = enabled.length >= 2;
+  const activeFilter: LargeProviderFilter =
+    showFilterBar &&
+    requestedFilter !== "all" &&
+    enabled.some((provider) => provider.provider === requestedFilter)
+      ? requestedFilter
+      : "all";
+  const visible =
+    activeFilter === "all"
+      ? enabled
+      : enabled.filter((provider) => provider.provider === activeFilter);
+  const showSectionHeaders = visible.length >= 2;
+  const sections: LargeLayoutSection[] = visible.map((provider) => {
+    const rows: LargeLayoutRow[] = [];
+    if (
+      (provider.connection !== "ready" && provider.connection !== "stale") ||
+      provider.windows.length === 0
+    ) {
+      rows.push({ kind: "statusBanner", windowId: null, height: 52 });
+    } else {
+      for (const window of sortedLargeWindows(provider.windows)) {
+        if (window.role === "fallbackReserve") {
+          const kind = provider.fallbackActive
+            ? (window.remainingPercent ?? 0) > 0
+              ? "reserveAvailable"
+              : "reserveExhausted"
+            : "reserveWaiting";
+          rows.push({
+            kind,
+            windowId: window.id,
+            height: kind === "reserveWaiting" ? 48 : 56,
+          });
+        } else if (provider.fallbackActive) {
+          if ((window.remainingPercent ?? 100) <= 0) {
+            rows.push({
+              kind: "regularExhausted",
+              windowId: window.id,
+              height: 44,
+            });
+          }
+        } else if (window.resetsAt === null) {
+          rows.push({ kind: "displayOnly", windowId: window.id, height: 56 });
+        } else if (
+          window.windowDurationMins !== null &&
+          window.windowDurationMins > 0 &&
+          window.windowDurationMins < 24 * 60
+        ) {
+          rows.push({ kind: "short", windowId: window.id, height: 80 });
+        } else {
+          rows.push({ kind: "detail", windowId: window.id, height: 176 });
+        }
+      }
+    }
+    return {
+      provider: provider.provider,
+      showHeader: showSectionHeaders,
+      rows,
+    };
+  });
+  const sectionsHeight = sections.reduce(
+    (sum, section) =>
+      sum +
+      (section.showHeader ? 28 : 0) +
+      section.rows.reduce((rowSum, row) => rowSum + row.height, 0),
+    0,
+  );
+  const height = Math.min(
+    520,
+    16 + 48 + (showFilterBar ? 32 : 0) + sectionsHeight,
+  );
+  return {
+    width: 360,
+    height,
+    showFilterBar,
+    activeFilter,
+    isEmptyGuide: false,
+    sections,
+  };
+}
+
+function makeUsageView(
+  providers: ProviderUsageState[],
+  activeFilter: LargeProviderFilter = "all",
+  revision = 1,
+): UsageViewState {
+  return {
+    revision,
+    providers,
+    largeLayout: projectTestLargeLayout(providers, activeFilter),
+  };
+}
+
+function makeCodexProvider(
+  overrides: Partial<ProviderUsageState> = {},
+): ProviderUsageState {
+  return {
+    provider: "codex",
+    enabled: true,
+    connection: "ready",
+    windows: [weeklyWindow],
+    fallbackActive: false,
+    featuredWindowId: weeklyWindow.id,
+    lastSuccessfulAt: 649_216,
+    issueCode: null,
+    errorMessage: null,
+    ...overrides,
+  };
+}
+
+function makeCodexUsage(
+  overrides: Partial<ProviderUsageState> = {},
+): UsageViewState {
+  return makeUsageView([makeCodexProvider(overrides)]);
+}
+
+const weeklyWindow: UsageWindow = {
+  id: "codex/codex:primary",
+  provider: "codex",
+  scope: "account",
+  scopeLabel: null,
+  role: "regular",
+  usedPercent: 26,
+  remainingPercent: 74,
+  windowDurationMins: 10_080,
+  resetsAt: 1_000_000,
+  freshness: "confirmed",
+  observedAt: 649_216,
 };
+
+const weeklyOnly: UsageViewState = makeCodexUsage();
 
 const weeklyPace: PaceViewState = {
   windows: [
     {
-      windowId: "codex:primary",
+      windowId: weeklyWindow.id,
       forecastBasis: "periodAverage",
       forecastConfidence: "confirmed",
       observedSeconds: 350_640,
@@ -81,25 +214,27 @@ const weeklyPace: PaceViewState = {
       status: "safe",
     },
   ],
-  updatedAt: 649_216,
+  updatedAtByProvider: { codex: 649_216 },
 };
 
-const fiveHourWindow = {
-  id: "codex:five-hours",
-  bucketId: "codex",
-  bucketLabel: null,
-  kind: "regular" as const,
+const fiveHourWindow: UsageWindow = {
+  id: "codex/codex:five-hours",
+  provider: "codex",
+  scope: "account",
+  scopeLabel: null,
+  role: "regular",
   usedPercent: 20,
   remainingPercent: 80,
   windowDurationMins: 300,
   resetsAt: 652_816,
+  freshness: "confirmed",
+  observedAt: 649_216,
 };
 
-const fiveHourUsage: UsageViewState = {
-  ...weeklyOnly,
+const fiveHourUsage: UsageViewState = makeCodexUsage({
   windows: [fiveHourWindow],
   featuredWindowId: fiveHourWindow.id,
-};
+});
 
 function shortPace(
   forecastConfidence: "collecting" | "provisional" | "confirmed",
@@ -123,20 +258,19 @@ function shortPace(
         status,
       },
     ],
-    updatedAt: weeklyPace.updatedAt,
+    updatedAtByProvider: { codex: 649_216 },
   };
 }
 
-const cliMissing: UsageViewState = {
+const cliMissing: UsageViewState = makeCodexUsage({
   connection: "cli_missing",
   windows: [],
-  lunaReserveActive: false,
   featuredWindowId: null,
-  fetchedAt: null,
   lastSuccessfulAt: null,
+  issueCode: "cliNotFound",
   errorMessage:
     "Codex CLI를 찾을 수 없습니다. CLI를 설치하거나 실행 파일 경로를 선택해 주세요.",
-};
+});
 
 function mockStartup(
   size: "small" | "middle" | "large" = "middle",
@@ -144,14 +278,27 @@ function mockStartup(
   pace = weeklyPace,
   largePlanVisualization: LargePlanVisualization = "deviation",
   configuredCliPath: string | null = null,
-  setCodexError: string | null = null,
+  setProviderError: string | null = null,
   setVisualizationResult: Promise<OverlayAppearanceUpdate> | null = null,
+  displayProvider: ProviderId = "codex",
+  largeProviderFilter: LargeProviderFilter = "all",
 ) {
   mocks.invoke.mockImplementation(
-    (command: string, args?: { largePlanVisualization?: string }) => {
-      if (command === "get_usage_state") return Promise.resolve(usage);
+    (
+      command: string,
+      args?: {
+        largePlanVisualization?: string;
+        provider?: ProviderId;
+        filter?: LargeProviderFilter;
+      },
+    ) => {
+      if (command === "get_usage_view") return Promise.resolve(usage);
       if (command === "get_pace_state") return Promise.resolve(pace);
       if (command === "get_overlay_size") return Promise.resolve(size);
+      if (command === "get_display_provider")
+        return Promise.resolve(displayProvider);
+      if (command === "get_large_provider_filter")
+        return Promise.resolve(largeProviderFilter);
       if (command === "get_effective_overlay_appearance")
         return Promise.resolve({
           appearance: {
@@ -161,10 +308,12 @@ function mockStartup(
           phase: "committed",
           updateId: 0,
         });
-      if (command === "get_codex_executable_preference")
+      if (command === "get_provider_executable_preference")
         return Promise.resolve(configuredCliPath);
-      if (command === "set_codex_executable" && setCodexError)
-        return Promise.reject(setCodexError);
+      if (command === "set_provider_executable" && setProviderError)
+        return Promise.reject(setProviderError);
+      if (command === "set_large_provider_filter")
+        return Promise.resolve(args?.filter ?? "all");
       if (command === "set_large_plan_visualization") {
         if (setVisualizationResult) return setVisualizationResult;
         return Promise.resolve({
@@ -181,7 +330,7 @@ function mockStartup(
   );
 }
 
-describe("Codex 사용량 오버레이", () => {
+describe("QuotaPacer 사용량 오버레이", () => {
   beforeEach(() => {
     mocks.listeners.clear();
     mocks.invoke.mockReset();
@@ -216,17 +365,19 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("small은 임의 제한 기간도 하드코딩하지 않고 표시한다", async () => {
-    mockStartup("small", {
-      ...weeklyOnly,
-      windows: [
-        {
-          ...weeklyOnly.windows[0],
-          id: "codex:45m",
-          windowDurationMins: 45,
-        },
-      ],
-      featuredWindowId: "codex:45m",
-    });
+    mockStartup(
+      "small",
+      makeCodexUsage({
+        windows: [
+          {
+            ...weeklyWindow,
+            id: "codex/codex:45m",
+            windowDurationMins: 45,
+          },
+        ],
+        featuredWindowId: "codex/codex:45m",
+      }),
+    );
     render(<App />);
 
     expect(await screen.findByText("45분")).toBeInTheDocument();
@@ -264,13 +415,9 @@ describe("Codex 사용량 오버레이", () => {
     async (size) => {
       mockStartup(
         size,
-        {
-          ...weeklyOnly,
-          windows: [
-            { ...weeklyOnly.windows[0], remainingPercent: 5 },
-            fiveHourWindow,
-          ],
-        },
+        makeCodexUsage({
+          windows: [{ ...weeklyWindow, remainingPercent: 5 }, fiveHourWindow],
+        }),
         {
           ...shortPace("collecting", "unavailable"),
           windows: [
@@ -300,7 +447,7 @@ describe("Codex 사용량 오버레이", () => {
     {
       confidence: "provisional" as const,
       status: "unavailable" as const,
-      exhaustionAt: weeklyPace.updatedAt! + 13 * 60,
+      exhaustionAt: weeklyPace.updatedAtByProvider.codex! + 13 * 60,
       small: "5시간",
       middle: "추세 확인 중",
       large: "최근 사용 증가 · 추세 확인 중",
@@ -316,7 +463,7 @@ describe("Codex 사용량 오버레이", () => {
     {
       confidence: "confirmed" as const,
       status: "exhaustionRisk" as const,
-      exhaustionAt: weeklyPace.updatedAt! + 13 * 60,
+      exhaustionAt: weeklyPace.updatedAtByProvider.codex! + 13 * 60,
       small: "5시간",
       middle: "약 15분 후 소진",
       large: "약 15분 후 소진",
@@ -342,7 +489,11 @@ describe("Codex 사용량 오버레이", () => {
     mockStartup(
       "small",
       fiveHourUsage,
-      shortPace("confirmed", "exhaustionRisk", weeklyPace.updatedAt! + 13 * 60),
+      shortPace(
+        "confirmed",
+        "exhaustionRisk",
+        weeklyPace.updatedAtByProvider.codex! + 13 * 60,
+      ),
     );
     render(<App />);
 
@@ -383,12 +534,14 @@ describe("Codex 사용량 오버레이", () => {
   );
 
   it("빈 상태와 CLI 오류 상태에서도 더보기 메뉴를 제공한다", async () => {
-    mockStartup("middle", {
-      ...weeklyOnly,
-      connection: "no_limits",
-      windows: [],
-      featuredWindowId: null,
-    });
+    mockStartup(
+      "middle",
+      makeCodexUsage({
+        connection: "no_limits",
+        windows: [],
+        featuredWindowId: null,
+      }),
+    );
     const firstRender = render(<App />);
     expect(
       await screen.findByRole("button", { name: "더보기 메뉴" }),
@@ -408,7 +561,7 @@ describe("Codex 사용량 오버레이", () => {
     render(<App />);
 
     const chooseButton = await screen.findByRole("button", {
-      name: "CLI 선택",
+      name: "실행 파일 선택",
     });
     fireEvent.pointerDown(chooseButton, { button: 0 });
     expect(mocks.startDragging).not.toHaveBeenCalled();
@@ -420,7 +573,8 @@ describe("Codex 사용량 오버레이", () => {
         directory: false,
         title: "Codex CLI 실행 파일 선택",
       });
-      expect(mocks.invoke).toHaveBeenCalledWith("set_codex_executable", {
+      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_executable", {
+        provider: "codex",
         path: "C:\\tools\\codex.cmd",
       });
     });
@@ -431,10 +585,12 @@ describe("Codex 사용량 오버레이", () => {
     mocks.open.mockResolvedValue(null);
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "CLI 선택" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "실행 파일 선택" }),
+    );
     await waitFor(() => expect(mocks.open).toHaveBeenCalled());
     expect(mocks.invoke).not.toHaveBeenCalledWith(
-      "set_codex_executable",
+      "set_provider_executable",
       expect.anything(),
     );
   });
@@ -451,20 +607,30 @@ describe("Codex 사용량 오버레이", () => {
     mocks.open.mockResolvedValue("C:\\tools\\old-codex.exe");
     render(<App />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "CLI 선택" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "실행 파일 선택" }),
+    );
 
     expect(
       await screen.findByText(
         "설치된 Codex CLI가 app-server를 지원하지 않습니다.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "CLI 선택" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "실행 파일 선택" }),
+    ).toBeEnabled();
   });
 
   it("저장된 경로가 실패하면 자동 탐지로 되돌릴 수 있다", async () => {
     mockStartup(
       "middle",
-      { ...cliMissing, connection: "cli_unsupported" },
+      makeCodexUsage({
+        connection: "cli_unsupported",
+        windows: [],
+        featuredWindowId: null,
+        lastSuccessfulAt: null,
+        issueCode: "cliAppServerUnsupported",
+      }),
       weeklyPace,
       "deviation",
       "C:\\tools\\old-codex.exe",
@@ -477,7 +643,9 @@ describe("Codex 사용량 오버레이", () => {
     fireEvent.click(screen.getByRole("button", { name: "자동 탐지" }));
 
     await waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("clear_codex_executable");
+      expect(mocks.invoke).toHaveBeenCalledWith("clear_provider_executable", {
+        provider: "codex",
+      });
     });
   });
 
@@ -491,18 +659,24 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("로그인 오류와 정상 상태에서는 CLI 복구를 노출하지 않는다", async () => {
-    mockStartup("middle", {
-      ...cliMissing,
-      connection: "login_required",
-      errorMessage: "ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다.",
-    });
+    mockStartup(
+      "middle",
+      makeCodexUsage({
+        connection: "login_required",
+        windows: [],
+        featuredWindowId: null,
+        lastSuccessfulAt: null,
+        issueCode: "loginRequired",
+        errorMessage: "터미널에서 `codex login`을 실행해 주세요.",
+      }),
+    );
     const { unmount } = render(<App />);
 
     expect(
       await screen.findByText("Codex 로그인이 필요합니다"),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /CLI 선택/ }),
+      screen.queryByRole("button", { name: /실행 파일 선택|CLI 선택/ }),
     ).not.toBeInTheDocument();
     unmount();
 
@@ -510,7 +684,7 @@ describe("Codex 사용량 오버레이", () => {
     render(<App />);
     expect(await screen.findByText("74% 남음")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /CLI 선택/ }),
+      screen.queryByRole("button", { name: /실행 파일 선택|CLI 선택/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -525,16 +699,18 @@ describe("Codex 사용량 오버레이", () => {
   ])(
     "middle 게이지는 잔여량 $remainingPercent%에 $tone 색상을 적용한다",
     async ({ remainingPercent, tone, token }) => {
-      mockStartup("middle", {
-        ...weeklyOnly,
-        windows: [
-          {
-            ...weeklyOnly.windows[0],
-            usedPercent: 100 - remainingPercent,
-            remainingPercent,
-          },
-        ],
-      });
+      mockStartup(
+        "middle",
+        makeCodexUsage({
+          windows: [
+            {
+              ...weeklyWindow,
+              usedPercent: 100 - remainingPercent,
+              remainingPercent,
+            },
+          ],
+        }),
+      );
       render(<App />);
 
       const meter = await screen.findByLabelText(
@@ -556,16 +732,18 @@ describe("Codex 사용량 오버레이", () => {
   ])(
     "large의 잔여량 숫자는 $remainingPercent%에 $tone 색상을 적용한다",
     async ({ remainingPercent, tone }) => {
-      mockStartup("large", {
-        ...weeklyOnly,
-        windows: [
-          {
-            ...weeklyOnly.windows[0],
-            usedPercent: 100 - remainingPercent,
-            remainingPercent,
-          },
-        ],
-      });
+      mockStartup(
+        "large",
+        makeCodexUsage({
+          windows: [
+            {
+              ...weeklyWindow,
+              usedPercent: 100 - remainingPercent,
+              remainingPercent,
+            },
+          ],
+        }),
+      );
       render(<App />);
 
       const remaining = await screen.findByText(`${remainingPercent}% 남음`);
@@ -579,7 +757,7 @@ describe("Codex 사용량 오버레이", () => {
   ])(
     "$size은 계획 정보가 없으면 기준점을 생략한다",
     async ({ size, marker }) => {
-      mockStartup(size, weeklyOnly, { windows: [], updatedAt: null });
+      mockStartup(size, weeklyOnly, { windows: [], updatedAtByProvider: {} });
       render(<App />);
 
       expect(await screen.findByText("주간")).toBeInTheDocument();
@@ -591,27 +769,29 @@ describe("Codex 사용량 오버레이", () => {
   );
 
   it("large는 단기 창을 계획과 timeline 없는 전용 행으로 표시한다", async () => {
-    const multiWindow: UsageViewState = {
-      ...weeklyOnly,
+    const multiWindow: UsageViewState = makeCodexUsage({
       windows: [
-        weeklyOnly.windows[0],
+        weeklyWindow,
         {
-          id: "codex:secondary",
-          bucketId: "codex",
-          bucketLabel: null,
-          kind: "regular",
+          id: "codex/codex:secondary",
+          provider: "codex",
+          scope: "account",
+          scopeLabel: null,
+          role: "regular",
           usedPercent: 60,
           remainingPercent: 40,
           windowDurationMins: 300,
           resetsAt: 659_656,
+          freshness: "confirmed",
+          observedAt: 649_216,
         },
       ],
-    };
+    });
     mockStartup("large", multiWindow, {
       windows: [
         weeklyPace.windows[0],
         {
-          windowId: "codex:secondary",
+          windowId: "codex/codex:secondary",
           forecastBasis: "recent",
           forecastConfidence: "confirmed",
           observedSeconds: 29_700,
@@ -623,14 +803,14 @@ describe("Codex 사용량 오버레이", () => {
           status: "exhaustionRisk",
         },
       ],
-      updatedAt: 649_216,
+      updatedAtByProvider: { codex: 649_216 },
     });
     const { container } = render(<App />);
 
     expect(
-      await screen.findByRole("region", { name: "Codex 페이스 예측" }),
+      await screen.findByRole("region", { name: "QuotaPacer 페이스 예측" }),
     ).toBeInTheDocument();
-    const titleStatus = screen.getByText("Codex Pace").parentElement;
+    const titleStatus = screen.getByText("QuotaPacer").parentElement;
     expect(titleStatus).toHaveClass("pace-list-title-status");
     expect(
       within(titleStatus as HTMLElement).getByLabelText("최신 사용량"),
@@ -695,46 +875,50 @@ describe("Codex 사용량 오버레이", () => {
   it("large는 5시간 창이 100%여도 주간 창보다 먼저 표시한다", async () => {
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
+      makeCodexUsage({
         windows: [
-          { ...weeklyOnly.windows[0], remainingPercent: 5 },
+          { ...weeklyWindow, remainingPercent: 5 },
           { ...fiveHourWindow, usedPercent: 0, remainingPercent: 100 },
         ],
-      },
+      }),
       {
         windows: [
           weeklyPace.windows[0],
           shortPace("collecting", "unavailable").windows[0],
         ],
-        updatedAt: weeklyPace.updatedAt,
+        updatedAtByProvider: weeklyPace.updatedAtByProvider,
       },
     );
     const { container } = render(<App />);
 
     await screen.findByText("페이스 관측 중");
     expect(
-      Array.from(container.querySelectorAll(".pace-rows > article")).map(
-        (row) => row.querySelector(".window-label")?.textContent,
-      ),
+      Array.from(
+        container.querySelectorAll(".pace-rows .provider-section > article"),
+      ).map((row) => row.querySelector(".window-label")?.textContent),
     ).toEqual(["5시간", "주간"]);
   });
 
   it("large는 비활성 Luna Reserve를 페이스 없는 보조 행으로 표시한다", async () => {
-    const reserve = {
-      id: "gpt-reserve:primary",
-      bucketId: "gpt-reserve",
-      bucketLabel: null,
-      kind: "lunaReserve" as const,
+    const reserve: UsageWindow = {
+      id: "codex/gpt-reserve:primary",
+      provider: "codex",
+      scope: "account",
+      scopeLabel: null,
+      role: "fallbackReserve",
       usedPercent: 20,
       remainingPercent: 80,
       windowDurationMins: 10_080,
       resetsAt: 1_100_000,
+      freshness: "confirmed",
+      observedAt: 649_216,
     };
-    mockStartup("large", {
-      ...weeklyOnly,
-      windows: [weeklyOnly.windows[0], reserve],
-    });
+    mockStartup(
+      "large",
+      makeCodexUsage({
+        windows: [weeklyWindow, reserve],
+      }),
+    );
     const { container } = render(<App />);
 
     expect(
@@ -757,35 +941,37 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("Reserve 우선 표시는 Large에서 Reserve와 소진 일반 창만 간결히 남긴다", async () => {
-    const exhausted = {
-      ...weeklyOnly.windows[0],
-      id: "codex:five-hours",
+    const exhausted: UsageWindow = {
+      ...weeklyWindow,
+      id: "codex/codex:five-hours",
       usedPercent: 100,
       remainingPercent: 0,
       windowDurationMins: 300,
     };
-    const stillRemaining = {
-      ...weeklyOnly.windows[0],
-      id: "codex:weekly",
+    const stillRemaining: UsageWindow = {
+      ...weeklyWindow,
+      id: "codex/codex:weekly",
       remainingPercent: 74,
     };
-    const reserve = {
-      id: "gpt-reserve:primary",
-      bucketId: "gpt-reserve",
-      bucketLabel: null,
-      kind: "lunaReserve" as const,
+    const reserve: UsageWindow = {
+      id: "codex/gpt-reserve:primary",
+      provider: "codex",
+      scope: "account",
+      scopeLabel: null,
+      role: "fallbackReserve",
       usedPercent: 20,
       remainingPercent: 80,
       windowDurationMins: 10_080,
       resetsAt: 1_100_000,
+      freshness: "confirmed",
+      observedAt: 649_216,
     };
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
+      makeCodexUsage({
         windows: [exhausted, stillRemaining, reserve],
-        lunaReserveActive: true,
-      },
+        fallbackActive: true,
+      }),
       weeklyPace,
     );
     const { container } = render(<App />);
@@ -815,26 +1001,31 @@ describe("Codex 사용량 오버레이", () => {
   it.each(["small", "middle"] as const)(
     "%s은 Reserve 우선 표시에서 Luna Reserve를 대표 창으로 표시한다",
     async (size) => {
-      const exhausted = {
+      const exhausted: UsageWindow = {
         ...fiveHourWindow,
         usedPercent: 100,
         remainingPercent: 0,
       };
-      const reserve = {
-        id: "gpt-reserve:primary",
-        bucketId: "gpt-reserve",
-        bucketLabel: null,
-        kind: "lunaReserve" as const,
+      const reserve: UsageWindow = {
+        id: "codex/gpt-reserve:primary",
+        provider: "codex",
+        scope: "account",
+        scopeLabel: null,
+        role: "fallbackReserve",
         usedPercent: 20,
         remainingPercent: 80,
         windowDurationMins: 10_080,
         resetsAt: 1_100_000,
+        freshness: "confirmed",
+        observedAt: 649_216,
       };
-      mockStartup(size, {
-        ...weeklyOnly,
-        windows: [exhausted, reserve],
-        lunaReserveActive: true,
-      });
+      mockStartup(
+        size,
+        makeCodexUsage({
+          windows: [exhausted, reserve],
+          fallbackActive: true,
+        }),
+      );
       render(<App />);
 
       expect(await screen.findByText(/Luna Reserve/)).toBeInTheDocument();
@@ -843,17 +1034,16 @@ describe("Codex 사용량 오버레이", () => {
   );
 
   it("주간 배분 선택은 7일 제한에만 적용하고 단기 창에는 계획 시각화를 만들지 않는다", async () => {
-    const secondary = {
-      ...weeklyOnly.windows[0],
-      id: "codex:secondary",
+    const secondary: UsageWindow = {
+      ...weeklyWindow,
+      id: "codex/codex:secondary",
       windowDurationMins: 300,
     };
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
-        windows: [weeklyOnly.windows[0], secondary],
-      },
+      makeCodexUsage({
+        windows: [weeklyWindow, secondary],
+      }),
       {
         ...weeklyPace,
         windows: [
@@ -905,16 +1095,15 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("Large 헤더 토글은 저장 성공 후 모든 주간 시각화를 전환하고 드래그를 시작하지 않는다", async () => {
-    const secondWeeklyWindow = {
-      ...weeklyOnly.windows[0],
-      id: "codex:another-weekly",
+    const secondWeeklyWindow: UsageWindow = {
+      ...weeklyWindow,
+      id: "codex/codex:another-weekly",
     };
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
-        windows: [weeklyOnly.windows[0], secondWeeklyWindow],
-      },
+      makeCodexUsage({
+        windows: [weeklyWindow, secondWeeklyWindow],
+      }),
       {
         ...weeklyPace,
         windows: [
@@ -961,7 +1150,10 @@ describe("Codex 사용량 오버레이", () => {
     });
     render(<App />);
 
-    expect(await screen.findByText("Codex Pace")).toBeInTheDocument();
+    const region = await screen.findByRole("region", {
+      name: "QuotaPacer 페이스 예측",
+    });
+    expect(within(region).getByText("QuotaPacer")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /현재 7일 계획 표시/ }),
     ).not.toBeInTheDocument();
@@ -1045,10 +1237,9 @@ describe("Codex 사용량 오버레이", () => {
   it("large는 계획 차이의 raw 1%p 경계를 적용하고 초과 구간만 강조한다", async () => {
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
-        windows: [{ ...weeklyOnly.windows[0], usedPercent: 44 }],
-      },
+      makeCodexUsage({
+        windows: [{ ...weeklyWindow, usedPercent: 44 }],
+      }),
       {
         ...weeklyPace,
         windows: [
@@ -1108,7 +1299,7 @@ describe("Codex 사용량 오버레이", () => {
           observedSeconds: 11_520,
         },
       ],
-      updatedAt: weeklyPace.updatedAt,
+      updatedAtByProvider: weeklyPace.updatedAtByProvider,
     };
     mockStartup("large", weeklyOnly, riskPace);
     const { container } = render(<App />);
@@ -1173,7 +1364,7 @@ describe("Codex 사용량 오버레이", () => {
           status: "unavailable",
         },
       ],
-      updatedAt: weeklyPace.updatedAt,
+      updatedAtByProvider: weeklyPace.updatedAtByProvider,
     });
     const { container } = render(<App />);
 
@@ -1206,7 +1397,7 @@ describe("Codex 사용량 오버레이", () => {
           status: "planExceeded",
         },
       ],
-      updatedAt: weeklyPace.updatedAt,
+      updatedAtByProvider: weeklyPace.updatedAtByProvider,
     });
     const { container } = render(<App />);
 
@@ -1220,31 +1411,30 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("large 편차 게이지는 표시 범위를 벗어난 marker를 양끝에 고정한다", async () => {
-    const edgeUsage: UsageViewState = {
-      ...weeklyOnly,
+    const edgeUsage: UsageViewState = makeCodexUsage({
       windows: [
-        { ...weeklyOnly.windows[0], id: "start" },
-        { ...weeklyOnly.windows[0], id: "end", windowDurationMins: 1_440 },
+        { ...weeklyWindow, id: "codex/start" },
+        { ...weeklyWindow, id: "codex/end", windowDurationMins: 1_440 },
       ],
-    };
+    });
     mockStartup("large", edgeUsage, {
       windows: [
         {
           ...weeklyPace.windows[0],
-          windowId: "start",
+          windowId: "codex/start",
           planDeltaPercentPoints: -30,
         },
         {
           ...weeklyPace.windows[0],
-          windowId: "end",
+          windowId: "codex/end",
           planDeltaPercentPoints: 30,
         },
       ],
-      updatedAt: weeklyPace.updatedAt,
+      updatedAtByProvider: weeklyPace.updatedAtByProvider,
     });
     const { container } = render(<App />);
 
-    await screen.findByRole("region", { name: "Codex 페이스 예측" });
+    await screen.findByRole("region", { name: "QuotaPacer 페이스 예측" });
     expect(
       container.querySelector(".deviation-marker.marker-under.is-clipped"),
     ).toHaveStyle({
@@ -1269,7 +1459,7 @@ describe("Codex 사용량 오버레이", () => {
           status: "unavailable",
         },
       ],
-      updatedAt: null,
+      updatedAtByProvider: {},
     });
     const { container } = render(<App />);
 
@@ -1290,12 +1480,12 @@ describe("Codex 사용량 오버레이", () => {
       windows: [
         {
           ...weeklyPace.windows[0],
-          projectedExhaustionAt: weeklyOnly.windows[0].resetsAt,
+          projectedExhaustionAt: weeklyWindow.resetsAt,
           projectedEndPercent: null,
           status: "exhaustionRisk",
         },
       ],
-      updatedAt: weeklyPace.updatedAt,
+      updatedAtByProvider: weeklyPace.updatedAtByProvider,
     });
     const { container } = render(<App />);
 
@@ -1307,13 +1497,12 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("large는 소진 선행 시간을 OS 알림과 같은 일·시간 단위로 표시한다", async () => {
-    const resetsAt = weeklyOnly.windows[0].resetsAt!;
+    const resetsAt = weeklyWindow.resetsAt!;
     mockStartup(
       "large",
-      {
-        ...weeklyOnly,
-        windows: [{ ...weeklyOnly.windows[0], resetsAt }],
-      },
+      makeCodexUsage({
+        windows: [{ ...weeklyWindow, resetsAt }],
+      }),
       {
         windows: [
           {
@@ -1323,7 +1512,7 @@ describe("Codex 사용량 오버레이", () => {
             status: "exhaustionRisk",
           },
         ],
-        updatedAt: weeklyPace.updatedAt,
+        updatedAtByProvider: weeklyPace.updatedAtByProvider,
       },
     );
     render(<App />);
@@ -1380,9 +1569,12 @@ describe("Codex 사용량 오버레이", () => {
 
   it("최신 외형 미리보기만 투명도와 Large 표시 방식에 원자적으로 반영한다", async () => {
     mocks.invoke.mockImplementation((command: string) => {
-      if (command === "get_usage_state") return Promise.resolve(weeklyOnly);
+      if (command === "get_usage_view") return Promise.resolve(weeklyOnly);
       if (command === "get_pace_state") return Promise.resolve(weeklyPace);
       if (command === "get_overlay_size") return Promise.resolve("large");
+      if (command === "get_display_provider") return Promise.resolve("codex");
+      if (command === "get_large_provider_filter")
+        return Promise.resolve("all");
       if (command === "get_effective_overlay_appearance")
         return Promise.resolve({
           appearance: {
@@ -1476,7 +1668,7 @@ describe("Codex 사용량 오버레이", () => {
 
     expect(screen.getByText("74% 남음")).toBeInTheDocument();
     expect(
-      screen.queryByRole("region", { name: "Codex 페이스 예측" }),
+      screen.queryByRole("region", { name: "QuotaPacer 페이스 예측" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /현재 7일 계획 표시/ }),
@@ -1484,12 +1676,14 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("마지막 성공 값이 있으면 stale 상태를 지연 표시와 함께 유지한다", async () => {
-    mockStartup("middle", {
-      ...weeklyOnly,
-      connection: "stale",
-      lastSuccessfulAt: Math.floor(Date.now() / 1_000) - 120,
-      errorMessage: "연결이 끊겼습니다.",
-    });
+    mockStartup(
+      "middle",
+      makeCodexUsage({
+        connection: "stale",
+        lastSuccessfulAt: Math.floor(Date.now() / 1_000) - 120,
+        errorMessage: "연결이 끊겼습니다.",
+      }),
+    );
     render(<App />);
 
     expect(
@@ -1499,11 +1693,10 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("stale 상태에서도 small과 large 카드 전체를 흐리게 하지 않는다", async () => {
-    const staleUsage: UsageViewState = {
-      ...weeklyOnly,
+    const staleUsage: UsageViewState = makeCodexUsage({
       connection: "stale",
       lastSuccessfulAt: Math.floor(Date.now() / 1_000) - 120,
-    };
+    });
     mockStartup("small", staleUsage);
     const firstRender = render(<App />);
 
@@ -1516,7 +1709,7 @@ describe("Codex 사용량 오버레이", () => {
     render(<App />);
 
     const large = await screen.findByRole("region", {
-      name: "Codex 페이스 예측",
+      name: "QuotaPacer 페이스 예측",
     });
     expect(large).toHaveClass("is-stale");
     expect(large).toHaveTextContent("2분 전");
@@ -1527,15 +1720,16 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("단기 창 stale 상태는 지연을 우선 표시하면서 마지막 확정 위험을 보존한다", async () => {
-    const staleShortUsage: UsageViewState = {
-      ...fiveHourUsage,
+    const staleShortUsage: UsageViewState = makeCodexUsage({
       connection: "stale",
+      windows: [fiveHourWindow],
+      featuredWindowId: fiveHourWindow.id,
       lastSuccessfulAt: Math.floor(Date.now() / 1_000) - 120,
-    };
+    });
     const risk = shortPace(
       "confirmed",
       "exhaustionRisk",
-      weeklyPace.updatedAt! + 13 * 60,
+      weeklyPace.updatedAtByProvider.codex! + 13 * 60,
     );
 
     mockStartup("small", staleShortUsage, risk);
@@ -1563,12 +1757,14 @@ describe("Codex 사용량 오버레이", () => {
   });
 
   it("인증됐지만 제한 창이 없으면 퍼센티지를 만들지 않는다", async () => {
-    mockStartup("middle", {
-      ...weeklyOnly,
-      connection: "no_limits",
-      windows: [],
-      featuredWindowId: null,
-    });
+    mockStartup(
+      "middle",
+      makeCodexUsage({
+        connection: "no_limits",
+        windows: [],
+        featuredWindowId: null,
+      }),
+    );
     render(<App />);
 
     expect(await screen.findByText("사용량 한도 없음")).toBeInTheDocument();
@@ -1589,5 +1785,327 @@ describe("Codex 사용량 오버레이", () => {
     await waitFor(() =>
       expect(document.documentElement).toHaveAttribute("lang", "en"),
     );
+  });
+
+  it.each(["small", "middle", "large"] as const)(
+    "켜진 provider가 0개일 때 %s는 오류가 아닌 서비스 연결 안내와 설정 열기 버튼을 표시한다",
+    async (size) => {
+      const zeroEnabled = makeUsageView([
+        makeCodexProvider({
+          enabled: false,
+          connection: "disabled",
+          windows: [],
+        }),
+        {
+          provider: "antigravity",
+          enabled: false,
+          connection: "disabled",
+          windows: [],
+          fallbackActive: false,
+          featuredWindowId: null,
+          lastSuccessfulAt: null,
+          issueCode: null,
+          errorMessage: null,
+        },
+      ]);
+      mockStartup(size, zeroEnabled, { windows: [], updatedAtByProvider: {} });
+      render(<App />);
+
+      const settingsButton = await screen.findByRole("button", {
+        name: "설정 열기",
+      });
+      expect(screen.getByText("QuotaPacer")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /실행 파일 선택|CLI 선택/ }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.pointerDown(settingsButton, { button: 0 });
+      expect(mocks.startDragging).not.toHaveBeenCalled();
+      fireEvent.click(settingsButton);
+      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings");
+    },
+  );
+
+  it("displayProvider가 꺼져 있으면 저장값을 덮어쓰지 않고 첫 켜진 provider로 대체하며 AGY 약어를 사용한다", async () => {
+    const agy5h: UsageWindow = {
+      id: "antigravity/gemini-5h",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Gemini Models",
+      role: "regular",
+      usedPercent: 22.34,
+      remainingPercent: 77.66,
+      windowDurationMins: 300,
+      resetsAt: 652_816,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const agyOnly = makeUsageView([
+      makeCodexProvider({
+        enabled: false,
+        connection: "disabled",
+        windows: [],
+      }),
+      {
+        provider: "antigravity",
+        enabled: true,
+        connection: "ready",
+        windows: [agy5h],
+        fallbackActive: false,
+        featuredWindowId: agy5h.id,
+        lastSuccessfulAt: 649_216,
+        issueCode: null,
+        errorMessage: null,
+      },
+    ]);
+    mockStartup(
+      "small",
+      agyOnly,
+      { windows: [], updatedAtByProvider: { antigravity: 649_216 } },
+      "deviation",
+      null,
+      null,
+      null,
+      "codex",
+    );
+    const smallView = render(<App />);
+
+    expect(await screen.findByText("AGY")).toBeInTheDocument();
+    expect(screen.getByText("78%")).toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_display_provider",
+      expect.anything(),
+    );
+    smallView.unmount();
+
+    mockStartup(
+      "middle",
+      agyOnly,
+      { windows: [], updatedAtByProvider: { antigravity: 649_216 } },
+      "deviation",
+      null,
+      null,
+      null,
+      "codex",
+    );
+    render(<App />);
+    expect(await screen.findByText("Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("Gemini Models · 5시간")).toBeInTheDocument();
+    expect(screen.getByText("78% 남음")).toBeInTheDocument();
+  });
+
+  it("Middle 경고 점은 다른 켜진 provider의 confirmed exhaustionRisk에만 비클릭으로 표시되고 Small에는 표시하지 않는다", async () => {
+    const agyWeekly: UsageWindow = {
+      id: "antigravity/gemini-weekly",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Gemini Models",
+      role: "regular",
+      usedPercent: 80,
+      remainingPercent: 20,
+      windowDurationMins: 10_080,
+      resetsAt: 1_000_000,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const bothEnabled = makeUsageView([
+      makeCodexProvider(),
+      {
+        provider: "antigravity",
+        enabled: true,
+        connection: "ready",
+        windows: [agyWeekly],
+        fallbackActive: false,
+        featuredWindowId: agyWeekly.id,
+        lastSuccessfulAt: 649_216,
+        issueCode: null,
+        errorMessage: null,
+      },
+    ]);
+    const confirmedRiskPace: PaceViewState = {
+      windows: [
+        weeklyPace.windows[0],
+        {
+          windowId: agyWeekly.id,
+          forecastBasis: "periodAverage",
+          forecastConfidence: "confirmed",
+          observedSeconds: 300_000,
+          recentUsedPercentPoints: null,
+          projectedExhaustionAt: 800_000,
+          projectedEndPercent: 140,
+          plannedUsedPercent: 40,
+          planDeltaPercentPoints: 40,
+          status: "exhaustionRisk",
+        },
+      ],
+      updatedAtByProvider: { codex: 649_216, antigravity: 649_216 },
+    };
+
+    // Middle shows non-clickable corner warning dot naming Antigravity.
+    mockStartup("middle", bothEnabled, confirmedRiskPace);
+    const middleView = render(<App />);
+    const dot = await screen.findByRole("img", {
+      name: "다른 서비스 소진 위험: Antigravity",
+    });
+    expect(dot).toHaveClass("other-provider-risk-dot");
+    expect(dot).toHaveAttribute("title", "다른 서비스 소진 위험: Antigravity");
+    expect(dot.tagName).toBe("SPAN");
+    expect(getComputedStyle(dot).pointerEvents).toBe("none");
+    middleView.unmount();
+
+    // Small never shows the other-provider warning dot.
+    mockStartup("small", bothEnabled, confirmedRiskPace);
+    const smallView = render(<App />);
+    await screen.findByText("Codex");
+    expect(
+      screen.queryByRole("img", { name: /다른 서비스 소진 위험/ }),
+    ).not.toBeInTheDocument();
+    smallView.unmount();
+
+    // Provisional risk does not show the warning dot.
+    mockStartup("middle", bothEnabled, {
+      ...confirmedRiskPace,
+      windows: [
+        weeklyPace.windows[0],
+        { ...confirmedRiskPace.windows[1], forecastConfidence: "provisional" },
+      ],
+    });
+    render(<App />);
+    await screen.findByText("Codex");
+    expect(
+      screen.queryByRole("img", { name: /다른 서비스 소진 위험/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Large 2-provider는 필터 바·섹션 헤더·provider별 오류 격리·resetsAt null 표시 전용 행을 렌더한다", async () => {
+    const agyDisplayOnly: UsageWindow = {
+      id: "antigravity/3p-5h",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Claude and GPT models",
+      role: "regular",
+      usedPercent: 0,
+      remainingPercent: 100,
+      windowDurationMins: 300,
+      resetsAt: null,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const agy5h: UsageWindow = {
+      id: "antigravity/gemini-5h",
+      provider: "antigravity",
+      scope: "modelGroup",
+      scopeLabel: "Gemini Models",
+      role: "regular",
+      usedPercent: 22.34,
+      remainingPercent: 77.66,
+      windowDurationMins: 300,
+      resetsAt: 652_816,
+      freshness: "confirmed",
+      observedAt: 649_216,
+    };
+    const twoProviders = makeUsageView([
+      makeCodexProvider({
+        connection: "stale",
+        lastSuccessfulAt: Math.floor(Date.now() / 1_000) - 180,
+      }),
+      {
+        provider: "antigravity",
+        enabled: true,
+        connection: "ready",
+        windows: [agy5h, agyDisplayOnly],
+        fallbackActive: false,
+        featuredWindowId: agy5h.id,
+        lastSuccessfulAt: 649_216,
+        issueCode: null,
+        errorMessage: null,
+      },
+    ]);
+    mockStartup("large", twoProviders, weeklyPace);
+    const { container } = render(<App />);
+
+    // Filter bar shows All | Codex | AGY and persists selection.
+    const filterGroup = await screen.findByRole("group", {
+      name: "서비스 필터",
+    });
+    expect(
+      within(filterGroup).getByRole("button", { name: "전체" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const agyFilterButton = within(filterGroup).getByRole("button", {
+      name: "AGY",
+    });
+    fireEvent.pointerDown(agyFilterButton, { button: 0 });
+    expect(mocks.startDragging).not.toHaveBeenCalled();
+    fireEvent.click(agyFilterButton);
+    expect(mocks.invoke).toHaveBeenCalledWith("set_large_provider_filter", {
+      filter: "antigravity",
+    });
+
+    // Section headers with independent freshness.
+    expect(container.querySelectorAll(".provider-section-header")).toHaveLength(
+      2,
+    );
+    expect(screen.getByText("3분 전")).toBeInTheDocument();
+
+    // Antigravity group label + rounded percent + 56px display-only row for resetsAt: null.
+    expect(screen.getByText("Gemini Models · 5시간")).toBeInTheDocument();
+    expect(screen.getByText("78% 남음")).toBeInTheDocument();
+    expect(
+      screen.getByText("Claude and GPT models · 5시간"),
+    ).toBeInTheDocument();
+    const displayOnlyRow =
+      container.querySelector<HTMLElement>(".display-only-row");
+    expect(displayOnlyRow).not.toBeNull();
+    expect(getComputedStyle(displayOnlyRow as HTMLElement).height).toBe("56px");
+    expect(
+      screen.getByText("초기화 시각 미정 · 페이스 예측 미지원"),
+    ).toBeInTheDocument();
+
+    // Error isolation: push a view where Antigravity fails with cli_missing while Codex stays Ready.
+    const isolatedError = makeUsageView(
+      [
+        makeCodexProvider(),
+        {
+          provider: "antigravity",
+          enabled: true,
+          connection: "cli_missing",
+          windows: [],
+          fallbackActive: false,
+          featuredWindowId: null,
+          lastSuccessfulAt: null,
+          issueCode: "cliNotFound",
+          errorMessage: "Antigravity CLI not found",
+        },
+      ],
+      "all",
+      2,
+    );
+    mocks.listeners.get("usage://view-changed")?.({ payload: isolatedError });
+
+    expect(
+      await screen.findByText("Antigravity CLI가 필요합니다"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("현재 페이스 유지 가능")).toBeInTheDocument();
+    const statusRow = container.querySelector<HTMLElement>(
+      ".provider-status-row",
+    );
+    expect(statusRow).not.toBeNull();
+    expect(getComputedStyle(statusRow as HTMLElement).height).toBe("52px");
+    expect(
+      within(statusRow as HTMLElement).getByRole("button", {
+        name: "실행 파일 선택",
+      }),
+    ).toBeInTheDocument();
+
+    // Language switch localizes issueCode without relying on raw Korean errorMessage.
+    mocks.listeners.get("ui://language-changed")?.({ payload: "en" });
+    expect(
+      await screen.findByText("Antigravity CLI required"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Antigravity CLI was not found. Install it or choose the executable.",
+      ),
+    ).toBeInTheDocument();
   });
 });

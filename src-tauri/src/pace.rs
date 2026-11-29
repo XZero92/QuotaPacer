@@ -1,6 +1,6 @@
 use crate::settings::{write_file_atomically, Language, PaceSettings, SettingsStore};
 use crate::usage::{
-    namespaced_window_id, ConnectionState, Freshness, ProviderId, ProviderUsageState,
+    namespaced_window_id, ConnectionState, Freshness, ProviderId, ProviderUsageState, ScopeKind,
     UsageViewState, UsageWindow, UsageWindowRole,
 };
 use chrono::{Datelike, Local, TimeZone};
@@ -103,7 +103,6 @@ pub struct PaceWindowView {
 #[serde(rename_all = "camelCase")]
 pub struct PaceViewState {
     pub windows: Vec<PaceWindowView>,
-    pub updated_at: Option<i64>,
     pub updated_at_by_provider: HashMap<ProviderId, i64>,
 }
 
@@ -260,6 +259,7 @@ impl PaceService {
             return;
         }
         let settings = self.settings.pace_settings();
+        let notifications_enabled = self.settings.provider(provider_id).notifications_enabled;
         let Some(as_of) = provider.last_successful_at else {
             return;
         };
@@ -276,7 +276,7 @@ impl PaceService {
                 &mut runtime,
                 provider,
                 &view,
-                settings.os_notifications_enabled,
+                notifications_enabled,
                 self.settings.language(),
             );
             runtime.view = view.clone();
@@ -307,10 +307,16 @@ impl PaceService {
         &self,
         previous: &PaceSettings,
         next: &PaceSettings,
+        changed_notification_providers: &[ProviderId],
         usage: &UsageViewState,
     ) {
         if let Ok(mut runtime) = self.runtime.lock() {
-            reset_confirmations_for_settings_change(&mut runtime, previous, next);
+            reset_confirmations_for_settings_change(
+                &mut runtime,
+                previous,
+                next,
+                changed_notification_providers,
+            );
         }
         self.recompute_with_settings(usage, next);
     }
@@ -350,14 +356,23 @@ fn reset_confirmations_for_settings_change(
     runtime: &mut PaceRuntime,
     previous: &PaceSettings,
     next: &PaceSettings,
+    changed_notification_providers: &[ProviderId],
 ) {
-    if previous.os_notifications_enabled != next.os_notifications_enabled {
-        runtime.alert_confirmations.clear();
-    } else if previous.weekday_weights != next.weekday_weights {
+    if previous.weekday_weights != next.weekday_weights {
         for confirmation in runtime.alert_confirmations.values_mut() {
             confirmation.plan_pending_since = None;
         }
     }
+    for &provider in changed_notification_providers {
+        clear_provider_confirmations(runtime, provider);
+    }
+}
+
+fn clear_provider_confirmations(runtime: &mut PaceRuntime, provider: ProviderId) {
+    let prefix = format!("{}/", provider.as_str());
+    runtime
+        .alert_confirmations
+        .retain(|window_id, _| !window_id.starts_with(&prefix));
 }
 
 fn prune_history(history: &mut PaceHistoryFile, as_of: i64) -> bool {
@@ -480,13 +495,8 @@ fn calculate_state(
             ));
         }
     }
-    let updated_at = updated_at_by_provider
-        .get(&ProviderId::Codex)
-        .copied()
-        .or_else(|| updated_at_by_provider.values().copied().max());
     PaceViewState {
         windows,
-        updated_at,
         updated_at_by_provider,
     }
 }
@@ -929,6 +939,42 @@ fn local_weekday_index(timestamp: i64) -> usize {
         .unwrap_or(0)
 }
 
+struct PendingProviderAlert {
+    window_id: String,
+    label: String,
+    notify_plan: bool,
+    notify_exhaustion: bool,
+    plan_delta: Option<f64>,
+    projected_exhaustion_at: Option<i64>,
+    summary_body: String,
+}
+
+impl PendingProviderAlert {
+    fn severity_rank(&self) -> u8 {
+        match (self.notify_exhaustion, self.notify_plan) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        }
+    }
+}
+
+fn alert_window_label(window: &UsageWindow, language: Language) -> String {
+    let duration = window_duration_label(window.window_duration_mins, language);
+    if window.scope == ScopeKind::ModelGroup {
+        if let Some(group) = window
+            .scope_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            return format!("{group} {duration}");
+        }
+    }
+    duration
+}
+
 fn advance_alerts_with_language(
     runtime: &mut PaceRuntime,
     provider: &ProviderUsageState,
@@ -939,20 +985,14 @@ fn advance_alerts_with_language(
     if !provider.enabled || provider.connection == ConnectionState::Stale {
         return Vec::new();
     }
-    // Phase 2a: 전역 os_notifications_enabled는 Codex 전용으로 유지한다.
-    // provider별 알림 설정(§8)은 Phase 2b에서 도입하며, 그 전까지 비-Codex provider의 OS 알림은 보내지 않는다.
-    // !notifications_enabled 분기보다 먼저 반환해 Codex의 진행 중인 확인 상태를 지우지 않는다.
-    if provider.provider != ProviderId::Codex {
-        return Vec::new();
-    }
     if !notifications_enabled {
-        runtime.alert_confirmations.clear();
+        clear_provider_confirmations(runtime, provider.provider);
         return Vec::new();
     }
     let Some(observed_at) = provider.last_successful_at else {
         return Vec::new();
     };
-    let mut notifications = Vec::new();
+    let mut pending = Vec::new();
     for window in provider
         .windows
         .iter()
@@ -1019,23 +1059,6 @@ fn advance_alerts_with_language(
             continue;
         }
 
-        let label = window_duration_label(window.window_duration_mins, language);
-        let title = if notify_plan && notify_exhaustion {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 계획·소진 경고"),
-                Language::En => format!("QuotaPacer · {label} plan and exhaustion alert"),
-            }
-        } else if notify_exhaustion {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 초기화 전 소진 예상"),
-                Language::En => format!("QuotaPacer · {label} limit may run out before reset"),
-            }
-        } else {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 사용 계획 초과"),
-                Language::En => format!("QuotaPacer · {label} usage is ahead of plan"),
-            }
-        };
         let mut parts = Vec::new();
         if notify_plan {
             if let Some(delta) = pace.plan_delta_percent_points {
@@ -1057,12 +1080,105 @@ fn advance_alerts_with_language(
             }
             alert.exhaustion_notified = true;
         }
-        notifications.push(NotificationRequest {
-            title,
-            body: parts.join(" · "),
+        pending.push(PendingProviderAlert {
+            window_id: window.id.clone(),
+            label: alert_window_label(window, language),
+            notify_plan,
+            notify_exhaustion,
+            plan_delta: pace.plan_delta_percent_points,
+            projected_exhaustion_at: pace.projected_exhaustion_at,
+            summary_body: parts.join(" · "),
         });
     }
-    notifications
+
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    let provider_name = provider.provider.display_name();
+    if pending.len() == 1 {
+        let single = &pending[0];
+        let title = if single.notify_plan && single.notify_exhaustion {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 계획·소진 경고",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} plan and exhaustion alert",
+                    single.label
+                ),
+            }
+        } else if single.notify_exhaustion {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 초기화 전 소진 예상",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} limit may run out before reset",
+                    single.label
+                ),
+            }
+        } else {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 사용 계획 초과",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} usage is ahead of plan",
+                    single.label
+                ),
+            }
+        };
+        return vec![NotificationRequest {
+            title,
+            body: single.summary_body.clone(),
+        }];
+    }
+
+    pending.sort_by(|left, right| {
+        right
+            .severity_rank()
+            .cmp(&left.severity_rank())
+            .then_with(
+                || match (left.projected_exhaustion_at, right.projected_exhaustion_at) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            )
+            .then_with(|| {
+                right
+                    .plan_delta
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&left.plan_delta.unwrap_or(f64::NEG_INFINITY))
+            })
+            .then_with(|| left.window_id.cmp(&right.window_id))
+    });
+
+    let primary = &pending[0];
+    let other_count = pending.len() - 1;
+    let title = match language {
+        Language::Ko => format!("QuotaPacer · {provider_name} {}개 한도 경고", pending.len()),
+        Language::En => format!(
+            "QuotaPacer · {provider_name} {} limit alerts",
+            pending.len()
+        ),
+    };
+    let body = match language {
+        Language::Ko => format!(
+            "{}: {} 외 {other_count}개",
+            primary.label, primary.summary_body
+        ),
+        Language::En => format!(
+            "{}: {} and {other_count} more",
+            primary.label, primary.summary_body
+        ),
+    };
+    vec![NotificationRequest { title, body }]
 }
 
 #[cfg(test)]
@@ -1178,7 +1294,8 @@ fn window_duration_label(duration_minutes: Option<i64>, language: Language) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::ScopeKind;
+    use crate::settings::LargeProviderFilter;
+    use crate::usage::project_large_layout;
 
     fn weekly_window(used_percent: i32, resets_at: i64) -> UsageWindow {
         UsageWindow {
@@ -1199,18 +1316,22 @@ mod tests {
     fn usage(mut window: UsageWindow, as_of: i64) -> UsageViewState {
         window.observed_at = Some(as_of);
         let featured_id = window.id.clone();
+        let providers = vec![ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![window],
+            fallback_active: false,
+            featured_window_id: Some(featured_id),
+            last_successful_at: Some(as_of),
+            issue_code: None,
+            error_message: None,
+        }];
+        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
         UsageViewState {
             revision: 1,
-            providers: vec![ProviderUsageState {
-                provider: ProviderId::Codex,
-                enabled: true,
-                connection: ConnectionState::Ready,
-                windows: vec![window],
-                fallback_active: false,
-                featured_window_id: Some(featured_id),
-                last_successful_at: Some(as_of),
-                error_message: None,
-            }],
+            providers,
+            large_layout,
         }
     }
 
@@ -1271,18 +1392,22 @@ mod tests {
             freshness: Freshness::Confirmed,
             observed_at: Some(60),
         };
+        let providers = vec![ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![regular.clone(), reserve],
+            fallback_active: false,
+            featured_window_id: Some(regular.id.clone()),
+            last_successful_at: Some(60),
+            issue_code: None,
+            error_message: None,
+        }];
+        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
         let usage = UsageViewState {
             revision: 1,
-            providers: vec![ProviderUsageState {
-                provider: ProviderId::Codex,
-                enabled: true,
-                connection: ConnectionState::Ready,
-                windows: vec![regular.clone(), reserve],
-                fallback_active: false,
-                featured_window_id: Some(regular.id.clone()),
-                last_successful_at: Some(60),
-                error_message: None,
-            }],
+            providers,
+            large_layout,
         };
         let mut history = PaceHistoryFile::default();
 
@@ -1532,7 +1657,6 @@ mod tests {
         let usage = usage(window, as_of);
         let view = PaceViewState {
             windows: vec![pace],
-            updated_at: Some(as_of),
             ..PaceViewState::default()
         };
         let mut runtime = PaceRuntime::default();
@@ -1562,7 +1686,6 @@ mod tests {
         let provisional_usage = usage(window.clone(), provisional_as_of);
         let provisional_view = PaceViewState {
             windows: vec![provisional.clone()],
-            updated_at: Some(provisional_as_of),
             ..PaceViewState::default()
         };
         let mut runtime = PaceRuntime::default();
@@ -1991,7 +2114,6 @@ mod tests {
         let window = weekly_window(0, resets_at);
         let settings = PaceSettings {
             weekday_weights: [1, 1, 2, 1, 2, 2, 1],
-            os_notifications_enabled: false,
         };
 
         let first = planned_used_percent(&window, 0, &settings, Some(2)).unwrap();
@@ -2009,7 +2131,6 @@ mod tests {
         let window = weekly_window(20, resets_at);
         let settings = PaceSettings {
             weekday_weights: [2, 0, 2, 2, 2, 1, 1],
-            os_notifications_enabled: false,
         };
 
         let start = planned_used_percent(&window, DAY_SECONDS, &settings, Some(0)).unwrap();
@@ -2126,34 +2247,44 @@ mod tests {
 
     #[test]
     fn notification_toggle_and_plan_changes_reset_only_the_intended_pending_state() {
-        let previous = PaceSettings {
-            os_notifications_enabled: true,
-            ..PaceSettings::default()
-        };
+        let previous = PaceSettings::default();
         let mut runtime = PaceRuntime::default();
         runtime.alert_confirmations.insert(
-            "codex:weekly".to_string(),
+            "codex/codex:weekly".to_string(),
             AlertConfirmationState {
                 representative_resets_at: 1_000,
                 plan_pending_since: Some(100),
                 exhaustion_pending_since: Some(100),
             },
         );
+        runtime.alert_confirmations.insert(
+            "antigravity/gemini-weekly".to_string(),
+            AlertConfirmationState {
+                representative_resets_at: 1_000,
+                plan_pending_since: Some(120),
+                exhaustion_pending_since: Some(120),
+            },
+        );
         let mut changed_plan = previous.clone();
         changed_plan.weekday_weights[0] = 6;
-        reset_confirmations_for_settings_change(&mut runtime, &previous, &changed_plan);
-        let confirmation = &runtime.alert_confirmations["codex:weekly"];
-        assert_eq!(confirmation.plan_pending_since, None);
-        assert_eq!(confirmation.exhaustion_pending_since, Some(100));
+        reset_confirmations_for_settings_change(&mut runtime, &previous, &changed_plan, &[]);
+        let codex_confirmation = &runtime.alert_confirmations["codex/codex:weekly"];
+        assert_eq!(codex_confirmation.plan_pending_since, None);
+        assert_eq!(codex_confirmation.exhaustion_pending_since, Some(100));
 
-        let mut notifications_disabled = changed_plan.clone();
-        notifications_disabled.os_notifications_enabled = false;
+        // Toggling Codex notifications clears only Codex pending state, preserving Antigravity.
         reset_confirmations_for_settings_change(
             &mut runtime,
             &changed_plan,
-            &notifications_disabled,
+            &changed_plan,
+            &[ProviderId::Codex],
         );
-        assert!(runtime.alert_confirmations.is_empty());
+        assert!(!runtime
+            .alert_confirmations
+            .contains_key("codex/codex:weekly"));
+        assert!(runtime
+            .alert_confirmations
+            .contains_key("antigravity/gemini-weekly"));
     }
 
     #[test]
@@ -2393,14 +2524,14 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_windows_compute_pace_but_suppress_os_notifications_without_affecting_codex() {
+    fn per_provider_notifications_work_independently_and_bundle_same_provider_alerts() {
         let resets_at = 7 * DAY_SECONDS;
         let as_of = 3 * DAY_SECONDS;
         let codex_window = UsageWindow {
             observed_at: Some(as_of),
             ..weekly_window(60, resets_at)
         };
-        let agy_window = UsageWindow {
+        let agy_gemini = UsageWindow {
             id: "antigravity/gemini-weekly".to_string(),
             provider: ProviderId::Antigravity,
             scope: ScopeKind::ModelGroup,
@@ -2408,6 +2539,19 @@ mod tests {
             role: UsageWindowRole::Regular,
             used_percent: Some(80.0),
             remaining_percent: Some(20.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_third_party = UsageWindow {
+            id: "antigravity/3p-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Claude and GPT models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(60.0),
+            remaining_percent: Some(40.0),
             window_duration_mins: Some(WEEK_MINUTES),
             resets_at: Some(resets_at),
             freshness: Freshness::Confirmed,
@@ -2421,21 +2565,26 @@ mod tests {
             fallback_active: false,
             featured_window_id: Some(codex_window.id),
             last_successful_at: Some(as_of),
+            issue_code: None,
             error_message: None,
         };
         let agy_provider = ProviderUsageState {
             provider: ProviderId::Antigravity,
             enabled: true,
             connection: ConnectionState::Ready,
-            windows: vec![agy_window.clone()],
+            windows: vec![agy_gemini.clone(), agy_third_party],
             fallback_active: false,
-            featured_window_id: Some(agy_window.id.clone()),
+            featured_window_id: Some(agy_gemini.id.clone()),
             last_successful_at: Some(as_of),
+            issue_code: None,
             error_message: None,
         };
+        let providers = vec![codex_provider.clone(), agy_provider.clone()];
+        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
         let usage = UsageViewState {
             revision: 1,
-            providers: vec![codex_provider.clone(), agy_provider.clone()],
+            providers,
+            large_layout,
         };
         let mut runtime = PaceRuntime::default();
         assert!(record_provider_samples(
@@ -2443,16 +2592,9 @@ mod tests {
             &agy_provider,
             as_of
         ));
-        assert_eq!(runtime.history.samples[0].window_id, agy_window.id);
+        assert_eq!(runtime.history.samples[0].window_id, agy_gemini.id);
 
         let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
-        let agy_pace = view
-            .windows
-            .iter()
-            .find(|window| window.window_id == "antigravity/gemini-weekly")
-            .unwrap();
-        assert_eq!(agy_pace.status, PaceStatus::ExhaustionRisk);
-        assert_eq!(agy_pace.forecast_confidence, ForecastConfidence::Confirmed);
         assert_eq!(
             view.updated_at_by_provider.get(&ProviderId::Antigravity),
             Some(&as_of)
@@ -2468,10 +2610,17 @@ mod tests {
         )
         .is_empty());
 
-        // Antigravity must emit zero OS notifications across repeated confirmed observations,
-        // and must not disturb Codex's pending alert confirmation.
-        let mut agy_later = agy_provider.clone();
-        agy_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        // Antigravity disabled notifications clear only Antigravity confirmations, not Codex.
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            false,
+            Language::Ko,
+        )
+        .is_empty());
+
+        // Enable Antigravity notifications: first check starts 60s confirmation for both groups.
         assert!(advance_alerts_with_language(
             &mut runtime,
             &agy_provider,
@@ -2480,17 +2629,105 @@ mod tests {
             Language::Ko,
         )
         .is_empty());
+
+        // After 60s, both Antigravity windows confirm simultaneously and bundle into 1 notification.
+        let mut agy_later = agy_provider.clone();
+        agy_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let agy_notifications =
+            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko);
+        assert_eq!(agy_notifications.len(), 1);
+        assert_eq!(
+            agy_notifications[0].title,
+            "QuotaPacer · Antigravity 2개 한도 경고"
+        );
+        assert!(agy_notifications[0].body.contains("Gemini Models 주간"));
+        assert!(agy_notifications[0].body.contains("외 1개"));
+
+        // Dedupe prevents re-sending either bundled Antigravity window.
         assert!(
-            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko,)
+            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko)
                 .is_empty()
         );
 
-        // Codex still confirms and notifies cleanly after 60s.
+        // Codex still confirms and notifies cleanly after 60s with provider name in title.
         let mut codex_later = codex_provider;
         codex_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
         let codex_notifications =
             advance_alerts_with_language(&mut runtime, &codex_later, &view, true, Language::Ko);
         assert_eq!(codex_notifications.len(), 1);
+        assert!(codex_notifications[0].title.contains("Codex"));
+    }
+
+    #[test]
+    fn english_same_provider_alert_bundling_uses_english_format() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let agy_a = UsageWindow {
+            id: "antigravity/gemini-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Gemini Models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_b = UsageWindow {
+            id: "antigravity/3p-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Claude and GPT models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(60.0),
+            remaining_percent: Some(40.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_provider = ProviderUsageState {
+            provider: ProviderId::Antigravity,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![agy_a.clone(), agy_b],
+            fallback_active: false,
+            featured_window_id: Some(agy_a.id),
+            last_successful_at: Some(as_of),
+            issue_code: None,
+            error_message: None,
+        };
+        let providers = vec![agy_provider.clone()];
+        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let usage = UsageViewState {
+            revision: 1,
+            providers,
+            large_layout,
+        };
+        let view = calculate_state(&usage, &PaceSettings::default(), &[]);
+        let mut runtime = PaceRuntime::default();
+
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            true,
+            Language::En,
+        )
+        .is_empty());
+        let mut later = agy_provider;
+        later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let notifications =
+            advance_alerts_with_language(&mut runtime, &later, &view, true, Language::En);
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(
+            notifications[0].title,
+            "QuotaPacer · Antigravity 2 limit alerts"
+        );
+        assert!(notifications[0].body.contains("Gemini Models weekly"));
+        assert!(notifications[0].body.contains("and 1 more"));
     }
 
     fn unique_history_test_path(label: &str) -> PathBuf {
