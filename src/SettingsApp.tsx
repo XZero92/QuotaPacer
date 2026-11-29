@@ -18,6 +18,7 @@ import {
   DEFAULT_OVERLAY_OPACITY,
   MIN_OVERLAY_OPACITY,
   REGISTERED_PROVIDERS,
+  type BlockedReason,
   type CliInfo,
   type EditableProviderSettings,
   type EditableSettings,
@@ -26,8 +27,10 @@ import {
   type ProviderDiscoveryInfo,
   type ProviderId,
   type SettingsSession,
+  type StatusLineProfileView,
+  type StatusLineStatus,
 } from "./types";
-import { DEFAULT_LANGUAGE, text } from "./i18n";
+import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
 import { providerDisplayName } from "./usage";
 import "./SettingsApp.css";
 
@@ -232,6 +235,131 @@ function providerStatusBadge(
   };
 }
 
+type StatusLineActionKind = "connect" | "reconnect" | "disconnect";
+
+interface PendingStatusLineAction {
+  action: StatusLineActionKind;
+  profile: StatusLineProfileView;
+}
+
+function statusLineBadge(
+  status: StatusLineStatus,
+  language: Language,
+): { label: string; tone: "ok" | "warn" | "error" | "muted" } {
+  switch (status) {
+    case "connected":
+      return { label: text(language, "연결됨", "Connected"), tone: "ok" };
+    case "connected-stale":
+      return {
+        label: text(language, "경로 갱신 필요", "Needs path update"),
+        tone: "warn",
+      };
+    case "nested":
+      return {
+        label: text(language, "중첩 연결됨", "Nested"),
+        tone: "ok",
+      };
+    case "external":
+      return {
+        label: text(language, "외부 명령 있음", "External command"),
+        tone: "muted",
+      };
+    case "displaced":
+      return {
+        label: text(language, "다른 도구가 변경함", "Changed by another tool"),
+        tone: "warn",
+      };
+    case "blocked":
+      return {
+        label: text(language, "정책·설정으로 차단됨", "Blocked by policy"),
+        tone: "error",
+      };
+    case "absent":
+    default:
+      return {
+        label: text(language, "미연결", "Not connected"),
+        tone: "muted",
+      };
+  }
+}
+
+function blockedReasonMessage(
+  reason: BlockedReason | null,
+  language: Language,
+) {
+  switch (reason) {
+    case "allowManagedHooksOnly":
+      return text(
+        language,
+        "관리자 정책(allowManagedHooksOnly)으로 사용자 statusLine이 비활성화되어 있습니다. OAuth 사용량 조회를 이용하거나 관리자에게 문의하세요.",
+        "User statusLine is disabled by managed policy (allowManagedHooksOnly). Use OAuth usage polling or contact your administrator.",
+      );
+    case "managedStatusLine":
+      return text(
+        language,
+        "관리자 정책에 managed statusLine이 설정되어 사용자 설정을 연결할 수 없습니다. OAuth 사용량 조회를 이용하세요.",
+        "A managed statusLine policy overrides user settings, so connecting is disabled. Use OAuth usage polling instead.",
+      );
+    case "disableAllHooks":
+      return text(
+        language,
+        "disableAllHooks 설정이 켜져 있어 statusLine이 실행되지 않습니다. Claude 설정에서 disableAllHooks를 끄면 연결할 수 있습니다.",
+        "statusLine does not run while disableAllHooks is enabled. Turn off disableAllHooks in Claude settings to connect.",
+      );
+    default:
+      return text(
+        language,
+        "정책 또는 설정으로 statusLine이 비활성화되어 있습니다.",
+        "statusLine is disabled by policy or configuration.",
+      );
+  }
+}
+
+function statusLineGuidance(
+  profile: StatusLineProfileView,
+  language: Language,
+): string | null {
+  switch (profile.status) {
+    case "blocked":
+      return blockedReasonMessage(profile.blockedReason, language);
+    case "displaced":
+      return profile.pingPongDetected
+        ? text(
+            language,
+            "24시간 이내에 다른 도구가 statusLine을 다시 변경했습니다. 충돌을 피하려면 다른 도구의 체이닝 기능을 사용하거나 OAuth만 사용하세요.",
+            "Another tool replaced statusLine again within 24 hours. To avoid conflicts, use that tool's chaining feature or OAuth-only mode.",
+          )
+        : text(
+            language,
+            "다른 도구가 statusLine을 변경했습니다. 자동 재연결하지 않으며, 원하면 [다시 연결]로 현재 외부 명령을 감쌀 수 있습니다.",
+            "Another tool changed statusLine. QuotaPacer will not auto-reconnect; click Reconnect if you want to wrap the current command.",
+          );
+    case "nested":
+      return text(
+        language,
+        "다른 도구가 QuotaPacer 브리지를 감싸고 있습니다. 연결된 상태로 간주하며 설정 파일을 수정하지 않습니다.",
+        "Another tool is wrapping QuotaPacer's bridge. It is treated as connected and the settings file will not be modified.",
+      );
+    default:
+      return null;
+  }
+}
+
+function formatStatusLineReceivedAt(
+  timestamp: number | null,
+  language: Language,
+) {
+  if (timestamp === null) {
+    return text(language, "수신 기록 없음", "No data received yet");
+  }
+  return new Intl.DateTimeFormat(locale(language), {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(timestamp * 1_000));
+}
+
 function weekdayWeightsValid(weights: number[]) {
   return (
     weights.length === 7 &&
@@ -289,6 +417,17 @@ function SettingsApp() {
   const [providerDiscovery, setProviderDiscovery] = useState<
     ProviderDiscoveryInfo[]
   >([]);
+  const [statusLineProfiles, setStatusLineProfiles] = useState<
+    StatusLineProfileView[]
+  >([]);
+  const [statusLineActionPending, setStatusLineActionPending] = useState<
+    string | null
+  >(null);
+  const [pendingStatusLineAction, setPendingStatusLineAction] =
+    useState<PendingStatusLineAction | null>(null);
+  const [statusLineFeedback, setStatusLineFeedback] = useState<string | null>(
+    null,
+  );
   const [inspectedVersions, setInspectedVersions] = useState<
     Partial<Record<ProviderId, string | null>>
   >({});
@@ -457,7 +596,13 @@ function SettingsApp() {
       cancelScheduledPreview();
       try {
         const session = await invoke<SettingsSession>("begin_settings_session");
+        const profiles = await invoke<StatusLineProfileView[]>(
+          "get_claude_statusline_state",
+        ).catch(() => []);
         const recovered = applySession(session);
+        setStatusLineProfiles(Array.isArray(profiles) ? profiles : []);
+        setStatusLineFeedback(null);
+        setPendingStatusLineAction(null);
         setMessage(
           recovered
             ? text(
@@ -647,6 +792,8 @@ function SettingsApp() {
       event.preventDefault();
       if (languageListboxOpen) {
         closeLanguageListbox();
+      } else if (pendingStatusLineAction) {
+        setPendingStatusLineAction(null);
       } else if (closeDialogOpen) {
         setCloseDialogOpen(false);
       } else {
@@ -655,7 +802,12 @@ function SettingsApp() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeDialogOpen, languageListboxOpen, requestClose]);
+  }, [
+    closeDialogOpen,
+    languageListboxOpen,
+    pendingStatusLineAction,
+    requestClose,
+  ]);
 
   useEffect(() => {
     if (!pendingClose || formBusy) return;
@@ -842,6 +994,41 @@ function SettingsApp() {
       );
     } finally {
       setRequestingPermission(false);
+    }
+  };
+
+  const executeStatusLineAction = async () => {
+    const pending = pendingStatusLineAction;
+    if (!pending) return;
+    setPendingStatusLineAction(null);
+    setStatusLineActionPending(pending.profile.settingsPath);
+    setStatusLineFeedback(null);
+    try {
+      const command =
+        pending.action === "disconnect"
+          ? "disconnect_claude_statusline"
+          : "connect_claude_statusline";
+      const updated = await invoke<StatusLineProfileView[]>(command, {
+        settingsPath: pending.profile.settingsPath,
+      });
+      setStatusLineProfiles(Array.isArray(updated) ? updated : []);
+      setStatusLineFeedback(
+        pending.action === "disconnect"
+          ? text(
+              language,
+              "statusLine 연결을 해제하고 원래 설정을 복원했습니다.",
+              "Disconnected statusLine and restored the previous setting.",
+            )
+          : text(
+              language,
+              "statusLine을 연결했습니다.",
+              "Connected statusLine.",
+            ),
+      );
+    } catch (error) {
+      setStatusLineFeedback(String(error));
+    } finally {
+      setStatusLineActionPending(null);
     }
   };
 
@@ -1457,6 +1644,165 @@ function SettingsApp() {
                     </div>
                   )}
 
+                  {provider === "claude_code" &&
+                    statusLineProfiles.length > 0 && (
+                      <div
+                        className="provider-card-row provider-statusline-section"
+                        aria-label={text(
+                          language,
+                          "Claude Code statusLine 연동",
+                          "Claude Code statusLine integration",
+                        )}
+                      >
+                        {statusLineProfiles.map((profile) => {
+                          const slBadge = statusLineBadge(
+                            profile.status,
+                            language,
+                          );
+                          const guidance = statusLineGuidance(
+                            profile,
+                            language,
+                          );
+                          const displayedCommand =
+                            profile.decodedOriginalCommand ??
+                            profile.currentCommand;
+                          const isBusy =
+                            statusLineActionPending === profile.settingsPath;
+                          const canConnect =
+                            profile.status === "absent" ||
+                            profile.status === "external";
+                          const canReconnect =
+                            profile.status === "displaced" ||
+                            profile.status === "connected-stale";
+                          const canDisconnect =
+                            profile.status === "connected" ||
+                            profile.status === "connected-stale";
+
+                          return (
+                            <div
+                              className="statusline-profile"
+                              key={profile.profileId}
+                            >
+                              <div className="statusline-profile-header">
+                                <div className="statusline-profile-title">
+                                  <span className="provider-row-label">
+                                    statusLine
+                                  </span>
+                                  <span
+                                    className={`provider-badge tone-${slBadge.tone}`}
+                                  >
+                                    {slBadge.label}
+                                  </span>
+                                </div>
+                                <div className="statusline-actions">
+                                  {canConnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "connect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(
+                                        language,
+                                        "statusLine 연결",
+                                        "Connect statusLine",
+                                      )}
+                                    </button>
+                                  )}
+                                  {canReconnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "reconnect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(language, "다시 연결", "Reconnect")}
+                                    </button>
+                                  )}
+                                  {canDisconnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "disconnect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(language, "해제", "Disconnect")}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="statusline-meta">
+                                <span>
+                                  {text(
+                                    language,
+                                    "마지막 수신:",
+                                    "Last received:",
+                                  )}{" "}
+                                  {formatStatusLineReceivedAt(
+                                    profile.lastReceivedAt,
+                                    language,
+                                  )}
+                                </span>
+                                {statusLineProfiles.length > 1 && (
+                                  <span
+                                    className="statusline-path"
+                                    title={profile.settingsPath}
+                                  >
+                                    {profile.settingsPath}
+                                  </span>
+                                )}
+                              </div>
+
+                              {displayedCommand && (
+                                <div className="statusline-command-row">
+                                  <span className="statusline-command-label">
+                                    {text(
+                                      language,
+                                      "원래 명령:",
+                                      "Original command:",
+                                    )}
+                                  </span>
+                                  <code
+                                    className="statusline-command-code"
+                                    title={displayedCommand}
+                                  >
+                                    {displayedCommand}
+                                  </code>
+                                </div>
+                              )}
+
+                              {guidance && (
+                                <p className="statusline-guidance">
+                                  {guidance}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {statusLineFeedback && (
+                          <p className="statusline-feedback" role="status">
+                            {statusLineFeedback}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                   <div className="provider-card-row">
                     <span className="provider-row-label">
                       {text(
@@ -1534,6 +1880,70 @@ function SettingsApp() {
           {text(language, "저장", "Save")}
         </button>
       </footer>
+
+      {pendingStatusLineAction && (
+        <div className="confirm-backdrop">
+          <div
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="statusline-confirm-title"
+            aria-describedby="statusline-confirm-description"
+          >
+            <h2 id="statusline-confirm-title">
+              {pendingStatusLineAction.action === "disconnect"
+                ? text(
+                    language,
+                    "statusLine 연결을 해제할까요?",
+                    "Disconnect statusLine?",
+                  )
+                : pendingStatusLineAction.action === "reconnect"
+                  ? text(
+                      language,
+                      "statusLine을 다시 연결할까요?",
+                      "Reconnect statusLine?",
+                    )
+                  : text(
+                      language,
+                      "Claude statusLine을 연결할까요?",
+                      "Connect Claude statusLine?",
+                    )}
+            </h2>
+            <p id="statusline-confirm-description">
+              {pendingStatusLineAction.action === "disconnect"
+                ? text(
+                    language,
+                    `${pendingStatusLineAction.profile.settingsPath}에서 QuotaPacer 브리지를 제거하고 원래 statusLine 설정으로 되돌립니다.`,
+                    `Removes the QuotaPacer bridge from ${pendingStatusLineAction.profile.settingsPath} and restores the previous statusLine setting.`,
+                  )
+                : text(
+                    language,
+                    `~/.claude/settings.json(${pendingStatusLineAction.profile.settingsPath})의 statusLine 항목을 수정하며, 첫 수정 전 원본 백업을 QuotaPacer 앱 데이터 폴더에 저장합니다. 기존 명령이 있으면 체이닝으로 유지됩니다.`,
+                    `Modifies the statusLine entry in ~/.claude/settings.json (${pendingStatusLineAction.profile.settingsPath}) and saves a backup of the original file in QuotaPacer's app data folder before the first edit. Any existing command is preserved via chaining.`,
+                  )}
+            </p>
+            <div className="confirm-actions">
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => void executeStatusLineAction()}
+              >
+                {pendingStatusLineAction.action === "disconnect"
+                  ? text(language, "해제", "Disconnect")
+                  : text(language, "확인하고 실행", "Confirm and apply")}
+              </button>
+              <button
+                className="secondary-button"
+                type="button"
+                autoFocus
+                onClick={() => setPendingStatusLineAction(null)}
+              >
+                {text(language, "취소", "Cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {closeDialogOpen && (
         <div className="confirm-backdrop">

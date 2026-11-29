@@ -110,6 +110,7 @@ pub enum UsageWindowRole {
 #[serde(rename_all = "camelCase")]
 pub enum Freshness {
     Confirmed,
+    SessionReported,
     Stale,
 }
 

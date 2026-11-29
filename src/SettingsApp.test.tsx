@@ -6,7 +6,11 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { EditableSettings, ProviderDiscoveryInfo } from "./types";
+import type {
+  EditableSettings,
+  ProviderDiscoveryInfo,
+  StatusLineProfileView,
+} from "./types";
 import SettingsApp, { normalizeWeekdayWeights } from "./SettingsApp";
 
 const mocks = vi.hoisted(() => ({
@@ -983,5 +987,162 @@ describe("설정 창", () => {
         launchAtLogin: false,
       }),
     );
+  });
+
+  it("Claude statusLine 영역은 상태별 안내·원래 명령을 표시하고 확인 후 즉시 연결·해제한다", async () => {
+    const externalProfile: StatusLineProfileView = {
+      profileId: "c:/users/test/.claude/settings.json",
+      settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+      configDir: "C:\\Users\\test\\.claude",
+      status: "external",
+      blockedReason: null,
+      decodedOriginalCommand:
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      currentCommand: "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+    };
+    const connectedProfile: StatusLineProfileView = {
+      ...externalProfile,
+      status: "connected",
+      currentCommand:
+        "C:/Users/TEST/AppData/Local/QuotaPacer/bin/quotapacer-bridge.exe statusline --chain bm9kZQ",
+      lastReceivedAt: 1_764_385_200,
+    };
+    let currentProfiles = [externalProfile];
+
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: savedSettings,
+            launchAtLogin: false,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        if (command === "get_claude_statusline_state") {
+          return Promise.resolve(currentProfiles);
+        }
+        if (command === "connect_claude_statusline") {
+          currentProfiles = [connectedProfile];
+          return Promise.resolve(currentProfiles);
+        }
+        if (command === "disconnect_claude_statusline") {
+          return Promise.reject("해제 실패 테스트");
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(within(claudeCard).getByText("외부 명령 있음")).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      ),
+    ).toBeInTheDocument();
+
+    // Clicking connect opens a confirmation dialog disclosing ~/.claude/settings.json & backup.
+    fireEvent.click(
+      within(claudeCard).getByRole("button", { name: "statusLine 연결" }),
+    );
+    const confirmDialog = screen.getByRole("alertdialog", {
+      name: "Claude statusLine을 연결할까요?",
+    });
+    expect(confirmDialog).toHaveTextContent("~/.claude/settings.json");
+    expect(confirmDialog).toHaveTextContent("백업");
+
+    // Confirm executes immediately without touching the draft Save button.
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "확인하고 실행" }),
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("connect_claude_statusline", {
+        settingsPath: externalProfile.settingsPath,
+      }),
+    );
+    expect(await within(claudeCard).findByText("연결됨")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+
+    // Disconnect failure displays feedback inline.
+    fireEvent.click(within(claudeCard).getByRole("button", { name: "해제" }));
+    const disconnectDialog = screen.getByRole("alertdialog", {
+      name: "statusLine 연결을 해제할까요?",
+    });
+    fireEvent.click(
+      within(disconnectDialog).getByRole("button", { name: "해제" }),
+    );
+    expect(
+      await within(claudeCard).findByText("해제 실패 테스트"),
+    ).toBeInTheDocument();
+  });
+
+  it("Claude statusLine 차단·핑퐁 displaced·nested 안내를 표시한다", async () => {
+    const profiles: StatusLineProfileView[] = [
+      {
+        profileId: "p1",
+        settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+        configDir: "C:\\Users\\test\\.claude",
+        status: "displaced",
+        blockedReason: null,
+        decodedOriginalCommand: "orig-cmd",
+        currentCommand: "other-tool-cmd",
+        pingPongDetected: true,
+        lastReceivedAt: null,
+      },
+      {
+        profileId: "p2",
+        settingsPath: "C:\\Users\\test\\.claude-work\\settings.json",
+        configDir: "C:\\Users\\test\\.claude-work",
+        status: "blocked",
+        blockedReason: "allowManagedHooksOnly",
+        decodedOriginalCommand: null,
+        currentCommand: null,
+        pingPongDetected: false,
+        lastReceivedAt: null,
+      },
+    ];
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve(profiles);
+      }
+      return Promise.resolve();
+    });
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText(
+        /24시간 이내에 다른 도구가 statusLine을 다시 변경/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(/allowManagedHooksOnly/),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByRole("button", { name: "다시 연결" }),
+    ).toBeInTheDocument();
   });
 });

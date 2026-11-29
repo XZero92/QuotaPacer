@@ -1,6 +1,7 @@
 mod pace;
 mod provider;
 mod settings;
+mod statusline;
 mod usage;
 mod usage_service;
 
@@ -11,6 +12,7 @@ use settings::{
     validate_overlay_opacity, EditableSettings, Language, LargePlanVisualization,
     LargeProviderFilter, OverlayAppearanceSettings, OverlaySize, SettingsStore, StoredPosition,
 };
+use statusline::{StatusLineManager, StatusLineProfileView};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -31,6 +33,7 @@ struct AppState {
     usage: UsageService,
     pace: PaceService,
     settings: SettingsStore,
+    statusline: StatusLineManager,
     appearance_preview: Mutex<OverlayAppearancePreviewController>,
     exiting: AtomicBool,
 }
@@ -571,6 +574,39 @@ fn set_provider_oauth_consent(
 }
 
 #[tauri::command]
+fn get_claude_statusline_state(state: State<'_, AppState>) -> Vec<StatusLineProfileView> {
+    state.statusline.list_profiles()
+}
+
+#[tauri::command]
+fn connect_claude_statusline(
+    settings_path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StatusLineProfileView>, String> {
+    let trimmed = settings_path.trim();
+    if trimmed.is_empty() {
+        return Err("대상 settings.json 경로가 비어 있습니다.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    state.statusline.connect_profile(&path)?;
+    Ok(state.statusline.list_profiles())
+}
+
+#[tauri::command]
+fn disconnect_claude_statusline(
+    settings_path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StatusLineProfileView>, String> {
+    let trimmed = settings_path.trim();
+    if trimmed.is_empty() {
+        return Err("대상 settings.json 경로가 비어 있습니다.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    state.statusline.disconnect_profile(&path)?;
+    Ok(state.statusline.list_profiles())
+}
+
+#[tauri::command]
 fn set_provider_executable(
     provider: ProviderId,
     path: String,
@@ -988,10 +1024,17 @@ pub fn run() {
                 settings.clone(),
                 config_dir.join("pace-history.json"),
             );
+            let statusline = StatusLineManager::new(config_dir.clone());
+            let statusline_startup = statusline.clone();
+            std::thread::Builder::new()
+                .name("statusline-startup-sync".to_string())
+                .spawn(move || statusline_startup.startup_sync_and_repair())
+                .ok();
             let usage = UsageService::start(
                 app.handle().clone(),
                 settings.clone(),
                 pace.clone(),
+                statusline.clone(),
                 config_dir,
             );
             let initial_usage = usage.state();
@@ -999,6 +1042,7 @@ pub fn run() {
                 usage,
                 pace,
                 settings: settings.clone(),
+                statusline,
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 exiting: AtomicBool::new(false),
             });
@@ -1047,6 +1091,9 @@ pub fn run() {
             inspect_provider_cli,
             set_provider_enabled,
             set_provider_oauth_consent,
+            get_claude_statusline_state,
+            connect_claude_statusline,
+            disconnect_claude_statusline,
             set_provider_executable,
             clear_provider_executable,
             get_overlay_size,

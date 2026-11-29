@@ -443,16 +443,21 @@ fn record_provider_samples(
             continue;
         };
         let recorded_at = window.observed_at.unwrap_or(as_of);
-        let last_recorded = history
+        let last_sample = history
             .samples
             .iter()
             .filter(|sample| {
                 same_window_generation(&sample.window_id, sample.resets_at, &window.id, resets_at)
             })
-            .map(|sample| sample.recorded_at)
-            .max();
-        if last_recorded
-            .map(|previous| recorded_at - previous < SAMPLE_INTERVAL_SECONDS)
+            .max_by_key(|sample| sample.recorded_at);
+        if window.freshness == Freshness::SessionReported
+            && last_sample
+                .is_some_and(|previous| (used_percent - previous.used_percent).abs() <= 1e-6)
+        {
+            continue;
+        }
+        if last_sample
+            .map(|previous| recorded_at - previous.recorded_at < SAMPLE_INTERVAL_SECONDS)
             .unwrap_or(false)
         {
             continue;
@@ -517,7 +522,11 @@ fn calculate_window(
     let short_window = is_short_window(window);
     let plan = planned_used_percent(window, as_of, settings, start_weekday_override);
     let plan_breakdown = weekly_plan_breakdown(window, as_of, settings, start_weekday_override);
-    let forecast = if short_window {
+    // §7: statusLine-only (SessionReported) windows cannot distinguish re-sent payloads from
+    // idle periods, so confirmed exhaustion forecasts are withheld.
+    let forecast = if window.freshness == Freshness::SessionReported {
+        Forecast::default()
+    } else if short_window {
         short_window_forecast(window, as_of, used_percent, samples).unwrap_or_default()
     } else {
         recent_forecast(window, as_of, used_percent, samples)
@@ -996,7 +1005,7 @@ fn advance_alerts_with_language(
     for window in provider
         .windows
         .iter()
-        .filter(|window| !is_fallback_reserve(window) && window.freshness != Freshness::Stale)
+        .filter(|window| !is_fallback_reserve(window) && window.freshness == Freshness::Confirmed)
     {
         let Some(pace) = view.windows.iter().find(|pace| pace.window_id == window.id) else {
             continue;
@@ -2794,6 +2803,91 @@ mod tests {
             Language::Ko
         )
         .is_empty());
+    }
+
+    #[test]
+    fn session_reported_windows_withhold_confirmed_forecasts_alerts_and_unchanged_samples() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let live_window = UsageWindow {
+            id: "claude_code/seven_day".to_string(),
+            provider: ProviderId::ClaudeCode,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::SessionReported,
+            observed_at: Some(as_of),
+        };
+        let provider = ProviderUsageState::successful(
+            ProviderId::ClaudeCode,
+            vec![live_window.clone()],
+            false,
+            None,
+            Some(live_window.id.clone()),
+            as_of,
+            Some(crate::usage::UsageIssueCode::OAuthConsentRequired),
+            None,
+        );
+        let usage = UsageViewState {
+            revision: 1,
+            providers: vec![provider.clone()],
+            large_layout: project_large_layout(
+                std::slice::from_ref(&provider),
+                LargeProviderFilter::All,
+            ),
+        };
+        let mut runtime = PaceRuntime::default();
+
+        // First observation records sample.
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &provider,
+            as_of
+        ));
+        assert_eq!(runtime.history.samples.len(), 1);
+
+        // Re-sending the exact same percentage later (>5 min) must NOT record a duplicate sample.
+        let mut same_later = provider.clone();
+        same_later.last_successful_at = Some(as_of + 600);
+        same_later.windows[0].observed_at = Some(as_of + 600);
+        assert!(!record_provider_samples(
+            &mut runtime.history,
+            &same_later,
+            as_of + 600
+        ));
+        assert_eq!(runtime.history.samples.len(), 1);
+
+        // Changed percentage records a new sample.
+        let mut changed_later = same_later.clone();
+        changed_later.windows[0].used_percent = Some(88.0);
+        changed_later.windows[0].remaining_percent = Some(12.0);
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &changed_later,
+            as_of + 600
+        ));
+        assert_eq!(runtime.history.samples.len(), 2);
+
+        // Confirmed exhaustion forecast and OS notifications are withheld in SessionReported mode.
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        assert_eq!(view.windows.len(), 1);
+        assert_eq!(
+            view.windows[0].forecast_confidence,
+            ForecastConfidence::Unavailable
+        );
+        assert_ne!(view.windows[0].status, PaceStatus::ExhaustionRisk);
+        assert!(
+            advance_alerts_with_language(&mut runtime, &provider, &view, true, Language::Ko)
+                .is_empty()
+        );
+        assert!(
+            advance_alerts_with_language(&mut runtime, &same_later, &view, true, Language::Ko)
+                .is_empty()
+        );
     }
 
     fn unique_history_test_path(label: &str) -> PathBuf {

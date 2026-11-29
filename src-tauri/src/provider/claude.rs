@@ -3,11 +3,17 @@ use crate::provider::{
     CliInfo, ProviderAdapter, ProviderCommand, ProviderFailure, ProviderRunContext,
     ProviderUpdateKind,
 };
+use crate::statusline::ipc::StatusLineIpcServer;
+use crate::statusline::StatusLineManager;
 use crate::usage::{
     compare_windows, namespaced_window_id, unix_timestamp, ConnectionState, ExtraUsageStatus,
     Freshness, ProviderId, ScopeKind, UsageIssueCode, UsageWindow, UsageWindowRole,
 };
 use chrono::DateTime;
+use quotapacer_bridge_protocol::{
+    effective_claude_config_dir, ipc_endpoint, normalize_config_dir, BridgeRateLimitWindow,
+    BridgeStatusLineMessage,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -16,7 +22,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +35,7 @@ const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const COMMAND_WAIT_STEP: Duration = Duration::from_millis(25);
 const BASE_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const FRESH_LIVE_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const LIVE_FRESHNESS_SECONDS: i64 = 5 * 60;
 const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
 const BASE_RETRY_SECONDS: u64 = 15;
 const MAX_RETRY_SECONDS: u64 = 15 * 60;
@@ -110,13 +117,7 @@ fn read_macos_keychain_access_token() -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(token) = parse_access_token_from_credentials_json(trimmed) {
-        return Some(token);
-    }
-    if !trimmed.starts_with('{') {
-        return Some(trimmed.to_string());
-    }
-    None
+    parse_access_token_from_credentials_json(trimmed)
 }
 
 fn home_directory() -> Option<PathBuf> {
@@ -149,16 +150,22 @@ pub struct ClaudeAdapter {
     request_timeout: Duration,
     auth_status_timeout: Duration,
     credential_reader: Arc<dyn CredentialReader>,
+    statusline: Option<StatusLineManager>,
+    ipc_endpoint_override: Option<String>,
+    expected_config_dir_override: Option<String>,
 }
 
 impl ClaudeAdapter {
-    pub fn new(working_dir: PathBuf) -> Self {
+    pub fn new(working_dir: PathBuf, statusline: Option<StatusLineManager>) -> Self {
         Self {
             working_dir,
             endpoint_url: DEFAULT_OAUTH_USAGE_URL.to_string(),
             request_timeout: REQUEST_TIMEOUT,
             auth_status_timeout: AUTH_STATUS_TIMEOUT,
             credential_reader: Arc::new(SystemCredentialReader),
+            statusline,
+            ipc_endpoint_override: None,
+            expected_config_dir_override: None,
         }
     }
 
@@ -168,6 +175,8 @@ impl ClaudeAdapter {
         endpoint_url: String,
         request_timeout: Duration,
         credential_reader: Arc<dyn CredentialReader>,
+        ipc_endpoint_override: Option<String>,
+        expected_config_dir_override: Option<String>,
     ) -> Self {
         Self {
             working_dir,
@@ -175,7 +184,25 @@ impl ClaudeAdapter {
             request_timeout,
             auth_status_timeout: Duration::from_secs(3),
             credential_reader,
+            statusline: None,
+            ipc_endpoint_override,
+            expected_config_dir_override,
         }
+    }
+
+    fn effective_ipc_endpoint(&self) -> String {
+        self.ipc_endpoint_override
+            .clone()
+            .unwrap_or_else(ipc_endpoint)
+    }
+
+    fn expected_config_dir(&self) -> String {
+        if let Some(dir) = &self.expected_config_dir_override {
+            return normalize_config_dir(dir);
+        }
+        effective_claude_config_dir()
+            .map(|path| normalize_config_dir(&path.to_string_lossy()))
+            .unwrap_or_default()
     }
 }
 
@@ -207,32 +234,104 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn run(&self, mut ctx: ProviderRunContext) {
-        // Principle 1 (Defense in depth): Never access credential files or API without explicit consent.
+        let mut merge_state = ClaudeMergeState::new(self.expected_config_dir());
+
+        // Start user-scoped IPC receiver for statusLine live updates (does not touch credentials).
+        let (live_tx, live_rx) = mpsc::channel::<BridgeStatusLineMessage>();
+        let statusline_for_ipc = self.statusline.clone();
+        let _ipc_server = StatusLineIpcServer::start(
+            self.effective_ipc_endpoint(),
+            Arc::new(move |message| {
+                if let Some(manager) = &statusline_for_ipc {
+                    manager.record_live_received(&message.config_dir, message.observed_at);
+                }
+                let _ = live_tx.send(message);
+            }),
+        )
+        .ok();
+
+        // Principle 1 (Defense in depth): Without explicit OAuth consent, NEVER access credentials,
+        // NEVER invoke `claude auth status`, and NEVER call the OAuth API. Only listen for live
+        // statusLine IPC messages (statusLine-only privacy mode).
         if !ctx.oauth_consent {
-            let _ = ctx.emit(ProviderUpdateKind::ConsentRequired);
-            return;
+            if !ctx.emit(ProviderUpdateKind::ConsentRequired) {
+                return;
+            }
+            loop {
+                while let Ok(message) = live_rx.try_recv() {
+                    if let LiveApplyOutcome::EmitSnapshot(snapshot) =
+                        merge_state.apply_live_message(&message, false, unix_timestamp())
+                    {
+                        if !ctx.emit(snapshot.into_update()) {
+                            return;
+                        }
+                    }
+                }
+                match ctx.commands.recv_timeout(Duration::from_millis(100)) {
+                    Ok(ProviderCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(ProviderCommand::Refresh) | Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
         }
 
         let mut backoff = ExponentialJitterBackoff::default();
         let mut next_action = Instant::now();
+        let mut last_oauth_instant: Option<Instant> = None;
+        let mut in_rate_limit_cooldown = false;
         let mut run_auth_status_check = true;
         let mut halted_unsupported_auth = false;
 
         loop {
+            // Drain incoming statusLine live messages first.
+            let mut live_arrived = false;
+            while let Ok(message) = live_rx.try_recv() {
+                let now = unix_timestamp();
+                match merge_state.apply_live_message(&message, true, now) {
+                    LiveApplyOutcome::EmitSnapshot(snapshot) => {
+                        live_arrived = true;
+                        if !ctx.emit(snapshot.into_update()) {
+                            return;
+                        }
+                    }
+                    LiveApplyOutcome::Deduplicated => {
+                        live_arrived = true;
+                    }
+                    LiveApplyOutcome::Ignored => {}
+                }
+            }
+
+            // Adjust scheduled OAuth poll cadence (5m <-> 15m) based on live freshness,
+            // except while obeying a 429 Retry-After cooldown.
+            if !in_rate_limit_cooldown {
+                if let Some(last_oauth) = last_oauth_instant {
+                    let desired = last_oauth
+                        + poll_interval_for_live_freshness(
+                            merge_state.is_live_fresh(unix_timestamp()),
+                        );
+                    if (live_arrived && desired > next_action)
+                        || (!live_arrived && desired < next_action)
+                    {
+                        next_action = desired;
+                    }
+                }
+            }
+
             if halted_unsupported_auth {
-                match ctx.commands.recv() {
+                match ctx.commands.recv_timeout(Duration::from_millis(100)) {
                     Ok(ProviderCommand::Refresh) => {
                         halted_unsupported_auth = false;
                         run_auth_status_check = true;
                         backoff.reset();
                         next_action = Instant::now();
                     }
-                    Ok(ProviderCommand::Shutdown) | Err(_) => return,
+                    Ok(ProviderCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
                 continue;
             }
 
             if Instant::now() >= next_action {
+                in_rate_limit_cooldown = false;
                 if run_auth_status_check {
                     run_auth_status_check = false;
                     if let Ok(executable) = self.resolve_executable(ctx.executable_path.as_deref())
@@ -250,8 +349,10 @@ impl ProviderAdapter for ClaudeAdapter {
                                     return;
                                 }
                                 backoff.reset();
-                                next_action =
-                                    Instant::now() + poll_interval_for_live_freshness(false);
+                                next_action = Instant::now()
+                                    + poll_interval_for_live_freshness(
+                                        merge_state.is_live_fresh(unix_timestamp()),
+                                    );
                                 continue;
                             }
                             AuthProbeOutcome::UnsupportedAuth(failure) => {
@@ -271,11 +372,16 @@ impl ProviderAdapter for ClaudeAdapter {
                     self.credential_reader.as_ref(),
                 ) {
                     FetchOutcome::Snapshot(snapshot) => {
-                        if !ctx.emit(snapshot.into_update()) {
+                        let now = unix_timestamp();
+                        let merged = merge_state.apply_oauth_snapshot(snapshot, now);
+                        if !ctx.emit(merged.into_update()) {
                             return;
                         }
                         backoff.reset();
-                        next_action = Instant::now() + poll_interval_for_live_freshness(false);
+                        let completed_at = Instant::now();
+                        last_oauth_instant = Some(completed_at);
+                        next_action = completed_at
+                            + poll_interval_for_live_freshness(merge_state.is_live_fresh(now));
                     }
                     FetchOutcome::Failure { failure, next_wait } => {
                         if !ctx.emit(ProviderUpdateKind::Failure(failure)) {
@@ -284,10 +390,13 @@ impl ProviderAdapter for ClaudeAdapter {
                         let delay = match next_wait {
                             NextWait::NormalPoll => {
                                 backoff.reset();
-                                poll_interval_for_live_freshness(false)
+                                poll_interval_for_live_freshness(
+                                    merge_state.is_live_fresh(unix_timestamp()),
+                                )
                             }
                             NextWait::RetryAfter(duration) => {
                                 backoff.reset();
+                                in_rate_limit_cooldown = true;
                                 duration
                             }
                             NextWait::Backoff => backoff.next_delay(),
@@ -299,10 +408,11 @@ impl ProviderAdapter for ClaudeAdapter {
 
             let wait = next_action
                 .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(200));
+                .min(Duration::from_millis(100));
             match ctx.commands.recv_timeout(wait) {
                 Ok(ProviderCommand::Refresh) => {
                     run_auth_status_check = true;
+                    in_rate_limit_cooldown = false;
                     next_action = Instant::now();
                 }
                 Ok(ProviderCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
@@ -349,6 +459,7 @@ struct ClaudeSnapshot {
     extra_usage: Option<ExtraUsageStatus>,
     featured_window_id: Option<String>,
     observed_at: i64,
+    warning_code: Option<UsageIssueCode>,
 }
 
 impl ClaudeSnapshot {
@@ -359,10 +470,223 @@ impl ClaudeSnapshot {
             extra_usage: self.extra_usage,
             featured_window_id: self.featured_window_id,
             observed_at: self.observed_at,
-            warning_code: None,
+            warning_code: self.warning_code,
             warning: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WindowSource {
+    OAuth,
+    StatusLine,
+}
+
+#[derive(Clone, Debug)]
+struct TrackedWindow {
+    window: UsageWindow,
+    source: WindowSource,
+    source_observed_at: i64,
+}
+
+#[derive(Debug)]
+enum LiveApplyOutcome {
+    EmitSnapshot(ClaudeSnapshot),
+    Deduplicated,
+    Ignored,
+}
+
+struct ClaudeMergeState {
+    expected_config_dir: String,
+    five_hour: Option<TrackedWindow>,
+    seven_day: Option<TrackedWindow>,
+    model_windows: Vec<UsageWindow>,
+    extra_usage: Option<ExtraUsageStatus>,
+    last_oauth_at: Option<i64>,
+    last_live_at: Option<i64>,
+}
+
+impl ClaudeMergeState {
+    fn new(expected_config_dir: String) -> Self {
+        Self {
+            expected_config_dir,
+            five_hour: None,
+            seven_day: None,
+            model_windows: Vec::new(),
+            extra_usage: None,
+            last_oauth_at: None,
+            last_live_at: None,
+        }
+    }
+
+    fn is_live_fresh(&self, now: i64) -> bool {
+        self.last_live_at
+            .is_some_and(|ts| now >= ts && now - ts <= LIVE_FRESHNESS_SECONDS)
+    }
+
+    fn apply_live_message(
+        &mut self,
+        message: &BridgeStatusLineMessage,
+        oauth_consented: bool,
+        now: i64,
+    ) -> LiveApplyOutcome {
+        if !message.validate() {
+            return LiveApplyOutcome::Ignored;
+        }
+        if !self.expected_config_dir.is_empty()
+            && normalize_config_dir(&message.config_dir) != self.expected_config_dir
+        {
+            return LiveApplyOutcome::Ignored;
+        }
+
+        let observed_at = message.observed_at.min(now.saturating_add(60));
+        let freshness = if !oauth_consented || self.last_oauth_at.is_none() {
+            Freshness::SessionReported
+        } else {
+            Freshness::Confirmed
+        };
+
+        let mut changed = false;
+        if let Some(bucket) = &message.five_hour {
+            changed |= merge_live_slot(
+                &mut self.five_hour,
+                bucket,
+                "five_hour",
+                FIVE_HOUR_MINS,
+                observed_at,
+                freshness,
+            );
+        }
+        if let Some(bucket) = &message.seven_day {
+            changed |= merge_live_slot(
+                &mut self.seven_day,
+                bucket,
+                "seven_day",
+                SEVEN_DAY_MINS,
+                observed_at,
+                freshness,
+            );
+        }
+
+        self.last_live_at = Some(self.last_live_at.map_or(now, |prev| prev.max(now)));
+        if changed {
+            LiveApplyOutcome::EmitSnapshot(self.build_snapshot(oauth_consented, now))
+        } else {
+            LiveApplyOutcome::Deduplicated
+        }
+    }
+
+    fn apply_oauth_snapshot(&mut self, snapshot: ClaudeSnapshot, now: i64) -> ClaudeSnapshot {
+        let oauth_observed_at = snapshot.observed_at;
+        let mut next_models = Vec::new();
+        for window in snapshot.windows {
+            match window.id.as_str() {
+                "claude_code/five_hour" => {
+                    merge_oauth_slot(&mut self.five_hour, window, oauth_observed_at, now);
+                }
+                "claude_code/seven_day" => {
+                    merge_oauth_slot(&mut self.seven_day, window, oauth_observed_at, now);
+                }
+                _ => next_models.push(window),
+            }
+        }
+        self.model_windows = next_models;
+        self.extra_usage = snapshot.extra_usage;
+        self.last_oauth_at = Some(oauth_observed_at);
+        self.build_snapshot(true, now)
+    }
+
+    fn build_snapshot(&self, oauth_consented: bool, now: i64) -> ClaudeSnapshot {
+        let mut windows = Vec::new();
+        if let Some(tracked) = &self.five_hour {
+            windows.push(tracked.window.clone());
+        }
+        if let Some(tracked) = &self.seven_day {
+            windows.push(tracked.window.clone());
+        }
+        windows.extend(self.model_windows.iter().cloned());
+        windows.sort_by(compare_windows);
+        let featured_window_id = windows
+            .iter()
+            .find(|window| window.id == "claude_code/five_hour")
+            .or_else(|| windows.first())
+            .map(|window| window.id.clone());
+        ClaudeSnapshot {
+            windows,
+            extra_usage: self.extra_usage,
+            featured_window_id,
+            observed_at: now,
+            warning_code: (!oauth_consented).then_some(UsageIssueCode::OAuthConsentRequired),
+        }
+    }
+}
+
+fn same_live_window_values(existing: &UsageWindow, incoming: &BridgeRateLimitWindow) -> bool {
+    existing.resets_at == incoming.resets_at
+        && existing
+            .used_percent
+            .is_some_and(|used| (used - incoming.used_percentage).abs() <= 1e-6)
+}
+
+fn merge_live_slot(
+    slot: &mut Option<TrackedWindow>,
+    incoming: &BridgeRateLimitWindow,
+    local_id: &str,
+    duration_mins: i64,
+    observed_at: i64,
+    freshness: Freshness,
+) -> bool {
+    if let Some(existing) = slot.as_mut() {
+        if observed_at < existing.source_observed_at {
+            return false;
+        }
+        if same_live_window_values(&existing.window, incoming) {
+            existing.source_observed_at = observed_at;
+            return false;
+        }
+    }
+    let used = incoming.used_percentage.clamp(0.0, 100.0);
+    let remaining = (100.0 - used).clamp(0.0, 100.0);
+    *slot = Some(TrackedWindow {
+        window: UsageWindow {
+            id: namespaced_window_id(ProviderId::ClaudeCode, local_id),
+            provider: ProviderId::ClaudeCode,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(used),
+            remaining_percent: Some(remaining),
+            window_duration_mins: Some(duration_mins),
+            resets_at: incoming.resets_at.filter(|ts| *ts > 0),
+            freshness,
+            observed_at: Some(observed_at),
+        },
+        source: WindowSource::StatusLine,
+        source_observed_at: observed_at,
+    });
+    true
+}
+
+fn merge_oauth_slot(
+    slot: &mut Option<TrackedWindow>,
+    window: UsageWindow,
+    oauth_observed_at: i64,
+    now: i64,
+) {
+    if let Some(existing) = slot.as_ref() {
+        let live_still_fresh = existing.source == WindowSource::StatusLine
+            && now >= existing.source_observed_at
+            && now - existing.source_observed_at <= LIVE_FRESHNESS_SECONDS;
+        if live_still_fresh && existing.source_observed_at > oauth_observed_at {
+            // Newest-wins: keep fresher live value rather than overwriting with late OAuth response.
+            return;
+        }
+    }
+    *slot = Some(TrackedWindow {
+        window,
+        source: WindowSource::OAuth,
+        source_observed_at: oauth_observed_at,
+    });
 }
 
 #[derive(Debug)]
@@ -598,6 +922,10 @@ fn fetch_oauth_usage(
         .build();
     let agent = ureq::Agent::new_with_config(config);
 
+    // Capture observation timestamp when initiating the request so fresher live updates
+    // arriving while the HTTP call is in flight are never overwritten by a late OAuth response.
+    let request_observed_at = unix_timestamp();
+
     // Principle 2 & 3: Read token fresh right before request, send only to the fixed endpoint with
     // redirects disabled, and drop both token and Authorization header immediately after the call.
     let response_result = {
@@ -666,7 +994,7 @@ fn fetch_oauth_usage(
                     next_wait: NextWait::Backoff,
                 };
             };
-            match parse_oauth_usage_response(&body, unix_timestamp()) {
+            match parse_oauth_usage_response(&body, request_observed_at) {
                 Ok(snapshot) => FetchOutcome::Snapshot(snapshot),
                 Err(()) => FetchOutcome::Failure {
                     failure: ProviderFailure {
@@ -903,6 +1231,7 @@ fn parse_oauth_usage_response(body: &str, observed_at: i64) -> Result<ClaudeSnap
         extra_usage,
         featured_window_id,
         observed_at,
+        warning_code: None,
     })
 }
 
@@ -1460,14 +1789,17 @@ process.exit(1);
     #[test]
     fn consent_gate_prevents_any_credential_read_before_consent() {
         let dir = unique_test_dir("consent-gate");
+        let endpoint = unique_test_ipc_endpoint("consent-gate");
         let (reader, reads) = CountingCredentialReader::new(Some("sk-ant-oat01-SHOULD-NOT-READ"));
         let adapter = ClaudeAdapter::with_test_config(
             dir.clone(),
             "http://127.0.0.1:1/unreachable".to_string(),
             Duration::from_secs(1),
             reader,
+            Some(endpoint),
+            Some(dir.to_string_lossy().into_owned()),
         );
-        let (_cmd_tx, cmd_rx) = mpsc::channel();
+        let (cmd_tx, cmd_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel::<ProviderUpdate>();
         let ctx = ProviderRunContext::new(
             ProviderId::ClaudeCode,
@@ -1477,10 +1809,228 @@ process.exit(1);
             cmd_rx,
             move |update| update_tx.send(update).is_ok(),
         );
-        adapter.run(ctx);
+        let worker = thread::spawn(move || adapter.run(ctx));
 
-        let update = update_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let update = update_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(update.kind, ProviderUpdateKind::ConsentRequired));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+        let _ = cmd_tx.send(ProviderCommand::Shutdown);
+        worker.join().unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn unique_test_ipc_endpoint(label: &str) -> String {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        #[cfg(windows)]
+        {
+            format!(
+                r"\\.\pipe\QuotaPacer.ClaudeTest.{label}.{}.{nonce}",
+                std::process::id()
+            )
+        }
+        #[cfg(unix)]
+        {
+            env::temp_dir()
+                .join(format!(
+                    "quotapacer-claude-test-{label}-{}-{nonce}.sock",
+                    std::process::id()
+                ))
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    #[cfg(windows)]
+    fn send_test_ipc_payload(endpoint: &str, payload: &[u8]) {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, WriteFile, OPEN_EXISTING};
+
+        let wide: Vec<u16> = OsStr::new(endpoint)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        for _ in 0..40 {
+            let handle = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE {
+                let mut written = 0u32;
+                unsafe {
+                    let _ = WriteFile(
+                        handle,
+                        payload.as_ptr(),
+                        payload.len() as u32,
+                        &mut written,
+                        std::ptr::null_mut(),
+                    );
+                    CloseHandle(handle);
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out connecting to test IPC endpoint {endpoint}");
+    }
+
+    #[cfg(unix)]
+    fn send_test_ipc_payload(endpoint: &str, payload: &[u8]) {
+        use std::os::unix::net::UnixStream;
+        for _ in 0..40 {
+            if let Ok(mut stream) = UnixStream::connect(endpoint) {
+                let _ = stream.write_all(payload);
+                return;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out connecting to test IPC endpoint {endpoint}");
+    }
+
+    #[test]
+    fn merge_state_filters_config_dir_deduplicates_and_applies_newest_wins() {
+        let mut state = ClaudeMergeState::new(normalize_config_dir("C:/Users/alice/.claude"));
+
+        // Different account config_dir is ignored.
+        let wrong_account = BridgeStatusLineMessage {
+            schema_version: 1,
+            bridge_version: "0.1.0".to_string(),
+            config_dir: "C:/Users/bob/.claude".to_string(),
+            observed_at: 1_000,
+            five_hour: Some(BridgeRateLimitWindow {
+                used_percentage: 50.0,
+                resets_at: Some(5_000),
+            }),
+            seven_day: None,
+        };
+        assert!(matches!(
+            state.apply_live_message(&wrong_account, true, 1_000),
+            LiveApplyOutcome::Ignored
+        ));
+        assert!(!state.is_live_fresh(1_000));
+
+        // Matching account live message is accepted and marks live fresh.
+        let live_1 = BridgeStatusLineMessage {
+            config_dir: r"C:\Users\alice\.claude\".to_string(),
+            ..wrong_account
+        };
+        let emitted = match state.apply_live_message(&live_1, true, 1_000) {
+            LiveApplyOutcome::EmitSnapshot(snapshot) => snapshot,
+            other => panic!("expected EmitSnapshot, got {other:?}"),
+        };
+        assert_eq!(emitted.windows[0].used_percent, Some(50.0));
+        assert!(state.is_live_fresh(1_000));
+        assert_eq!(
+            poll_interval_for_live_freshness(state.is_live_fresh(1_200)),
+            FRESH_LIVE_POLL_INTERVAL
+        );
+        assert_eq!(
+            poll_interval_for_live_freshness(state.is_live_fresh(1_400)),
+            BASE_POLL_INTERVAL
+        );
+
+        // Identical live payload re-sent later is deduplicated (no UI/Pace event).
+        let live_dup = BridgeStatusLineMessage {
+            observed_at: 1_060,
+            ..live_1.clone()
+        };
+        assert!(matches!(
+            state.apply_live_message(&live_dup, true, 1_060),
+            LiveApplyOutcome::Deduplicated
+        ));
+
+        // Late OAuth snapshot (observed_at = 950 < live 1060) does NOT overwrite fresher live 50%.
+        let late_oauth = parse_oauth_usage_response(
+            r#"{"five_hour":{"utilization":30.0,"resets_at":"2026-11-29T04:20:00Z"}}"#,
+            950,
+        )
+        .unwrap();
+        let merged_late = state.apply_oauth_snapshot(late_oauth, 1_100);
+        assert_eq!(merged_late.windows[0].used_percent, Some(50.0));
+
+        // Newer OAuth snapshot (observed_at = 1200 > live 1060) DOES win.
+        let newer_oauth = parse_oauth_usage_response(
+            r#"{"five_hour":{"utilization":60.0,"resets_at":"2026-11-29T04:20:00Z"}}"#,
+            1_200,
+        )
+        .unwrap();
+        let merged_newer = state.apply_oauth_snapshot(newer_oauth, 1_200);
+        assert_eq!(merged_newer.windows[0].used_percent, Some(60.0));
+        assert_eq!(merged_newer.windows[0].freshness, Freshness::Confirmed);
+    }
+
+    #[test]
+    fn statusline_only_mode_emits_session_reported_without_reading_tokens() {
+        let dir = unique_test_dir("statusline-only");
+        let endpoint = unique_test_ipc_endpoint("statusline-only");
+        let (reader, reads) = CountingCredentialReader::new(Some("sk-ant-oat01-NEVER-READ"));
+        let adapter = ClaudeAdapter::with_test_config(
+            dir.clone(),
+            "http://127.0.0.1:1/unreachable".to_string(),
+            Duration::from_secs(1),
+            reader,
+            Some(endpoint.clone()),
+            Some(dir.to_string_lossy().into_owned()),
+        );
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel::<ProviderUpdate>();
+        let ctx = ProviderRunContext::new(
+            ProviderId::ClaudeCode,
+            1,
+            None,
+            false,
+            cmd_rx,
+            move |update| update_tx.send(update).is_ok(),
+        );
+        let worker = thread::spawn(move || adapter.run(ctx));
+
+        let first = update_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(first.kind, ProviderUpdateKind::ConsentRequired));
+
+        let live_msg = BridgeStatusLineMessage {
+            schema_version: 1,
+            bridge_version: "0.1.0".to_string(),
+            config_dir: dir.to_string_lossy().into_owned(),
+            observed_at: unix_timestamp(),
+            five_hour: Some(BridgeRateLimitWindow {
+                used_percentage: 44.0,
+                resets_at: Some(unix_timestamp() + 3_600),
+            }),
+            seven_day: None,
+        };
+        send_test_ipc_payload(&endpoint, &serde_json::to_vec(&live_msg).unwrap());
+
+        let second = update_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        match second.kind {
+            ProviderUpdateKind::Snapshot {
+                windows,
+                warning_code,
+                ..
+            } => {
+                assert_eq!(windows.len(), 1);
+                assert_eq!(windows[0].used_percent, Some(44.0));
+                assert_eq!(windows[0].freshness, Freshness::SessionReported);
+                assert_eq!(warning_code, Some(UsageIssueCode::OAuthConsentRequired));
+            }
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+        let _ = cmd_tx.send(ProviderCommand::Shutdown);
+        worker.join().unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1502,6 +2052,10 @@ process.exit(1);
             }
         }"#;
         assert_eq!(parse_access_token_from_credentials_json(only_refresh), None);
+        assert_eq!(
+            parse_access_token_from_credentials_json("sk-ant-raw-non-json-string"),
+            None
+        );
     }
 
     #[test]
@@ -1545,7 +2099,7 @@ process.exit(1);
             "2.1.332 (Claude Code)",
             r#"{"loggedIn":true,"authMethod":"claudeai","email":"oauth@example.com"}"#,
         );
-        let info = ClaudeAdapter::new(oauth_dir.clone())
+        let info = ClaudeAdapter::new(oauth_dir.clone(), None)
             .inspect_cli(Some(oauth_cli.clone()))
             .unwrap();
         assert_eq!(info.version, "2.1.332 (Claude Code)");

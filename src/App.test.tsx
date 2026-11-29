@@ -2175,6 +2175,13 @@ describe("QuotaPacer 사용량 오버레이", () => {
     expect(
       within(statusRow as HTMLElement).getByText("동의 필요"),
     ).toBeInTheDocument();
+    // 3a review follow-up: full consent explanation is exposed via tooltip title + aria-describedby.
+    expect(statusRow?.getAttribute("title")).toContain(
+      "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+    );
+    expect(statusRow?.getAttribute("aria-describedby")).toBe(
+      "provider-status-detail-claude_code",
+    );
 
     const agreeButton = within(statusRow as HTMLElement).getByRole("button", {
       name: "동의",
@@ -2331,5 +2338,74 @@ describe("QuotaPacer 사용량 오버레이", () => {
         "지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("Claude statusLine 단독 모드는 행 높이 변경 없이 세션 보고값과 가벼운 동의 안내를 표시한다", async () => {
+    const live5h: UsageWindow = {
+      id: "claude_code/five_hour",
+      provider: "claude_code",
+      scope: "account",
+      scopeLabel: null,
+      role: "regular",
+      usedPercent: 35,
+      remainingPercent: 65,
+      windowDurationMins: 300,
+      resetsAt: 652_816,
+      freshness: "sessionReported",
+      observedAt: 649_216,
+    };
+    const live7d: UsageWindow = {
+      id: "claude_code/seven_day",
+      provider: "claude_code",
+      scope: "account",
+      scopeLabel: null,
+      role: "regular",
+      usedPercent: 20,
+      remainingPercent: 80,
+      windowDurationMins: 10_080,
+      resetsAt: 900_000,
+      freshness: "sessionReported",
+      observedAt: 649_216,
+    };
+    const liveOnly = makeUsageView([
+      {
+        provider: "claude_code",
+        enabled: true,
+        connection: "ready",
+        windows: [live5h, live7d],
+        fallbackActive: false,
+        extraUsage: null,
+        featuredWindowId: live5h.id,
+        lastSuccessfulAt: 649_216,
+        issueCode: "oauthConsentRequired",
+        errorMessage: null,
+      },
+    ]);
+    const emptyPace: PaceViewState = { windows: [], updatedAtByProvider: {} };
+    mockStartup(
+      "large",
+      liveOnly,
+      emptyPace,
+      "deviation",
+      null,
+      null,
+      null,
+      "claude_code",
+    );
+    const { container } = render(<App />);
+
+    expect(
+      await screen.findByText("동의하면 세션 밖에서도 갱신"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("세션 보고값").length).toBeGreaterThanOrEqual(2);
+
+    const shortRow = container.querySelector<HTMLElement>(".short-pace-row");
+    const detailRow = container.querySelector<HTMLElement>(".pace-row");
+    expect(getComputedStyle(shortRow as HTMLElement).height).toBe("80px");
+    expect(getComputedStyle(detailRow as HTMLElement).height).toBe("176px");
+
+    // Middle also shows "세션 보고값" without changing compact card layout.
+    mocks.listeners.get("ui://overlay-size-changed")?.({ payload: "middle" });
+    expect(await screen.findByText("세션 보고값")).toBeInTheDocument();
   });
 });

@@ -39,6 +39,7 @@ import {
 } from "./i18n";
 import {
   canRecoverCli,
+  consentOutsideSessionHint,
   displayPercent,
   enabledProviders,
   extraUsageBadgeLabel,
@@ -58,6 +59,7 @@ import {
   providerDisplayName,
   providerShortName,
   resolveDisplayProvider,
+  sessionReportedLabel,
   spendManagedDetail,
   staleAgeLabel,
   staleLabel,
@@ -621,6 +623,10 @@ function SmallOverlay({
     providerState.extraUsage,
     language,
   );
+  const sessionSuffix =
+    featured.freshness === "sessionReported"
+      ? ` · ${sessionReportedLabel(language)}`
+      : "";
   const extraUsageSuffix = extraUsageLabel ? ` · ${extraUsageLabel}` : "";
   const planLabel =
     plannedRemaining === null
@@ -639,11 +645,11 @@ function SmallOverlay({
       aria-label={text(
         language,
         short
-          ? `${providerName} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}${extraUsageSuffix}`
-          : `${providerName} · ${windowName} 제한 ${remainingText} 남음${extraUsageSuffix}`,
+          ? `${providerName} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " 업데이트가 지연되고 있습니다." : ""}${sessionSuffix}${extraUsageSuffix}`
+          : `${providerName} · ${windowName} 제한 ${remainingText} 남음${sessionSuffix}${extraUsageSuffix}`,
         short
-          ? `The ${providerName} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " Updates are delayed." : ""}${extraUsageSuffix}`
-          : `${providerName} · ${windowName} limit, ${remainingText} remaining${extraUsageSuffix}`,
+          ? `The ${providerName} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceLabel}.${providerState.connection === "stale" ? " Updates are delayed." : ""}${sessionSuffix}${extraUsageSuffix}`
+          : `${providerName} · ${windowName} limit, ${remainingText} remaining${sessionSuffix}${extraUsageSuffix}`,
       )}
     >
       <div
@@ -751,6 +757,10 @@ function MiddleOverlay({
     providerState.extraUsage,
     language,
   );
+  const isSessionReported = featured.freshness === "sessionReported";
+  const sessionSuffix = isSessionReported
+    ? `, ${sessionReportedLabel(language)}`
+    : "";
   const extraUsageSuffix = extraUsageLabel ? `, ${extraUsageLabel}` : "";
   const staleReason = staleReasonLabel(providerState.issueCode, language);
   const planLabel =
@@ -782,8 +792,8 @@ function MiddleOverlay({
         className="usage-meter"
         aria-label={text(
           language,
-          `${remainingText} 남음${planLabel}${extraUsageSuffix}`,
-          `${remainingText} remaining${planLabel}${extraUsageSuffix}`,
+          `${remainingText} 남음${planLabel}${sessionSuffix}${extraUsageSuffix}`,
+          `${remainingText} remaining${planLabel}${sessionSuffix}${extraUsageSuffix}`,
         )}
       >
         <span
@@ -815,15 +825,17 @@ function MiddleOverlay({
         </small>
         <span
           className={`middle-remaining tone-text-${usageTone(featured.remainingPercent)}`}
-          aria-hidden={!short}
+          aria-hidden={!short && !isSessionReported}
         >
-          {short
-            ? shortFooterStatus
-            : text(
-                language,
-                `${remainingText} 남음`,
-                `${remainingText} remaining`,
-              )}
+          {isSessionReported
+            ? sessionReportedLabel(language)
+            : short
+              ? shortFooterStatus
+              : text(
+                  language,
+                  `${remainingText} 남음`,
+                  `${remainingText} remaining`,
+                )}
         </span>
       </div>
       <OtherProviderRiskDot providers={otherRiskProviders} />
@@ -1694,12 +1706,14 @@ function ShortPaceRow({
   const status = shortPaceStatus(pace, window.resetsAt);
   const exhaustionDuration = shortRiskDuration(pace, updatedAt, language);
   const observation = recentObservationLabel(pace, language);
+  const isSessionReported = window.freshness === "sessionReported";
   const billedExtraUsage =
     extraUsage === "active" &&
     window.remainingPercent !== null &&
     window.remainingPercent <= 0;
-  const summary =
-    status === "collecting"
+  const summary = isSessionReported
+    ? sessionReportedLabel(language)
+    : status === "collecting"
       ? text(language, "페이스 관측 중", "Observing pace")
       : status === "provisional"
         ? text(
@@ -1882,20 +1896,27 @@ function ProviderStatusRow({
           language,
         ));
 
+  const detailId = `provider-status-detail-${providerState.provider}`;
+
   return (
     <article
       className={`provider-status-row connection-${providerState.connection}`}
       aria-label={`${providerDisplayName(providerState.provider)} · ${title}`}
+      aria-describedby={detailId}
+      title={detail}
     >
       <div className="provider-status-copy">
         <strong>{title}</strong>
-        <small>{detail}</small>
+        <small id={detailId} title={detail}>
+          {detail}
+        </small>
       </div>
       {consent && providerState.connection === "consent_required" && (
         <div className="provider-status-actions">
           <button
             type="button"
             className="is-primary"
+            aria-describedby={detailId}
             disabled={consent.pending}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => void consent.grant()}
@@ -2026,15 +2047,27 @@ function PaceRow({
   const remainingDisplay = displayPercent(window.remainingPercent);
   const remainingText =
     remainingDisplay !== null ? `${remainingDisplay}%` : "—";
+  const isSessionReported = window.freshness === "sessionReported";
   const status = paceDisplayStatus(pace, window.resetsAt);
-  const basisLabel = forecastBasisLabel(pace, language);
+  const basisLabel = isSessionReported
+    ? sessionReportedLabel(language)
+    : forecastBasisLabel(pace, language);
   const billedExtraUsage =
     extraUsage === "active" &&
     window.remainingPercent !== null &&
     window.remainingPercent <= 0;
+  const summaryLabel = isSessionReported
+    ? sessionReportedLabel(language)
+    : paceSummaryLabel(pace, window.resetsAt, status, language);
   const contextLabel = billedExtraUsage
     ? extraUsageBilledNotice(language)
-    : paceContextLabel(pace, window.resetsAt, status, language);
+    : isSessionReported
+      ? text(
+          language,
+          "세션 중 전달된 값 · 확정 예측과 OS 알림은 유보됩니다",
+          "Reported during session · confirmed forecasts and OS alerts paused",
+        )
+      : paceContextLabel(pace, window.resetsAt, status, language);
 
   return (
     <article className={`pace-row status-${status}`}>
@@ -2057,9 +2090,7 @@ function PaceRow({
           <span className="pace-status-symbol" aria-hidden="true">
             {paceStatusSymbol(status)}
           </span>
-          <strong>
-            {paceSummaryLabel(pace, window.resetsAt, status, language)}
-          </strong>
+          <strong>{summaryLabel}</strong>
         </span>
         {basisLabel !== null && <i>{basisLabel}</i>}
       </div>
@@ -2231,6 +2262,16 @@ function LargeOverlay({
           {headerProviderState && (
             <>
               <ExtraUsageChip status={headerProviderState.extraUsage} />
+              {headerProviderState.connection === "ready" &&
+                headerProviderState.windows.length > 0 &&
+                headerProviderState.issueCode === "oauthConsentRequired" && (
+                  <span
+                    className="session-consent-hint"
+                    title={consentOutsideSessionHint(language)}
+                  >
+                    {consentOutsideSessionHint(language)}
+                  </span>
+                )}
               <FreshnessIndicator providerState={headerProviderState} />
             </>
           )}
@@ -2338,6 +2379,16 @@ function LargeOverlay({
                   <strong>{providerDisplayName(section.provider)}</strong>
                   <div className="provider-section-meta">
                     <ExtraUsageChip status={providerState.extraUsage} />
+                    {providerState.connection === "ready" &&
+                      providerState.windows.length > 0 &&
+                      providerState.issueCode === "oauthConsentRequired" && (
+                        <span
+                          className="session-consent-hint"
+                          title={consentOutsideSessionHint(language)}
+                        >
+                          {consentOutsideSessionHint(language)}
+                        </span>
+                      )}
                     <FreshnessIndicator providerState={providerState} />
                   </div>
                 </div>

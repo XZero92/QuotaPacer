@@ -7,6 +7,7 @@ use crate::provider::{
     ProviderUpdateKind,
 };
 use crate::settings::{LargeProviderFilter, SettingsStore};
+use crate::statusline::StatusLineManager;
 use crate::usage::{
     project_large_layout, ConnectionState, ProviderId, ProviderUsageState, UsageIssueCode,
     UsageViewState,
@@ -197,12 +198,14 @@ impl UsageService {
         app: AppHandle,
         settings: SettingsStore,
         pace: PaceService,
+        statusline: StatusLineManager,
         working_dir: PathBuf,
     ) -> Self {
         let mut adapter_map: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
         let codex: Arc<dyn ProviderAdapter> = Arc::new(CodexAdapter);
         adapter_map.insert(codex.id(), codex);
-        let claude: Arc<dyn ProviderAdapter> = Arc::new(ClaudeAdapter::new(working_dir.clone()));
+        let claude: Arc<dyn ProviderAdapter> =
+            Arc::new(ClaudeAdapter::new(working_dir.clone(), Some(statusline)));
         adapter_map.insert(claude.id(), claude);
         let antigravity: Arc<dyn ProviderAdapter> = Arc::new(AntigravityAdapter::new(working_dir));
         adapter_map.insert(antigravity.id(), antigravity);
@@ -357,12 +360,13 @@ impl AggregatorCore {
 
         let entry = self.settings.provider(provider);
         let enabled = entry.enabled;
-        if provider == ProviderId::ClaudeCode && enabled && !entry.oauth_consent {
-            // Principle 1: Do not even spawn a worker before OAuth consent is granted.
-            self.aggregator.activate_consent_required(provider);
-            return self.aggregator.snapshot();
-        }
-        let generation = self.aggregator.activate_generation(provider, enabled);
+        let generation = if provider == ProviderId::ClaudeCode && enabled && !entry.oauth_consent {
+            // Keep ConsentRequired state while spawning Claude's IPC-only statusLine listener
+            // (ClaudeAdapter never touches credentials when `oauth_consent == false`).
+            self.aggregator.activate_consent_required(provider)
+        } else {
+            self.aggregator.activate_generation(provider, enabled)
+        };
         let snapshot = self.aggregator.snapshot();
 
         if !enabled {
@@ -559,7 +563,11 @@ mod tests {
             if let Ok(mut last) = self.last_executable.lock() {
                 *last = ctx.executable_path.clone();
             }
-            let _ = ctx.emit(ProviderUpdateKind::Connecting);
+            if self.provider == ProviderId::ClaudeCode && !ctx.oauth_consent {
+                let _ = ctx.emit(ProviderUpdateKind::ConsentRequired);
+            } else {
+                let _ = ctx.emit(ProviderUpdateKind::Connecting);
+            }
             while let Ok(command) = ctx.commands.recv() {
                 match command {
                     ProviderCommand::Refresh => {
@@ -1072,7 +1080,8 @@ mod tests {
         let (event_tx, event_rx) = mpsc::channel();
         let mut core = AggregatorCore::new(settings.clone(), Arc::new(adapters), event_tx);
 
-        // First-run scan detects Claude -> enabled = true, oauth_consent = false, ConsentRequired, 0 worker runs.
+        // First-run scan detects Claude -> enabled = true, oauth_consent = false, ConsentRequired.
+        // Worker runs only in statusLine IPC-listen mode (oauth_consent = false).
         let updates = core.run_initial_scans();
         assert_eq!(updates.len(), 1);
         assert!(settings.provider(ProviderId::ClaudeCode).enabled);
@@ -1091,10 +1100,17 @@ mod tests {
                 .issue_code,
             Some(UsageIssueCode::OAuthConsentRequired)
         );
-        assert_eq!(claude.run_count.load(Ordering::SeqCst), 0);
-        assert!(!core.workers.contains_key(&ProviderId::ClaudeCode));
+        let initial_update = event_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            initial_update,
+            AggregatorEvent::Update(ProviderUpdate {
+                kind: ProviderUpdateKind::ConsentRequired,
+                ..
+            })
+        ));
+        assert_eq!(claude.run_count.load(Ordering::SeqCst), 1);
 
-        // Granting OAuth consent starts the Claude worker immediately.
+        // Granting OAuth consent restarts the Claude worker with OAuth enabled.
         settings
             .set_provider_oauth_consent(ProviderId::ClaudeCode, true)
             .unwrap();
@@ -1112,14 +1128,13 @@ mod tests {
             AggregatorEvent::Update(update) => update.config_generation,
             AggregatorEvent::Command(_) => panic!("expected worker update"),
         };
-        assert_eq!(claude.run_count.load(Ordering::SeqCst), 1);
+        assert_eq!(claude.run_count.load(Ordering::SeqCst), 2);
 
-        // Revoking consent immediately stops the worker and returns to ConsentRequired.
+        // Revoking consent immediately restarts into ConsentRequired (statusLine-only) and bumps generation.
         settings
             .set_provider_oauth_consent(ProviderId::ClaudeCode, false)
             .unwrap();
         let revoked = core.reconcile_provider(ProviderId::ClaudeCode);
-        assert!(!core.workers.contains_key(&ProviderId::ClaudeCode));
         assert_eq!(
             revoked.provider(ProviderId::ClaudeCode).unwrap().connection,
             ConnectionState::ConsentRequired

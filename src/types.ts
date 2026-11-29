@@ -45,7 +45,31 @@ export type UsageIssueCode =
 export type ScopeKind = "account" | "modelGroup" | "model";
 export type ExtraUsageStatus = "active" | "limitReached" | "spendManaged";
 export type UsageWindowRole = "regular" | "fallbackReserve";
-export type Freshness = "confirmed" | "stale";
+export type Freshness = "confirmed" | "sessionReported" | "stale";
+
+export type StatusLineStatus =
+  | "absent"
+  | "connected"
+  | "connected-stale"
+  | "nested"
+  | "external"
+  | "displaced"
+  | "blocked";
+
+export type BlockedReason =
+  "allowManagedHooksOnly" | "managedStatusLine" | "disableAllHooks";
+
+export interface StatusLineProfileView {
+  profileId: string;
+  settingsPath: string;
+  configDir: string;
+  status: StatusLineStatus;
+  blockedReason: BlockedReason | null;
+  decodedOriginalCommand: string | null;
+  currentCommand: string | null;
+  pingPongDetected: boolean;
+  lastReceivedAt: number | null;
+}
 
 export interface UsageWindow {
   id: string;

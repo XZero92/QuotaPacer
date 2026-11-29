@@ -2624,6 +2624,8 @@ name = "quota-pacer"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
+ "quotapacer-bridge-protocol",
  "serde",
  "serde_json",
  "tauri",
@@ -2634,6 +2636,28 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "which",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "quotapacer-bridge"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "quotapacer-bridge-protocol",
+ "serde",
+ "serde_json",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "quotapacer-bridge-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3067,6 +3091,7 @@ version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
 dependencies = [
+ "indexmap 2.14.0",
  "itoa",
  "memchr",
  "serde",

@@ -256,6 +256,18 @@ export function spendManagedDetail(language: Language = "ko") {
   );
 }
 
+export function sessionReportedLabel(language: Language = "ko") {
+  return text(language, "세션 보고값", "Session reported");
+}
+
+export function consentOutsideSessionHint(language: Language = "ko") {
+  return text(
+    language,
+    "동의하면 세션 밖에서도 갱신",
+    "Consent to refresh outside sessions",
+  );
+}
+
 export function formatCompactWindowDuration(
   minutes: number | null,
   language: Language = "ko",

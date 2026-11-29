@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.quotapacer.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run prepare:bridge && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run prepare:bridge:release && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -57,6 +57,7 @@
     "licenseFile": "../LICENSE",
     "shortDescription": "Codex 사용량 데스크톱 오버레이",
     "longDescription": "Codex CLI가 보고하는 현재 계정의 남은 사용량과 사용 페이스를 보여주는 비공식 데스크톱 오버레이입니다.",
+    "externalBin": ["binaries/quotapacer-bridge"],
     "resources": ["resources/licenses/Pretendard-OFL.txt"],
     "icon": [
       "icons/32x32.png",
