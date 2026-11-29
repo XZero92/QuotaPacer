@@ -778,6 +778,7 @@ mod tests {
                 connected_at: 100,
                 last_reconnected_at: None,
                 backup_path: None,
+                install_edit: None,
             },
         );
         state.profiles.insert(
@@ -792,6 +793,7 @@ mod tests {
                 connected_at: 100,
                 last_reconnected_at: None,
                 backup_path: None,
+                install_edit: None,
             },
         );
         state.profiles.insert(
@@ -806,6 +808,7 @@ mod tests {
                 connected_at: 100,
                 last_reconnected_at: None,
                 backup_path: None,
+                install_edit: None,
             },
         );
 

@@ -1024,7 +1024,21 @@ pub fn run() {
                 settings.clone(),
                 config_dir.join("pace-history.json"),
             );
-            let statusline = StatusLineManager::new(config_dir.clone());
+            let statusline_app = app.handle().clone();
+            let statusline =
+                StatusLineManager::new(config_dir.clone()).with_on_change(move |manager| {
+                    let settings_visible = statusline_app
+                        .get_webview_window("settings")
+                        .and_then(|window| window.is_visible().ok())
+                        .unwrap_or(false);
+                    if settings_visible {
+                        let _ = statusline_app.emit_to(
+                            "settings",
+                            "statusline://updated",
+                            manager.list_profiles(),
+                        );
+                    }
+                });
             let statusline_startup = statusline.clone();
             std::thread::Builder::new()
                 .name("statusline-startup-sync".to_string())

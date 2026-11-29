@@ -787,6 +787,20 @@ function SettingsApp() {
   }, []);
 
   useEffect(() => {
+    const unlistenStatusLine = listen<StatusLineProfileView[]>(
+      "statusline://updated",
+      (event) => {
+        if (sessionIdRef.current !== null && Array.isArray(event.payload)) {
+          setStatusLineProfiles(event.payload);
+        }
+      },
+    );
+    return () => {
+      void unlistenStatusLine.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();

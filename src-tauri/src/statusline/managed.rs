@@ -75,8 +75,8 @@ impl ManagedSettingsLocations {
 }
 
 fn read_json_file(path: &PathBuf) -> Option<Value> {
-    let contents = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Value>(&contents).ok()
+    let bytes = fs::read(path).ok()?;
+    quotapacer_bridge_protocol::parse_json_bytes(&bytes).ok()
 }
 
 /// Checks §2.2.4 `blocked` conditions across managed settings (`managed-settings.json` and

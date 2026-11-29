@@ -1145,4 +1145,67 @@ describe("설정 창", () => {
       within(claudeCard).getByRole("button", { name: "다시 연결" }),
     ).toBeInTheDocument();
   });
+
+  it("설정 창을 연 상태에서 statusLine 수신 이벤트가 오면 마지막 수신 시각이 즉시 갱신된다", async () => {
+    const initialProfile: StatusLineProfileView = {
+      profileId: "c:/users/test/.claude/settings.json",
+      settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+      configDir: "C:\\Users\\test\\.claude",
+      status: "connected",
+      blockedReason: null,
+      decodedOriginalCommand:
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      currentCommand:
+        "C:/Users/TEST/AppData/Local/QuotaPacer/bin/quotapacer-bridge.exe statusline --chain bm9kZQ",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+    };
+    const receivedAt = 1_764_385_200;
+    const updatedProfile: StatusLineProfileView = {
+      ...initialProfile,
+      lastReceivedAt: receivedAt,
+    };
+
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve([initialProfile]);
+      }
+      return Promise.resolve();
+    });
+
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText("마지막 수신: 수신 기록 없음"),
+    ).toBeInTheDocument();
+
+    mocks.listeners.get("statusline://updated")?.({
+      payload: [updatedProfile],
+    });
+
+    const expectedTimestamp = new Intl.DateTimeFormat("ko-KR", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(receivedAt * 1_000));
+
+    expect(
+      await within(claudeCard).findByText(`마지막 수신: ${expectedTimestamp}`),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).queryByText("마지막 수신: 수신 기록 없음"),
+    ).not.toBeInTheDocument();
+  });
 });

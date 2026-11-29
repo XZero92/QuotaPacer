@@ -1,5 +1,13 @@
+pub mod json_edit;
+
+pub use json_edit::{
+    plan_statusline_connect, plan_statusline_restore, scan_root_object, ConnectEditPlan,
+    InsertedSlice, ObjectMemberSpan, ObjectSpan, RestoreAction, RestoreEditPlan, ScannedValueKind,
+    StatusLineInstallEdit,
+};
+
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -13,7 +21,112 @@ pub const BRIDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const IPC_ENDPOINT_ENV_VAR: &str = "QUOTAPACER_IPC_ENDPOINT";
 pub const BRIDGE_BINARY_STEM: &str = "quotapacer-bridge";
 
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JsonLineEnding {
+    Lf,
+    Crlf,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JsonIndent {
+    Compact,
+    Pretty(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JsonFormat {
+    pub has_bom: bool,
+    pub line_ending: JsonLineEnding,
+    pub indent: JsonIndent,
+    pub trailing_newline: bool,
+}
+
+impl JsonFormat {
+    pub fn default_pretty() -> Self {
+        Self {
+            has_bom: false,
+            line_ending: JsonLineEnding::Lf,
+            indent: JsonIndent::Pretty("  ".to_string()),
+            trailing_newline: true,
+        }
+    }
+
+    pub fn detect(raw_bytes: &[u8]) -> Self {
+        let (has_bom, body) = strip_utf8_bom(raw_bytes);
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Self {
+                has_bom,
+                ..Self::default_pretty()
+            };
+        }
+        let Ok(text) = std::str::from_utf8(body) else {
+            return Self {
+                has_bom,
+                ..Self::default_pretty()
+            };
+        };
+        let line_ending = detect_line_ending(text);
+        let trailing_newline = text.ends_with('\n');
+        let trimmed_end = text.trim_end_matches(['\r', '\n']);
+        let indent = detect_indent(trimmed_end);
+        Self {
+            has_bom,
+            line_ending,
+            indent,
+            trailing_newline,
+        }
+    }
+}
+
+pub fn strip_utf8_bom(bytes: &[u8]) -> (bool, &[u8]) {
+    if let Some(rest) = bytes.strip_prefix(UTF8_BOM) {
+        (true, rest)
+    } else {
+        (false, bytes)
+    }
+}
+
+pub fn parse_json_bytes(raw_bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    let (_, body) = strip_utf8_bom(raw_bytes);
+    serde_json::from_slice(body)
+}
+
+fn detect_line_ending(text: &str) -> JsonLineEnding {
+    let bytes = text.as_bytes();
+    if let Some(pos) = bytes.iter().position(|&byte| byte == b'\n') {
+        if pos > 0 && bytes[pos - 1] == b'\r' {
+            return JsonLineEnding::Crlf;
+        }
+    }
+    JsonLineEnding::Lf
+}
+
+fn detect_indent(trimmed_end: &str) -> JsonIndent {
+    if !trimmed_end.contains('\n') {
+        if trimmed_end.trim() == "{}" {
+            return JsonIndent::Pretty("  ".to_string());
+        }
+        return JsonIndent::Compact;
+    }
+    for line in trimmed_end.split('\n').skip(1) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indent_len = line
+            .bytes()
+            .take_while(|&byte| byte == b' ' || byte == b'\t')
+            .count();
+        if indent_len > 0 {
+            return JsonIndent::Pretty(line[..indent_len].to_string());
+        }
+    }
+    JsonIndent::Pretty("  ".to_string())
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,7 +267,7 @@ pub fn normalize_config_dir(raw: &str) -> String {
         return String::new();
     }
     let path = PathBuf::from(trimmed);
-    let resolved = fs::canonicalize(&path).unwrap_or(path);
+    let resolved = canonicalize_or_ancestor(&path);
     let mut text = resolved.to_string_lossy().replace('\\', "/");
     if let Some(stripped) = text.strip_prefix("//?/") {
         text = stripped.to_string();
@@ -170,6 +283,30 @@ pub fn normalize_config_dir(raw: &str) -> String {
     } else {
         text
     }
+}
+
+fn canonicalize_or_ancestor(path: &Path) -> PathBuf {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return resolved;
+    }
+    let mut missing_suffix = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing_suffix.push(name.to_os_string());
+        }
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(mut resolved_parent) = fs::canonicalize(parent) {
+            for component in missing_suffix.into_iter().rev() {
+                resolved_parent.push(component);
+            }
+            return resolved_parent;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
 }
 
 pub fn ipc_endpoint() -> String {
@@ -483,6 +620,8 @@ pub struct ManagedProfileRecord {
     pub last_reconnected_at: Option<i64>,
     #[serde(default)]
     pub backup_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_edit: Option<StatusLineInstallEdit>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -511,10 +650,11 @@ pub fn save_state_file(path: &Path, state: &StatusLineStateFile) -> Result<(), S
     write_file_atomically(path, contents.as_bytes())
 }
 
-/// Restores a single managed Claude `settings.json` file according to §2.2.5:
-/// - Exact match with `installed_command`: restore `original_command` (or remove `statusLine` if sink).
+/// Restores a single managed Claude `settings.json` file using surgical minimal-span edits:
+/// - Exact match with `installed_command`: restore original literal/remove inserted slice/file.
 /// - Bridge form with modified inner command: peel only QuotaPacer's bridge layer.
 /// - Nested / external / displaced: do not touch the file.
+/// - Structurally ambiguous (e.g. duplicate `statusLine` or `command` keys): refuse without writing.
 pub fn restore_managed_profile_file(
     record: &ManagedProfileRecord,
 ) -> Result<RestoreOutcome, String> {
@@ -524,56 +664,20 @@ pub fn restore_managed_profile_file(
     }
     let raw_bytes = fs::read(settings_path)
         .map_err(|error| format!("설정 파일을 읽을 수 없습니다: {error}"))?;
-    let mut root: Value = serde_json::from_slice(&raw_bytes)
-        .map_err(|error| format!("설정 JSON을 해석할 수 없습니다: {error}"))?;
-    let Some(root_obj) = root.as_object_mut() else {
+    let plan = plan_statusline_restore(&raw_bytes, Some(record))?;
+    if plan.outcome == RestoreOutcome::SkippedNotOwned {
         return Ok(RestoreOutcome::SkippedNotOwned);
-    };
-    let current_command = root_obj
-        .get("statusLine")
-        .and_then(Value::as_object)
-        .and_then(|obj| obj.get("command"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let Some(current_command) = current_command else {
-        return Ok(RestoreOutcome::SkippedNotOwned);
-    };
-
-    let (replacement, outcome) = if current_command == record.installed_command {
-        (
-            record.original_command.clone(),
-            RestoreOutcome::RestoredExact,
-        )
-    } else if let Some(parsed) = parse_bridge_command(&current_command) {
-        (
-            parsed.original_command().map(str::to_string),
-            RestoreOutcome::PeeledBridgeLayer,
-        )
-    } else {
-        return Ok(RestoreOutcome::SkippedNotOwned);
-    };
-
-    apply_statusline_restore(root_obj, replacement.as_deref());
-    let serialized = serde_json::to_string_pretty(&root)
-        .map_err(|error| format!("설정 JSON을 직렬화할 수 없습니다: {error}"))?;
-    write_file_atomically(settings_path, serialized.as_bytes())?;
-    Ok(outcome)
-}
-
-pub fn apply_statusline_restore(root_obj: &mut Map<String, Value>, replacement: Option<&str>) {
-    match replacement {
-        Some(original) if !original.trim().is_empty() => {
-            if let Some(status_line) = root_obj
-                .get_mut("statusLine")
-                .and_then(Value::as_object_mut)
-            {
-                status_line.insert("command".to_string(), Value::String(original.to_string()));
-            }
+    }
+    match plan.action {
+        RestoreAction::WriteBytes(next_bytes) => {
+            write_file_atomically(settings_path, &next_bytes)?;
         }
-        _ => {
-            root_obj.shift_remove("statusLine");
+        RestoreAction::RemoveFile => {
+            fs::remove_file(settings_path)
+                .map_err(|error| format!("생성된 설정 파일을 삭제할 수 없습니다: {error}"))?;
         }
     }
+    Ok(plan.outcome)
 }
 
 /// Executes `statusline --restore-all` (used by NSIS uninstall hook and tests).
@@ -749,5 +853,72 @@ mod tests {
         // Oversized payload
         let oversized = vec![b' '; MAX_IPC_MESSAGE_BYTES + 1];
         assert!(BridgeStatusLineMessage::from_bytes(&oversized).is_none());
+    }
+
+    #[test]
+    fn json_format_detects_and_reproduces_bom_line_endings_indent_and_trailing_newline() {
+        let cases: &[(&str, Vec<u8>, JsonFormat)] = &[
+            (
+                "2-space lf trailing",
+                b"{\n  \"a\": 1,\n  \"b\": {\n    \"c\": true\n  }\n}\n".to_vec(),
+                JsonFormat {
+                    has_bom: false,
+                    line_ending: JsonLineEnding::Lf,
+                    indent: JsonIndent::Pretty("  ".to_string()),
+                    trailing_newline: true,
+                },
+            ),
+            (
+                "2-space lf no trailing",
+                b"{\n  \"a\": 1\n}".to_vec(),
+                JsonFormat {
+                    has_bom: false,
+                    line_ending: JsonLineEnding::Lf,
+                    indent: JsonIndent::Pretty("  ".to_string()),
+                    trailing_newline: false,
+                },
+            ),
+            (
+                "4-space crlf trailing",
+                b"{\r\n    \"a\": 1,\r\n    \"b\": [\r\n        1,\r\n        2\r\n    ]\r\n}\r\n"
+                    .to_vec(),
+                JsonFormat {
+                    has_bom: false,
+                    line_ending: JsonLineEnding::Crlf,
+                    indent: JsonIndent::Pretty("    ".to_string()),
+                    trailing_newline: true,
+                },
+            ),
+            (
+                "tab indent with bom",
+                [
+                    UTF8_BOM,
+                    b"{\n\t\"a\": 1,\n\t\"b\": {\n\t\t\"c\": \"x\"\n\t}\n}\n",
+                ]
+                .concat(),
+                JsonFormat {
+                    has_bom: true,
+                    line_ending: JsonLineEnding::Lf,
+                    indent: JsonIndent::Pretty("\t".to_string()),
+                    trailing_newline: true,
+                },
+            ),
+            (
+                "compact single-line",
+                b"{\"a\":1,\"b\":\"two\"}".to_vec(),
+                JsonFormat {
+                    has_bom: false,
+                    line_ending: JsonLineEnding::Lf,
+                    indent: JsonIndent::Compact,
+                    trailing_newline: false,
+                },
+            ),
+        ];
+
+        for (label, raw, expected_format) in cases {
+            let detected = JsonFormat::detect(raw);
+            assert_eq!(&detected, expected_format, "format mismatch for {label}");
+            let _ = parse_json_bytes(raw).expect("should parse json with optional bom");
+        }
     }
 }

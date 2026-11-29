@@ -3,11 +3,12 @@ pub mod managed;
 
 use managed::{detect_blocked_reason, BlockedReason, ManagedSettingsLocations};
 use quotapacer_bridge_protocol::{
-    apply_statusline_restore, build_chain_command, build_sink_command, contains_bridge_invocation,
-    default_claude_config_dir, default_stable_bridge_path, effective_claude_config_dir,
-    format_bridge_path_for_command, load_state_file, normalize_config_dir, parse_bridge_command,
-    save_state_file, write_file_atomically, ManagedProfileRecord, StatusLineStateFile,
-    BRIDGE_BINARY_STEM, BRIDGE_VERSION,
+    build_chain_command, build_sink_command, contains_bridge_invocation, default_claude_config_dir,
+    default_stable_bridge_path, effective_claude_config_dir, format_bridge_path_for_command,
+    load_state_file, normalize_config_dir, parse_bridge_command, parse_json_bytes,
+    plan_statusline_connect, plan_statusline_restore, save_state_file, write_file_atomically,
+    ManagedProfileRecord, RestoreAction, RestoreOutcome, StatusLineStateFile, BRIDGE_BINARY_STEM,
+    BRIDGE_VERSION,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -46,6 +47,8 @@ pub struct StatusLineProfileView {
     pub last_received_at: Option<i64>,
 }
 
+type StatusLineChangeCallback = Arc<dyn Fn(&StatusLineManager) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct StatusLineManager {
     app_config_dir: PathBuf,
@@ -55,6 +58,7 @@ pub struct StatusLineManager {
     profiles_override: Option<Vec<PathBuf>>,
     last_received_by_config_dir: Arc<Mutex<HashMap<String, i64>>>,
     write_lock: Arc<Mutex<()>>,
+    on_change: Option<StatusLineChangeCallback>,
 }
 
 impl StatusLineManager {
@@ -74,6 +78,21 @@ impl StatusLineManager {
             profiles_override: None,
             last_received_by_config_dir: Arc::new(Mutex::new(HashMap::new())),
             write_lock: Arc::new(Mutex::new(())),
+            on_change: None,
+        }
+    }
+
+    pub fn with_on_change<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(&StatusLineManager) + Send + Sync + 'static,
+    {
+        self.on_change = Some(Arc::new(callback));
+        self
+    }
+
+    fn notify_changed(&self) {
+        if let Some(callback) = &self.on_change {
+            callback(self);
         }
     }
 
@@ -93,6 +112,7 @@ impl StatusLineManager {
             profiles_override: Some(profile_settings_paths),
             last_received_by_config_dir: Arc::new(Mutex::new(HashMap::new())),
             write_lock: Arc::new(Mutex::new(())),
+            on_change: None,
         }
     }
 
@@ -109,14 +129,23 @@ impl StatusLineManager {
         if key.is_empty() {
             return;
         }
-        if let Ok(mut map) = self.last_received_by_config_dir.lock() {
-            map.entry(key)
-                .and_modify(|existing| {
-                    if observed_at > *existing {
-                        *existing = observed_at;
-                    }
-                })
-                .or_insert(observed_at);
+        let updated = if let Ok(mut map) = self.last_received_by_config_dir.lock() {
+            match map.get_mut(&key) {
+                Some(existing) if observed_at > *existing => {
+                    *existing = observed_at;
+                    true
+                }
+                Some(_) => false,
+                None => {
+                    map.insert(key, observed_at);
+                    true
+                }
+            }
+        } else {
+            false
+        };
+        if updated {
+            self.notify_changed();
         }
     }
 
@@ -193,6 +222,17 @@ impl StatusLineManager {
         &self,
         settings_path: &Path,
     ) -> Result<StatusLineProfileView, String> {
+        let (view, changed) = self.disconnect_profile_locked(settings_path)?;
+        if changed {
+            self.notify_changed();
+        }
+        Ok(view)
+    }
+
+    fn disconnect_profile_locked(
+        &self,
+        settings_path: &Path,
+    ) -> Result<(StatusLineProfileView, bool), String> {
         let _guard = self
             .write_lock
             .lock()
@@ -235,47 +275,34 @@ impl StatusLineManager {
                     );
                 }
                 StatusLineStatus::Absent => {
-                    if state.profiles.remove(&profile_id).is_some() {
+                    let removed = state.profiles.remove(&profile_id).is_some();
+                    if removed {
                         save_state_file(&self.state_file_path(), &state)?;
                     }
-                    return Ok(self.diagnose_path_with_state(settings_path, &state, now));
+                    return Ok((
+                        self.diagnose_path_with_state(settings_path, &state, now),
+                        removed,
+                    ));
                 }
                 StatusLineStatus::Connected | StatusLineStatus::ConnectedStale => {
                     let Some(raw_bytes) = initial_bytes.as_ref() else {
-                        state.profiles.remove(&profile_id);
+                        let removed = state.profiles.remove(&profile_id).is_some();
                         save_state_file(&self.state_file_path(), &state)?;
-                        return Ok(self.diagnose_path_with_state(settings_path, &state, now));
+                        return Ok((
+                            self.diagnose_path_with_state(settings_path, &state, now),
+                            removed,
+                        ));
                     };
-                    let mut root: Value = serde_json::from_slice(raw_bytes)
-                        .map_err(|error| format!("설정 JSON을 해석할 수 없습니다: {error}"))?;
-                    let Some(root_obj) = root.as_object_mut() else {
-                        return Err("설정 파일 루트가 JSON 객체가 아닙니다.".to_string());
-                    };
-                    let current_command = extract_statusline_command(root_obj);
-                    let Some(current_command) = current_command else {
-                        state.profiles.remove(&profile_id);
-                        save_state_file(&self.state_file_path(), &state)?;
-                        return Ok(self.diagnose_path_with_state(settings_path, &state, now));
-                    };
-
                     let record = state.profiles.get(&profile_id);
-                    let replacement =
-                        if record.is_some_and(|rec| rec.installed_command == current_command) {
-                            record.and_then(|rec| rec.original_command.clone())
-                        } else if let Some(parsed) = parse_bridge_command(&current_command) {
-                            parsed.original_command().map(str::to_string)
-                        } else {
-                            return Err(
-                                "현재 statusLine이 QuotaPacer 형태가 아니므로 수정하지 않았습니다."
-                                    .to_string(),
-                            );
-                        };
+                    let plan = plan_statusline_restore(raw_bytes, record)?;
+                    if plan.outcome == RestoreOutcome::SkippedNotOwned {
+                        return Err(
+                            "현재 statusLine이 QuotaPacer 형태가 아니므로 수정하지 않았습니다."
+                                .to_string(),
+                        );
+                    }
 
-                    apply_statusline_restore(root_obj, replacement.as_deref());
-                    let serialized = serde_json::to_string_pretty(&root)
-                        .map_err(|error| format!("설정 JSON을 직렬화할 수 없습니다: {error}"))?;
-
-                    // Re-verify raw file bytes immediately before atomic write.
+                    // Re-verify raw file bytes immediately before atomic write/removal.
                     let latest_bytes = fs::read(settings_path).ok();
                     if latest_bytes != initial_bytes {
                         if attempt == 0 {
@@ -287,10 +314,22 @@ impl StatusLineManager {
                         );
                     }
 
-                    write_file_atomically(settings_path, serialized.as_bytes())?;
+                    match plan.action {
+                        RestoreAction::WriteBytes(next_bytes) => {
+                            write_file_atomically(settings_path, &next_bytes)?;
+                        }
+                        RestoreAction::RemoveFile => {
+                            fs::remove_file(settings_path).map_err(|error| {
+                                format!("생성된 설정 파일을 삭제할 수 없습니다: {error}")
+                            })?;
+                        }
+                    }
                     state.profiles.remove(&profile_id);
                     save_state_file(&self.state_file_path(), &state)?;
-                    return Ok(self.diagnose_path_with_state(settings_path, &state, now));
+                    return Ok((
+                        self.diagnose_path_with_state(settings_path, &state, now),
+                        true,
+                    ));
                 }
             }
         }
@@ -303,29 +342,35 @@ impl StatusLineManager {
         now: i64,
         repair_only: bool,
     ) -> Result<StatusLineProfileView, String> {
-        let _guard = self
-            .write_lock
-            .lock()
-            .map_err(|_| "statusLine 잠금을 획득할 수 없습니다.".to_string())?;
-        self.sync_stable_bridge_binary()?;
-        let bridge_cmd_path = format_bridge_path_for_command(&self.stable_bridge_path)?;
-        let profile_id = profile_key(settings_path);
-        let config_dir = settings_path
-            .parent()
-            .map(|parent| parent.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut state = load_state_file(&self.state_file_path());
+        let (view, changed) = {
+            let _guard = self
+                .write_lock
+                .lock()
+                .map_err(|_| "statusLine 잠금을 획득할 수 없습니다.".to_string())?;
+            self.sync_stable_bridge_binary()?;
+            let bridge_cmd_path = format_bridge_path_for_command(&self.stable_bridge_path)?;
+            let profile_id = profile_key(settings_path);
+            let config_dir = settings_path
+                .parent()
+                .map(|parent| parent.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut state = load_state_file(&self.state_file_path());
 
-        self.connect_profile_with_hook(
-            settings_path,
-            &profile_id,
-            &config_dir,
-            &bridge_cmd_path,
-            &mut state,
-            now,
-            repair_only,
-            None::<fn(&Path)>,
-        )
+            self.connect_profile_with_hook(
+                settings_path,
+                &profile_id,
+                &config_dir,
+                &bridge_cmd_path,
+                &mut state,
+                now,
+                repair_only,
+                None::<fn(&Path)>,
+            )?
+        };
+        if changed {
+            self.notify_changed();
+        }
+        Ok(view)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,7 +384,7 @@ impl StatusLineManager {
         now: i64,
         repair_only: bool,
         mut before_recheck_hook: Option<F>,
-    ) -> Result<StatusLineProfileView, String>
+    ) -> Result<(StatusLineProfileView, bool), String>
     where
         F: FnMut(&Path),
     {
@@ -360,19 +405,8 @@ impl StatusLineManager {
                 );
             }
             if repair_only && view.status != StatusLineStatus::ConnectedStale {
-                return Ok(view);
+                return Ok((view, false));
             }
-
-            let mut root = match initial_bytes.as_deref() {
-                Some(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => {
-                    serde_json::from_slice::<Value>(bytes)
-                        .map_err(|error| format!("설정 JSON을 해석할 수 없습니다: {error}"))?
-                }
-                _ => Value::Object(Map::new()),
-            };
-            let Some(root_obj) = root.as_object_mut() else {
-                return Err("설정 파일 루트가 JSON 객체가 아닙니다.".to_string());
-            };
 
             let original_command = match view.status {
                 StatusLineStatus::Absent => None,
@@ -390,10 +424,26 @@ impl StatusLineManager {
                 None => build_sink_command(bridge_cmd_path),
             };
 
-            apply_statusline_connect(root_obj, &installed_command);
+            let existing_record = state.profiles.get(profile_id).cloned();
+            let preserve_existing_edit = matches!(
+                view.status,
+                StatusLineStatus::Connected | StatusLineStatus::ConnectedStale
+            )
+            .then(|| {
+                existing_record
+                    .as_ref()
+                    .and_then(|rec| rec.install_edit.as_ref())
+            })
+            .flatten();
+
+            // Plan surgical minimal-span edit before creating any backup so rejected writes leave no side effects.
+            let plan = plan_statusline_connect(
+                initial_bytes.as_deref(),
+                &installed_command,
+                preserve_existing_edit,
+            )?;
 
             // Create backup before the very first write for this profile.
-            let existing_record = state.profiles.get(profile_id).cloned();
             let backup_path = if let Some(existing_backup) = existing_record
                 .as_ref()
                 .and_then(|rec| rec.backup_path.clone())
@@ -409,9 +459,6 @@ impl StatusLineManager {
             } else {
                 None
             };
-
-            let serialized = serde_json::to_string_pretty(&root)
-                .map_err(|error| format!("설정 JSON을 직렬화할 수 없습니다: {error}"))?;
 
             if attempt == 0 {
                 if let Some(hook) = before_recheck_hook.as_mut() {
@@ -431,7 +478,7 @@ impl StatusLineManager {
                 );
             }
 
-            write_file_atomically(settings_path, serialized.as_bytes())?;
+            write_file_atomically(settings_path, &plan.next_bytes)?;
 
             let last_reconnected_at = if view.status == StatusLineStatus::Displaced {
                 Some(now)
@@ -450,10 +497,14 @@ impl StatusLineManager {
                     connected_at: now,
                     last_reconnected_at,
                     backup_path,
+                    install_edit: Some(plan.install_edit),
                 },
             );
             save_state_file(&self.state_file_path(), state)?;
-            return Ok(self.diagnose_path_with_state(settings_path, state, now));
+            return Ok((
+                self.diagnose_path_with_state(settings_path, state, now),
+                true,
+            ));
         }
 
         Err("설정 파일이 동시에 변경되어 연결을 완료하지 못했습니다.".to_string())
@@ -481,7 +532,7 @@ impl StatusLineManager {
             .parent()
             .map(|parent| parent.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let parsed = raw_bytes.and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+        let parsed = raw_bytes.and_then(|bytes| parse_json_bytes(bytes).ok());
         let current_command = parsed
             .as_ref()
             .and_then(Value::as_object)
@@ -647,29 +698,6 @@ impl StatusLineManager {
             }
         }
         None
-    }
-}
-
-fn apply_statusline_connect(root_obj: &mut Map<String, Value>, installed_command: &str) {
-    if let Some(status_line) = root_obj
-        .get_mut("statusLine")
-        .and_then(Value::as_object_mut)
-    {
-        if !status_line.contains_key("type") {
-            status_line.insert("type".to_string(), Value::String("command".to_string()));
-        }
-        status_line.insert(
-            "command".to_string(),
-            Value::String(installed_command.to_string()),
-        );
-    } else {
-        let mut obj = Map::new();
-        obj.insert("type".to_string(), Value::String("command".to_string()));
-        obj.insert(
-            "command".to_string(),
-            Value::String(installed_command.to_string()),
-        );
-        root_obj.insert("statusLine".to_string(), Value::Object(obj));
     }
 }
 
@@ -932,7 +960,7 @@ mod tests {
         let mut state = load_state_file(&manager.state_file_path());
 
         // Simulate concurrent writer changing the external command right before our atomic write.
-        let view = manager
+        let (view, changed) = manager
             .connect_profile_with_hook(
                 &settings_path,
                 &profile_id,
@@ -950,6 +978,7 @@ mod tests {
                 }),
             )
             .unwrap();
+        assert!(changed);
         assert_eq!(view.status, StatusLineStatus::Connected);
         assert_eq!(
             view.decoded_original_command.as_deref(),
@@ -1089,6 +1118,626 @@ mod tests {
         assert_eq!(after.decoded_original_command.as_deref(), Some("my-cmd"));
         let expected_bridge = format_bridge_path_for_command(&stable_bridge).unwrap();
         assert!(after.current_command.unwrap().starts_with(&expected_bridge));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn connect_and_disconnect_or_restore_all_round_trip_is_byte_identical_for_all_fixtures() {
+        const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
+        let realistic_user_fixture = concat!(
+            "{\n",
+            "  \"hooks\": {\n",
+            "    \"PreToolUse\": [\n",
+            "      {\n",
+            "        \"matcher\": \"Bash\",\n",
+            "        \"hooks\": [\n",
+            "          {\n",
+            "            \"type\": \"command\",\n",
+            "            \"command\": \"node C:/Users/dev/.orca/pre-hook.js\"\n",
+            "          }\n",
+            "        ]\n",
+            "      }\n",
+            "    ],\n",
+            "    \"Stop\": [\n",
+            "      {\n",
+            "        \"hooks\": [\n",
+            "          {\n",
+            "            \"type\": \"command\",\n",
+            "            \"command\": \"node C:/Users/dev/.orca/stop-hook.js\"\n",
+            "          }\n",
+            "        ]\n",
+            "      }\n",
+            "    ]\n",
+            "  },\n",
+            "  \"statusLine\": {\n",
+            "    \"type\": \"command\",\n",
+            "    \"command\": \"node C:/Users/dev/.orca/claude-statusline.js\"\n",
+            "  },\n",
+            "  \"autoUpdatesChannel\": \"latest\",\n",
+            "  \"tui\": {\n",
+            "    \"compact\": false\n",
+            "  },\n",
+            "  \"skipDangerousModePermissionPrompt\": true,\n",
+            "  \"theme\": \"dark\",\n",
+            "  \"modelSettings\": {\n",
+            "    \"defaultModel\": \"claude-opus-4-1\"\n",
+            "  }\n",
+            "}\n"
+        );
+
+        let fixtures: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "trailing-lf",
+                b"{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node status.js\"\n  }\n}\n".to_vec(),
+            ),
+            (
+                "no-trailing-lf",
+                b"{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node status.js\"\n  }\n}".to_vec(),
+            ),
+            (
+                "crlf-trailing",
+                b"{\r\n  \"theme\": \"dark\",\r\n  \"statusLine\": {\r\n    \"type\": \"command\",\r\n    \"command\": \"node status.js\"\r\n  }\r\n}\r\n".to_vec(),
+            ),
+            (
+                "crlf-no-trailing",
+                b"{\r\n  \"theme\": \"dark\",\r\n  \"statusLine\": {\r\n    \"type\": \"command\",\r\n    \"command\": \"node status.js\"\r\n  }\r\n}".to_vec(),
+            ),
+            (
+                "indent-4-spaces",
+                b"{\n    \"theme\": \"dark\",\n    \"statusLine\": {\n        \"type\": \"command\",\n        \"command\": \"node status.js\"\n    }\n}\n".to_vec(),
+            ),
+            (
+                "indent-tab",
+                b"{\n\t\"theme\": \"dark\",\n\t\"statusLine\": {\n\t\t\"type\": \"command\",\n\t\t\"command\": \"node status.js\"\n\t}\n}\n".to_vec(),
+            ),
+            (
+                "utf8-bom-lf",
+                [
+                    UTF8_BOM,
+                    b"{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node status.js\"\n  }\n}\n",
+                ]
+                .concat(),
+            ),
+            (
+                "utf8-bom-crlf-4-spaces",
+                [
+                    UTF8_BOM,
+                    b"{\r\n    \"theme\": \"dark\",\r\n    \"statusLine\": {\r\n        \"type\": \"command\",\r\n        \"command\": \"node status.js\"\r\n    }\r\n}\r\n",
+                ]
+                .concat(),
+            ),
+            (
+                "sink-absent-trailing-lf",
+                b"{\n  \"theme\": \"dark\",\n  \"modelSettings\": {\n    \"default\": \"sonnet\"\n  }\n}\n".to_vec(),
+            ),
+            (
+                "realistic-user-structure",
+                realistic_user_fixture.as_bytes().to_vec(),
+            ),
+        ];
+
+        for (label, original_bytes) in fixtures {
+            let (root, settings_path, _stable_bridge, _managed, manager) =
+                setup_test_env(&format!("roundtrip-{label}"));
+
+            // 1. Connect -> Disconnect round-trip must be byte-for-byte identical.
+            fs::write(&settings_path, &original_bytes).unwrap();
+            let connected = manager.connect_profile(&settings_path).unwrap();
+            assert_eq!(connected.status, StatusLineStatus::Connected, "{label}");
+
+            let connected_bytes = fs::read(&settings_path).unwrap();
+            assert_ne!(
+                connected_bytes, original_bytes,
+                "{label}: connected file should differ from original"
+            );
+            assert_eq!(
+                connected_bytes.starts_with(UTF8_BOM),
+                original_bytes.starts_with(UTF8_BOM),
+                "{label}: BOM should be preserved while connected"
+            );
+            assert_eq!(
+                connected_bytes.ends_with(b"\n"),
+                original_bytes.ends_with(b"\n"),
+                "{label}: trailing newline should be preserved while connected"
+            );
+
+            manager.disconnect_profile(&settings_path).unwrap();
+            let after_disconnect = fs::read(&settings_path).unwrap();
+            assert_eq!(
+                after_disconnect, original_bytes,
+                "{label}: disconnect result must be byte-identical to original"
+            );
+
+            // 2. Connect -> `--restore-all` round-trip must also be byte-for-byte identical.
+            let connected_again = manager.connect_profile(&settings_path).unwrap();
+            assert_eq!(
+                connected_again.status,
+                StatusLineStatus::Connected,
+                "{label}"
+            );
+            let (restored, skipped) = quotapacer_bridge_protocol::restore_all_managed_profiles(
+                &manager.state_file_path(),
+            )
+            .unwrap();
+            assert_eq!((restored, skipped), (1, 0), "{label}: restore-all count");
+            let after_restore_all = fs::read(&settings_path).unwrap();
+            assert_eq!(
+                after_restore_all, original_bytes,
+                "{label}: --restore-all result must be byte-identical to original"
+            );
+
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn startup_stale_repair_preserves_formatting_conventions() {
+        const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+        let (root, settings_path, _stable_bridge, _managed, manager) =
+            setup_test_env("stale-format");
+        let original = [
+            UTF8_BOM,
+            b"{\r\n    \"theme\": \"dark\",\r\n    \"statusLine\": {\r\n        \"type\": \"command\",\r\n        \"command\": \"my-cmd\"\r\n    }\r\n}\r\n",
+        ]
+        .concat();
+        fs::write(&settings_path, &original).unwrap();
+        manager.connect_profile(&settings_path).unwrap();
+
+        // Replace with a stale bridge path using the same formatting.
+        let stale_cmd = build_chain_command("C:/OldInstall/quotapacer-bridge.exe", "my-cmd");
+        let stale_content = [
+            UTF8_BOM,
+            format!(
+                "{{\r\n    \"theme\": \"dark\",\r\n    \"statusLine\": {{\r\n        \"type\": \"command\",\r\n        \"command\": \"{stale_cmd}\"\r\n    }}\r\n}}\r\n"
+            )
+            .as_bytes(),
+        ]
+        .concat();
+        fs::write(&settings_path, &stale_content).unwrap();
+
+        manager.startup_sync_and_repair();
+        assert_eq!(
+            manager.list_profiles()[0].status,
+            StatusLineStatus::Connected
+        );
+
+        manager.disconnect_profile(&settings_path).unwrap();
+        assert_eq!(fs::read(&settings_path).unwrap(), original);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn disconnect_and_restore_all_preserve_mid_session_edits_while_peeling_only_bridge() {
+        let (root, settings_path, _stable_bridge, _managed, manager) =
+            setup_test_env("mid-session-edits");
+        let original = concat!(
+            "{\n",
+            "  \"hooks\": {\n",
+            "    \"Stop\": []\n",
+            "  },\n",
+            "  \"statusLine\": {\n",
+            "    \"type\": \"command\",\n",
+            "    \"command\": \"node orca-statusline.js\"\n",
+            "  },\n",
+            "  \"theme\": \"dark\"\n",
+            "}\n"
+        );
+        fs::write(&settings_path, original).unwrap();
+        manager.connect_profile(&settings_path).unwrap();
+
+        // Another tool/user edits `theme` and adds `modelSettings` while connected.
+        let connected_text = fs::read_to_string(&settings_path).unwrap();
+        let mid_text = connected_text.replace(
+            "  \"theme\": \"dark\"\n",
+            "  \"theme\": \"light\",\n  \"modelSettings\": {\"default\": \"sonnet\"}\n",
+        );
+        fs::write(&settings_path, &mid_text).unwrap();
+
+        manager.disconnect_profile(&settings_path).unwrap();
+        let after_disconnect_bytes = fs::read(&settings_path).unwrap();
+        assert!(after_disconnect_bytes.ends_with(b"\n"));
+        // Irregular single-line `modelSettings` formatting must remain untouched!
+        let after_disconnect_str = String::from_utf8(after_disconnect_bytes.clone()).unwrap();
+        assert!(after_disconnect_str.contains("\"modelSettings\": {\"default\": \"sonnet\"}"));
+        let after_disconnect = parse_json_bytes(&after_disconnect_bytes).unwrap();
+        assert_eq!(
+            after_disconnect["statusLine"]["command"],
+            "node orca-statusline.js"
+        );
+        assert_eq!(after_disconnect["theme"], "light");
+        assert_eq!(after_disconnect["modelSettings"]["default"], "sonnet");
+        let keys: Vec<&String> = after_disconnect.as_object().unwrap().keys().collect();
+        assert_eq!(keys, vec!["hooks", "statusLine", "theme", "modelSettings"]);
+
+        // Reconnect, edit again, and verify `--restore-all` preserves the edit while peeling our layer.
+        manager.connect_profile(&settings_path).unwrap();
+        let connected_text2 = fs::read_to_string(&settings_path).unwrap();
+        let mid_text2 = connected_text2.replace("\"theme\": \"light\"", "\"theme\": \"solarized\"");
+        fs::write(&settings_path, &mid_text2).unwrap();
+
+        let (restored, skipped) =
+            quotapacer_bridge_protocol::restore_all_managed_profiles(&manager.state_file_path())
+                .unwrap();
+        assert_eq!((restored, skipped), (1, 0));
+        let after_restore_str = fs::read_to_string(&settings_path).unwrap();
+        assert!(after_restore_str.contains("\"modelSettings\": {\"default\": \"sonnet\"}"));
+        let after_restore = parse_json_bytes(after_restore_str.as_bytes()).unwrap();
+        assert_eq!(
+            after_restore["statusLine"]["command"],
+            "node orca-statusline.js"
+        );
+        assert_eq!(after_restore["theme"], "solarized");
+        assert_eq!(after_restore["modelSettings"]["default"], "sonnet");
+
+        // Also test mid-session edits on `--sink` (inserted member) when keys before `statusLine` grow!
+        let sink_path = root.join("claude").join("sink-mid-edit.json");
+        let sink_original =
+            "{\n  \"allow\": [\"Read\", \"Bash(git:*)\"],\n\n  \"theme\":\"dark\"\n}\n";
+        fs::write(&sink_path, sink_original).unwrap();
+        manager.connect_profile(&sink_path).unwrap();
+        let sink_connected = fs::read_to_string(&sink_path).unwrap();
+        let sink_mid = sink_connected.replace(
+            "\"theme\":\"dark\"",
+            "\"theme\":\"solarized-dark\",\n  \"extra\": [1, 2, 3]",
+        );
+        fs::write(&sink_path, &sink_mid).unwrap();
+        manager.disconnect_profile(&sink_path).unwrap();
+        let sink_after = fs::read_to_string(&sink_path).unwrap();
+        assert!(sink_after.contains("\"allow\": [\"Read\", \"Bash(git:*)\"]"));
+        assert!(sink_after.contains("\"extra\": [1, 2, 3]"));
+        let sink_parsed = parse_json_bytes(sink_after.as_bytes()).unwrap();
+        assert!(sink_parsed.get("statusLine").is_none());
+        assert_eq!(sink_parsed["theme"], "solarized-dark");
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn common_prefix_suffix_len(a: &[u8], b: &[u8]) -> (usize, usize) {
+        let prefix = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+        let rem_a = &a[prefix..];
+        let rem_b = &b[prefix..];
+        let suffix = rem_a
+            .iter()
+            .rev()
+            .zip(rem_b.iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        (prefix, suffix)
+    }
+
+    #[test]
+    fn irregular_fixtures_preserve_locality_and_round_trip_byte_identically() {
+        let irregular_fixtures: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "single-line-array-and-blank-lines",
+                concat!(
+                    "{\n",
+                    "  \"permissions\": {\n",
+                    "    \"allow\": [\"Read\", \"Bash(git:*)\"]\n",
+                    "  },\n",
+                    "\n",
+                    "  \"statusLine\": {\n",
+                    "    \"type\": \"command\",\n",
+                    "    \"command\": \"node orca.js\"\n",
+                    "  },\n",
+                    "\n",
+                    "  \"tui\": {\"compact\": false, \"fps\": 60}\n",
+                    "}\n"
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            (
+                "no-space-after-colon-and-inline-object",
+                concat!(
+                    "{\n",
+                    "  \"allow\":[\"Read\",\"Bash(git:*)\"],\n",
+                    "  \"statusLine\":{\"type\":\"command\",\"command\":\"node orca.js\",\"padding\":4,\"refreshInterval\":10},\n",
+                    "  \"tui\":{\"compact\":false}\n",
+                    "}\n"
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            (
+                "mixed-indentation",
+                concat!(
+                    "{\n",
+                    "  \"hooks\": {\n",
+                    "      \"Stop\": [{\"type\": \"command\", \"command\": \"echo ok\"}]\n",
+                    "  },\n",
+                    "\t\"statusLine\": {\n",
+                    "\t    \"type\": \"command\",\n",
+                    "\t    \"command\": \"node mixed.js\",\n",
+                    "\t    \"padding\": 2,\n",
+                    "\t    \"refreshInterval\": 5\n",
+                    "\t},\n",
+                    "    \"theme\": \"dark\"\n",
+                    "}\n"
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+            (
+                "long-single-line-json-chain",
+                br#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"node hook.js"}]}]},"allow":["Read","Bash(git:*)"],"statusLine":{"type":"command","command":"node status.js","padding":1,"refreshInterval":5},"autoUpdatesChannel":"latest","tui":{"compact":true},"theme":"dark"}"#
+                    .to_vec(),
+            ),
+            (
+                "long-single-line-json-sink",
+                br#"{"hooks":{"PreToolUse":[{"matcher":"Bash"}]},"allow":["Read","Bash(git:*)"],"tui":{"compact":true},"theme":"dark"}"#
+                    .to_vec(),
+            ),
+            (
+                "statusline-first-member",
+                b"{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node first.js\"\n  },\n  \"theme\": \"dark\"\n}\n"
+                    .to_vec(),
+            ),
+            (
+                "statusline-last-member",
+                b"{\n  \"theme\": \"dark\",\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node last.js\"\n  }\n}\n"
+                    .to_vec(),
+            ),
+            (
+                "statusline-only-member",
+                b"{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node only.js\"\n  }\n}\n"
+                    .to_vec(),
+            ),
+            (
+                "statusline-empty-command-string",
+                b"{\n  \"allow\": [\"Read\"],\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"\",\n    \"padding\": 3\n  }\n}\n"
+                    .to_vec(),
+            ),
+            (
+                "statusline-missing-command-key",
+                b"{\n  \"allow\": [\"Read\"],\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"padding\": 3,\n    \"refreshInterval\": 5\n  }\n}\n"
+                    .to_vec(),
+            ),
+            (
+                "statusline-empty-object",
+                b"{\n  \"allow\": [\"Read\"],\n  \"statusLine\": {}\n}\n".to_vec(),
+            ),
+            ("empty-root-object-single-line", b"{}".to_vec()),
+            ("empty-root-object-multiline", b"{\n}\n".to_vec()),
+            (
+                "sink-into-irregular-no-space-colon",
+                b"{\n  \"allow\":[\"Read\",\"Bash(git:*)\"],\n\n  \"theme\":\"dark\"\n}\n".to_vec(),
+            ),
+        ];
+
+        for (label, original_bytes) in irregular_fixtures {
+            let (root, settings_path, _stable_bridge, _managed, manager) =
+                setup_test_env(&format!("irregular-{label}"));
+            fs::write(&settings_path, &original_bytes).unwrap();
+
+            // Check whether `statusLine.command` already existed before connect.
+            let pre_scan = quotapacer_bridge_protocol::scan_root_object(&original_bytes).unwrap();
+            let existing_cmd_span = pre_scan
+                .members
+                .iter()
+                .find(|m| m.key == "statusLine")
+                .and_then(|m| match &m.value_kind {
+                    quotapacer_bridge_protocol::ScannedValueKind::Object(sl) => sl
+                        .members
+                        .iter()
+                        .find(|c| c.key == "command")
+                        .map(|c| c.value_span.clone()),
+                    _ => None,
+                });
+
+            let connected = manager.connect_profile(&settings_path).unwrap();
+            assert_eq!(connected.status, StatusLineStatus::Connected, "{label}");
+            let connected_bytes = fs::read(&settings_path).unwrap();
+
+            // Verify strict edit locality!
+            let (prefix, suffix) = common_prefix_suffix_len(&original_bytes, &connected_bytes);
+            if let Some(cmd_span) = existing_cmd_span {
+                assert!(
+                    prefix >= cmd_span.start,
+                    "{label}: bytes before command literal changed (prefix={prefix}, start={})",
+                    cmd_span.start
+                );
+                assert!(
+                    original_bytes.len() - suffix <= cmd_span.end,
+                    "{label}: bytes after command literal changed (end={}, changed_end={})",
+                    cmd_span.end,
+                    original_bytes.len() - suffix
+                );
+            } else {
+                assert_eq!(
+                    prefix + suffix,
+                    original_bytes.len(),
+                    "{label}: insertion modified existing bytes (prefix={prefix}, suffix={suffix}, orig_len={})",
+                    original_bytes.len()
+                );
+            }
+
+            // Connect -> Disconnect round-trip must be byte-identical.
+            manager.disconnect_profile(&settings_path).unwrap();
+            assert_eq!(
+                fs::read(&settings_path).unwrap(),
+                original_bytes,
+                "{label}: disconnect must be byte-identical"
+            );
+
+            // Connect -> `--restore-all` round-trip must be byte-identical.
+            manager.connect_profile(&settings_path).unwrap();
+            let (restored, skipped) = quotapacer_bridge_protocol::restore_all_managed_profiles(
+                &manager.state_file_path(),
+            )
+            .unwrap();
+            assert_eq!((restored, skipped), (1, 0), "{label}: restore-all count");
+            assert_eq!(
+                fs::read(&settings_path).unwrap(),
+                original_bytes,
+                "{label}: --restore-all must be byte-identical"
+            );
+
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn missing_file_connect_and_disconnect_or_restore_all_restores_missing_state() {
+        let (root, settings_path, _stable_bridge, _managed, manager) =
+            setup_test_env("missing-file");
+        assert!(!settings_path.exists());
+
+        // Connect creates the file, disconnect deletes it when untouched.
+        let connected = manager.connect_profile(&settings_path).unwrap();
+        assert_eq!(connected.status, StatusLineStatus::Connected);
+        assert!(settings_path.exists());
+
+        let disconnected = manager.disconnect_profile(&settings_path).unwrap();
+        assert_eq!(disconnected.status, StatusLineStatus::Absent);
+        assert!(!settings_path.exists());
+
+        // Same for `--restore-all`.
+        manager.connect_profile(&settings_path).unwrap();
+        assert!(settings_path.exists());
+        let (restored, skipped) =
+            quotapacer_bridge_protocol::restore_all_managed_profiles(&manager.state_file_path())
+                .unwrap();
+        assert_eq!((restored, skipped), (1, 0));
+        assert!(!settings_path.exists());
+
+        // If another key was added while connected, disconnect must NOT delete the file!
+        manager.connect_profile(&settings_path).unwrap();
+        let created = fs::read_to_string(&settings_path).unwrap();
+        let with_theme = created.replace(
+            "{\n  \"statusLine\"",
+            "{\n  \"theme\": \"dark\",\n  \"statusLine\"",
+        );
+        fs::write(&settings_path, &with_theme).unwrap();
+        manager.disconnect_profile(&settings_path).unwrap();
+        assert!(settings_path.exists());
+        let parsed = parse_json_bytes(&fs::read(&settings_path).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert!(parsed.get("statusLine").is_none());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn escapes_quotes_backslashes_and_unicode_round_trip_accurately() {
+        let (root, settings_path, _stable_bridge, _managed, manager) = setup_test_env("escapes");
+        let original_cmd = r#"FOO="a b" node "C:\Program Files\My Tool\상태바.js" --icon=🔥 && echo "ok" | tr a-z A-Z"#;
+        let encoded_orig = serde_json::to_string(original_cmd).unwrap();
+        let original_file = format!(
+            "{{\n  \"allow\": [\"Read\", \"Bash(git:*)\"],\n  \"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": {encoded_orig}\n  }}\n}}\n"
+        );
+        fs::write(&settings_path, &original_file).unwrap();
+
+        let connected = manager.connect_profile(&settings_path).unwrap();
+        assert_eq!(connected.status, StatusLineStatus::Connected);
+        assert_eq!(
+            connected.decoded_original_command.as_deref(),
+            Some(original_cmd)
+        );
+
+        manager.disconnect_profile(&settings_path).unwrap();
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), original_file);
+
+        // Also verify `--restore-all`.
+        manager.connect_profile(&settings_path).unwrap();
+        let (restored, skipped) =
+            quotapacer_bridge_protocol::restore_all_managed_profiles(&manager.state_file_path())
+                .unwrap();
+        assert_eq!((restored, skipped), (1, 0));
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), original_file);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn refuses_ambiguous_duplicate_statusline_and_invalid_structures_without_modifying_file() {
+        let (root, settings_path, _stable_bridge, _managed, manager) = setup_test_env("refuse");
+
+        let duplicate_root = concat!(
+            "{\n",
+            "  \"statusLine\": {\n",
+            "    \"type\": \"command\",\n",
+            "    \"command\": \"node first.js\"\n",
+            "  },\n",
+            "  \"statusLine\": {\n",
+            "    \"type\": \"command\",\n",
+            "    \"command\": \"node second.js\"\n",
+            "  }\n",
+            "}\n"
+        );
+        fs::write(&settings_path, duplicate_root).unwrap();
+        let err = manager.connect_profile(&settings_path).unwrap_err();
+        assert!(err.contains("중복된 statusLine"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), duplicate_root);
+        // No backup should be created when connect is refused.
+        assert!(!manager.backups_dir().exists());
+
+        let non_object_sl = "{\n  \"statusLine\": \"node raw.js\"\n}\n";
+        fs::write(&settings_path, non_object_sl).unwrap();
+        let err = manager.connect_profile(&settings_path).unwrap_err();
+        assert!(err.contains("JSON 객체가 아니"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), non_object_sl);
+
+        let non_string_cmd =
+            "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": 42\n  }\n}\n";
+        fs::write(&settings_path, non_string_cmd).unwrap();
+        let err = manager.connect_profile(&settings_path).unwrap_err();
+        assert!(err.contains("문자열이 아니"), "unexpected error: {err}");
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), non_string_cmd);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn change_notifier_fires_on_live_receive_and_connect_disconnect_without_deadlock() {
+        let (root, settings_path, _stable_bridge, _managed, base_manager) =
+            setup_test_env("on-change");
+        type RecordedEvent = (StatusLineStatus, Option<i64>);
+        let events: Arc<Mutex<Vec<RecordedEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_for_cb = events.clone();
+        let manager = base_manager.with_on_change(move |mgr| {
+            let profiles = mgr.list_profiles();
+            if let Some(first) = profiles.first() {
+                events_for_cb
+                    .lock()
+                    .unwrap()
+                    .push((first.status, first.last_received_at));
+            }
+        });
+
+        fs::write(
+            &settings_path,
+            "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"node orca.js\"\n  }\n}\n",
+        )
+        .unwrap();
+
+        manager.connect_profile(&settings_path).unwrap();
+        let claude_dir = settings_path
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        manager.record_live_received(&claude_dir, 1_764_385_200);
+        // Same or older timestamp must not emit duplicate notifications.
+        manager.record_live_received(&claude_dir, 1_764_385_200);
+        manager.record_live_received(&claude_dir, 1_764_385_100);
+        // Newer timestamp emits again.
+        manager.record_live_received(&claude_dir, 1_764_385_260);
+        manager.disconnect_profile(&settings_path).unwrap();
+
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                (StatusLineStatus::Connected, None),
+                (StatusLineStatus::Connected, Some(1_764_385_200)),
+                (StatusLineStatus::Connected, Some(1_764_385_260)),
+                (StatusLineStatus::External, Some(1_764_385_260)),
+            ]
+        );
 
         let _ = fs::remove_dir_all(root);
     }
