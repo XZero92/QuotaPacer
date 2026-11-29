@@ -275,8 +275,11 @@ fn unix_timestamp() -> i64 {
 }
 
 pub fn classify_shell_executable(path: &Path) -> Option<ShellInvocation> {
-    let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
-    match stem.as_str() {
+    let raw = path.to_str()?;
+    let file_name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
         "bash" | "sh" | "zsh" | "dash" | "ash" | "ksh" => Some(ShellInvocation::Posix(path.into())),
         "powershell" | "pwsh" => Some(ShellInvocation::PowerShell(path.into())),
         _ => None,
@@ -497,10 +500,15 @@ extern "C" fn forward_cancel_signal(sig: libc::c_int) {
 #[cfg(unix)]
 fn install_unix_child_pre_exec(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the child into its own process group.
+    // SAFETY: `setpgid(0, 0)` (and `prctl(PR_SET_PDEATHSIG)` on Linux) are async-signal-safe
+    // and isolate the child into its own process group for cancellation propagation.
     unsafe {
         cmd.pre_exec(|| {
             libc::setpgid(0, 0);
+            #[cfg(target_os = "linux")]
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            }
             Ok(())
         });
     }
@@ -787,6 +795,14 @@ mod tests {
     #[test]
     fn classifies_posix_and_powershell_executables() {
         assert!(matches!(
+            classify_shell_executable(Path::new("/bin/bash")),
+            Some(ShellInvocation::Posix(_))
+        ));
+        assert!(matches!(
+            classify_shell_executable(Path::new("/bin/zsh")),
+            Some(ShellInvocation::Posix(_))
+        ));
+        assert!(matches!(
             classify_shell_executable(Path::new(r"C:\Program Files\Git\bin\bash.exe")),
             Some(ShellInvocation::Posix(_))
         ));
@@ -801,6 +817,7 @@ mod tests {
             Some(ShellInvocation::PowerShell(_))
         ));
         assert!(classify_shell_executable(Path::new("claude.exe")).is_none());
+        assert!(classify_shell_executable(Path::new("/usr/local/bin/claude")).is_none());
     }
 
     #[test]
@@ -1045,9 +1062,25 @@ mod tests {
         let pid = child_pid.expect("child sleeper never wrote its PID");
         assert!(is_pid_running(pid));
 
-        let _ = bridge.kill();
+        #[cfg(windows)]
+        {
+            let _ = bridge.kill();
+        }
+        #[cfg(unix)]
+        {
+            // On Unix, `Child::kill()` sends uncatchable SIGKILL; real cancellation uses SIGTERM,
+            // which the bridge catches and propagates to the child process group (`-pgid`).
+            unsafe {
+                libc::kill(bridge.id() as libc::pid_t, libc::SIGTERM);
+            }
+        }
         let _ = bridge.wait();
-        thread::sleep(Duration::from_millis(400));
+        for _ in 0..40 {
+            if !is_pid_running(pid) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         assert!(
             !is_pid_running(pid),
             "child process {pid} survived bridge cancellation"
