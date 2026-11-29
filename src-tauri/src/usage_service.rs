@@ -1,0 +1,773 @@
+use crate::pace::PaceService;
+use crate::provider::codex::CodexAdapter;
+use crate::provider::{
+    ProviderAdapter, ProviderCommand, ProviderRunContext, ProviderUpdate, ProviderUpdateKind,
+};
+use crate::settings::SettingsStore;
+use crate::usage::{
+    ConnectionState, LegacyUsageViewState, ProviderId, ProviderUsageState, UsageViewState,
+};
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use tauri::{AppHandle, Emitter};
+
+struct ProviderSlot {
+    config_generation: u64,
+    last_revision: u64,
+    state: ProviderUsageState,
+}
+
+pub struct UsageAggregator {
+    revision: u64,
+    order: Vec<ProviderId>,
+    slots: HashMap<ProviderId, ProviderSlot>,
+}
+
+impl UsageAggregator {
+    pub fn new(providers: Vec<(ProviderId, bool)>) -> Self {
+        let mut order = Vec::with_capacity(providers.len());
+        let mut slots = HashMap::with_capacity(providers.len());
+        for (provider, enabled) in providers {
+            order.push(provider);
+            let state = if enabled {
+                ProviderUsageState::starting(provider)
+            } else {
+                ProviderUsageState::disabled(provider)
+            };
+            slots.insert(
+                provider,
+                ProviderSlot {
+                    config_generation: 0,
+                    last_revision: 0,
+                    state,
+                },
+            );
+        }
+        Self {
+            revision: 0,
+            order,
+            slots,
+        }
+    }
+
+    pub fn activate_generation(&mut self, provider: ProviderId, enabled: bool) -> u64 {
+        let slot = self.slots.entry(provider).or_insert_with(|| {
+            self.order.push(provider);
+            ProviderSlot {
+                config_generation: 0,
+                last_revision: 0,
+                state: ProviderUsageState::disabled(provider),
+            }
+        });
+        slot.config_generation = slot.config_generation.saturating_add(1);
+        slot.last_revision = 0;
+        if enabled {
+            if slot.state.enabled {
+                slot.state.connection = ConnectionState::Starting;
+                slot.state.error_message = None;
+            } else {
+                slot.state = ProviderUsageState::starting(provider);
+            }
+        } else {
+            slot.state = ProviderUsageState::disabled(provider);
+        }
+        self.revision = self.revision.saturating_add(1);
+        slot.config_generation
+    }
+
+    pub fn apply_update(&mut self, update: ProviderUpdate) -> Option<UsageViewState> {
+        let slot = self.slots.get_mut(&update.provider)?;
+        if update.config_generation != slot.config_generation {
+            return None;
+        }
+        if update.revision <= slot.last_revision {
+            return None;
+        }
+        slot.last_revision = update.revision;
+        match update.kind {
+            ProviderUpdateKind::Connecting => {
+                slot.state.connection = ConnectionState::Starting;
+                slot.state.error_message = None;
+            }
+            ProviderUpdateKind::Snapshot {
+                windows,
+                fallback_active,
+                featured_window_id,
+                observed_at,
+                warning,
+            } => {
+                slot.state = ProviderUsageState::successful(
+                    update.provider,
+                    windows,
+                    fallback_active,
+                    featured_window_id,
+                    observed_at,
+                    warning,
+                );
+            }
+            ProviderUpdateKind::Failure(failure) => {
+                slot.state = ProviderUsageState::failure_from(
+                    &slot.state,
+                    failure.connection,
+                    failure.message,
+                );
+            }
+        }
+        self.revision = self.revision.saturating_add(1);
+        Some(self.snapshot())
+    }
+
+    pub fn snapshot(&self) -> UsageViewState {
+        let providers = self
+            .order
+            .iter()
+            .filter_map(|id| self.slots.get(id).map(|slot| slot.state.clone()))
+            .collect();
+        UsageViewState {
+            revision: self.revision,
+            providers,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct UsageService {
+    state: Arc<Mutex<UsageViewState>>,
+    events: Sender<AggregatorEvent>,
+}
+
+enum ServiceCommand {
+    Refresh,
+    ConfigChanged(ProviderId),
+    Shutdown,
+}
+
+enum AggregatorEvent {
+    Command(ServiceCommand),
+    Update(ProviderUpdate),
+}
+
+impl UsageService {
+    pub fn start(app: AppHandle, settings: SettingsStore, pace: PaceService) -> Self {
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        let codex: Arc<dyn ProviderAdapter> = Arc::new(CodexAdapter);
+        adapters.insert(codex.id(), codex);
+
+        let (events, receiver) = mpsc::channel();
+        let core = AggregatorCore::new(settings, adapters, events.clone());
+        let state = Arc::new(Mutex::new(core.snapshot()));
+
+        let runtime = AggregatorRuntime {
+            app,
+            pace,
+            core,
+            shared_state: state.clone(),
+        };
+
+        thread::Builder::new()
+            .name("usage-aggregator".to_string())
+            .spawn(move || runtime.run(receiver))
+            .expect("failed to start usage aggregator");
+
+        Self { state, events }
+    }
+
+    pub fn state(&self) -> UsageViewState {
+        self.state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_else(|_| UsageViewState {
+                revision: 0,
+                providers: vec![ProviderUsageState::failure_from(
+                    &ProviderUsageState::starting(ProviderId::Codex),
+                    ConnectionState::Error,
+                    "사용량 상태를 읽을 수 없습니다.",
+                )],
+            })
+    }
+
+    pub fn legacy_codex_state(&self) -> LegacyUsageViewState {
+        self.state().to_legacy_codex_view()
+    }
+
+    pub fn refresh(&self) {
+        let _ = self
+            .events
+            .send(AggregatorEvent::Command(ServiceCommand::Refresh));
+    }
+
+    pub fn config_changed(&self, provider: ProviderId) {
+        let _ = self
+            .events
+            .send(AggregatorEvent::Command(ServiceCommand::ConfigChanged(
+                provider,
+            )));
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self
+            .events
+            .send(AggregatorEvent::Command(ServiceCommand::Shutdown));
+    }
+}
+
+struct AggregatorCore {
+    settings: SettingsStore,
+    adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>>,
+    aggregator: UsageAggregator,
+    workers: HashMap<ProviderId, Sender<ProviderCommand>>,
+    event_tx: Sender<AggregatorEvent>,
+}
+
+impl AggregatorCore {
+    fn new(
+        settings: SettingsStore,
+        adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>>,
+        event_tx: Sender<AggregatorEvent>,
+    ) -> Self {
+        let initial_providers = ProviderId::ALL
+            .iter()
+            .map(|&provider| {
+                let entry = settings.provider(provider);
+                // 첫 실행 스캔이 대기 중인 등록 provider는 백그라운드 스캔 중 Starting 상태를 유지한다.
+                let initially_starting = entry.enabled
+                    || (!entry.initial_scan_completed && adapters.contains_key(&provider));
+                (provider, initially_starting)
+            })
+            .collect::<Vec<_>>();
+        Self {
+            settings,
+            adapters,
+            aggregator: UsageAggregator::new(initial_providers),
+            workers: HashMap::new(),
+            event_tx,
+        }
+    }
+
+    fn snapshot(&self) -> UsageViewState {
+        self.aggregator.snapshot()
+    }
+
+    fn run_initial_scans(&mut self) -> Vec<UsageViewState> {
+        let mut updates = Vec::new();
+        for provider in ProviderId::ALL {
+            let Some(adapter) = self.adapters.get(&provider).cloned() else {
+                continue;
+            };
+            let scan_pending = !self.settings.provider(provider).initial_scan_completed;
+            let _ = self
+                .settings
+                .ensure_initial_scan(provider, || adapter.inspect_cli(None).is_ok());
+            if scan_pending || self.settings.provider(provider).enabled {
+                updates.push(self.reconcile_provider(provider));
+            }
+        }
+        updates
+    }
+
+    fn reconcile_provider(&mut self, provider: ProviderId) -> UsageViewState {
+        if let Some(previous_worker) = self.workers.remove(&provider) {
+            let _ = previous_worker.send(ProviderCommand::Shutdown);
+        }
+
+        let enabled = self.settings.provider(provider).enabled;
+        let generation = self.aggregator.activate_generation(provider, enabled);
+        let snapshot = self.aggregator.snapshot();
+
+        if !enabled {
+            return snapshot;
+        }
+        let Some(adapter) = self.adapters.get(&provider).cloned() else {
+            return snapshot;
+        };
+
+        let executable_path = self.settings.provider_executable(provider);
+        let (command_tx, command_rx) = mpsc::channel();
+        let event_tx = self.event_tx.clone();
+        let ctx = ProviderRunContext::new(
+            provider,
+            generation,
+            executable_path,
+            command_rx,
+            move |update| event_tx.send(AggregatorEvent::Update(update)).is_ok(),
+        );
+
+        let thread_name = format!("provider-{}-worker", provider.as_str());
+        if thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || adapter.run(ctx))
+            .is_ok()
+        {
+            self.workers.insert(provider, command_tx);
+        }
+        snapshot
+    }
+
+    fn handle_refresh(&mut self) -> Option<UsageViewState> {
+        // Phase 1 호환 동작: Phase 1 UI에는 provider 켜기 스위치가 없으므로
+        // Codex가 꺼져 있을 때 사용자가 새로고침하면 Codex를 직접 켠 것으로 취급해 워커를 시작한다.
+        // Phase 2에서 provider 켜기 스위치가 추가되면 새로고침은 켜진 provider만 갱신한다.
+        if !self.settings.provider(ProviderId::Codex).enabled {
+            for (&provider, worker) in &self.workers {
+                if provider != ProviderId::Codex {
+                    let _ = worker.send(ProviderCommand::Refresh);
+                }
+            }
+            let _ = self.settings.enable_provider(ProviderId::Codex);
+            return Some(self.reconcile_provider(ProviderId::Codex));
+        }
+
+        for worker in self.workers.values() {
+            let _ = worker.send(ProviderCommand::Refresh);
+        }
+        None
+    }
+
+    fn handle_shutdown(&mut self) {
+        for worker in self.workers.values() {
+            let _ = worker.send(ProviderCommand::Shutdown);
+        }
+        self.workers.clear();
+    }
+
+    fn apply_update(&mut self, update: ProviderUpdate) -> Option<UsageViewState> {
+        self.aggregator.apply_update(update)
+    }
+}
+
+struct AggregatorRuntime {
+    app: AppHandle,
+    pace: PaceService,
+    core: AggregatorCore,
+    shared_state: Arc<Mutex<UsageViewState>>,
+}
+
+impl AggregatorRuntime {
+    fn run(mut self, receiver: Receiver<AggregatorEvent>) {
+        for state in self.core.run_initial_scans() {
+            self.publish(state);
+        }
+
+        while let Ok(event) = receiver.recv() {
+            match event {
+                AggregatorEvent::Command(ServiceCommand::Refresh) => {
+                    if let Some(next_state) = self.core.handle_refresh() {
+                        self.publish(next_state);
+                    }
+                }
+                AggregatorEvent::Command(ServiceCommand::ConfigChanged(provider)) => {
+                    let next_state = self.core.reconcile_provider(provider);
+                    self.publish(next_state);
+                }
+                AggregatorEvent::Command(ServiceCommand::Shutdown) => {
+                    self.core.handle_shutdown();
+                    break;
+                }
+                AggregatorEvent::Update(update) => {
+                    let provider_id = update.provider;
+                    let is_snapshot = matches!(update.kind, ProviderUpdateKind::Snapshot { .. });
+                    if let Some(next_state) = self.core.apply_update(update) {
+                        if is_snapshot {
+                            self.pace.process_provider(&next_state, provider_id);
+                        }
+                        self.publish(next_state);
+                    }
+                }
+            }
+        }
+    }
+
+    fn publish(&self, next_state: UsageViewState) {
+        let legacy = next_state.to_legacy_codex_view();
+        if let Ok(mut shared) = self.shared_state.lock() {
+            *shared = next_state;
+        }
+        let _ = self.app.emit("usage://state-changed", legacy);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{CliInfo, ProviderFailure};
+    use crate::usage::{namespaced_window_id, Freshness, UsageWindow, UsageWindowRole};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct FakeCodexAdapter {
+        inspect_ok: bool,
+        run_count: Arc<AtomicUsize>,
+        refresh_count: Arc<AtomicUsize>,
+        refresh_notified: Mutex<Sender<()>>,
+    }
+
+    impl FakeCodexAdapter {
+        fn new(inspect_ok: bool) -> (Arc<Self>, Arc<AtomicUsize>, Arc<AtomicUsize>, Receiver<()>) {
+            let run_count = Arc::new(AtomicUsize::new(0));
+            let refresh_count = Arc::new(AtomicUsize::new(0));
+            let (refresh_tx, refresh_rx) = mpsc::channel();
+            let adapter = Arc::new(Self {
+                inspect_ok,
+                run_count: run_count.clone(),
+                refresh_count: refresh_count.clone(),
+                refresh_notified: Mutex::new(refresh_tx),
+            });
+            (adapter, run_count, refresh_count, refresh_rx)
+        }
+    }
+
+    impl ProviderAdapter for FakeCodexAdapter {
+        fn id(&self) -> ProviderId {
+            ProviderId::Codex
+        }
+
+        fn resolve_executable(&self, _explicit: Option<&Path>) -> Result<PathBuf, ProviderFailure> {
+            Err(ProviderFailure {
+                connection: ConnectionState::CliMissing,
+                message: "fake".to_string(),
+            })
+        }
+
+        fn inspect_cli(&self, _explicit: Option<PathBuf>) -> Result<CliInfo, String> {
+            if self.inspect_ok {
+                Ok(CliInfo {
+                    path: "fake-codex".to_string(),
+                    version: "0.144.6".to_string(),
+                    meets_recommended_version: true,
+                    app_server_supported: true,
+                })
+            } else {
+                Err("missing".to_string())
+            }
+        }
+
+        fn run(&self, mut ctx: ProviderRunContext) {
+            self.run_count.fetch_add(1, Ordering::SeqCst);
+            let _ = ctx.emit(ProviderUpdateKind::Connecting);
+            while let Ok(command) = ctx.commands.recv() {
+                match command {
+                    ProviderCommand::Refresh => {
+                        self.refresh_count.fetch_add(1, Ordering::SeqCst);
+                        if let Ok(sender) = self.refresh_notified.lock() {
+                            let _ = sender.send(());
+                        }
+                    }
+                    ProviderCommand::Shutdown => break,
+                }
+            }
+        }
+    }
+
+    fn unique_settings_path(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "quota-pacer-usage-service-{label}-{}-{}.json",
+            std::process::id(),
+            nonce
+        ))
+    }
+
+    fn sample_window(id: &str, used_percent: f64) -> UsageWindow {
+        UsageWindow {
+            id: namespaced_window_id(ProviderId::Codex, id),
+            provider: ProviderId::Codex,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(used_percent),
+            remaining_percent: Some(100.0 - used_percent),
+            window_duration_mins: Some(300),
+            resets_at: Some(2_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_000_000),
+        }
+    }
+
+    fn snapshot_update(
+        provider: ProviderId,
+        config_generation: u64,
+        revision: u64,
+        used_percent: f64,
+    ) -> ProviderUpdate {
+        let window = sample_window("codex:primary", used_percent);
+        let featured = Some(window.id.clone());
+        ProviderUpdate {
+            provider,
+            config_generation,
+            revision,
+            kind: ProviderUpdateKind::Snapshot {
+                windows: vec![window],
+                fallback_active: false,
+                featured_window_id: featured,
+                observed_at: 1_000_000,
+                warning: None,
+            },
+        }
+    }
+
+    #[test]
+    fn aggregator_drops_updates_from_stale_config_generation() {
+        let mut aggregator = UsageAggregator::new(vec![(ProviderId::Codex, true)]);
+        let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
+        let first = aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 1, 25.0))
+            .unwrap();
+        assert_eq!(
+            first.provider(ProviderId::Codex).unwrap().windows[0].used_percent,
+            Some(25.0)
+        );
+
+        // Simulate path replacement moving Codex to a new config generation.
+        let gen2 = aggregator.activate_generation(ProviderId::Codex, true);
+        assert!(gen2 > gen1);
+
+        // Late result from the previous generation must be dropped.
+        assert!(aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 2, 99.0))
+            .is_none());
+
+        // New generation result is accepted.
+        let accepted = aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen2, 1, 40.0))
+            .unwrap();
+        let codex = accepted.provider(ProviderId::Codex).unwrap();
+        assert_eq!(codex.windows[0].used_percent, Some(40.0));
+    }
+
+    #[test]
+    fn aggregator_drops_updates_with_lower_or_duplicate_revision() {
+        let mut aggregator = UsageAggregator::new(vec![(ProviderId::Codex, true)]);
+        let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
+
+        let rev2 = aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 2, 30.0))
+            .unwrap();
+        let codex_rev2 = rev2.provider(ProviderId::Codex).unwrap();
+        assert_eq!(codex_rev2.windows[0].used_percent, Some(30.0));
+
+        // Lower and duplicate revisions are ignored.
+        assert!(aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 1, 90.0))
+            .is_none());
+        assert!(aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 2, 95.0))
+            .is_none());
+
+        // Higher revision advances state and global revision.
+        let rev3 = aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 3, 35.0))
+            .unwrap();
+        assert!(rev3.revision > rev2.revision);
+        let codex_rev3 = rev3.provider(ProviderId::Codex).unwrap();
+        assert_eq!(codex_rev3.windows[0].used_percent, Some(35.0));
+    }
+
+    #[test]
+    fn aggregator_disables_provider_and_ignores_late_worker_updates() {
+        let mut aggregator = UsageAggregator::new(vec![
+            (ProviderId::Codex, true),
+            (ProviderId::Antigravity, false),
+        ]);
+        let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
+        aggregator
+            .apply_update(snapshot_update(ProviderId::Codex, gen1, 1, 50.0))
+            .unwrap();
+
+        let _gen2 = aggregator.activate_generation(ProviderId::Codex, false);
+        let disabled = aggregator.snapshot();
+        let codex = disabled.provider(ProviderId::Codex).unwrap();
+        assert!(!codex.enabled);
+        assert_eq!(codex.connection, ConnectionState::Disabled);
+        assert!(codex.windows.is_empty());
+
+        // Late failure or snapshot from the old generation cannot resurrect disabled state.
+        assert!(aggregator
+            .apply_update(ProviderUpdate {
+                provider: ProviderId::Codex,
+                config_generation: gen1,
+                revision: 2,
+                kind: ProviderUpdateKind::Failure(ProviderFailure {
+                    connection: ConnectionState::Error,
+                    message: "late failure".to_string(),
+                }),
+            })
+            .is_none());
+        assert_eq!(
+            aggregator
+                .snapshot()
+                .provider(ProviderId::Codex)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
+        assert_eq!(
+            aggregator
+                .snapshot()
+                .provider(ProviderId::Antigravity)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
+    }
+
+    #[test]
+    fn disabled_codex_returning_to_auto_detection_re_enables_and_reconciles_worker() {
+        let path = unique_settings_path("auto-detect-reenables");
+        let settings = SettingsStore::load(path.clone());
+        let (adapter, run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::Codex, adapter);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+
+        // First-run scan fails -> Codex is disabled and no worker is running.
+        let scan_updates = core.run_initial_scans();
+        assert_eq!(scan_updates.len(), 1);
+        assert!(!settings.provider(ProviderId::Codex).enabled);
+        assert_eq!(
+            core.snapshot()
+                .provider(ProviderId::Codex)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
+        assert_eq!(run_count.load(Ordering::SeqCst), 0);
+
+        // Returning to automatic detection re-enables Codex and reconciles its worker.
+        settings.set_codex_executable(None).unwrap();
+        let reconciled = core.reconcile_provider(ProviderId::Codex);
+        assert!(settings.provider(ProviderId::Codex).enabled);
+        assert_eq!(settings.codex_executable(), None);
+        assert_eq!(
+            reconciled.provider(ProviderId::Codex).unwrap().connection,
+            ConnectionState::Starting
+        );
+        assert!(core.workers.contains_key(&ProviderId::Codex));
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(AggregatorEvent::Update(ProviderUpdate {
+                provider: ProviderId::Codex,
+                kind: ProviderUpdateKind::Connecting,
+                ..
+            }))
+        ));
+        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn disabled_codex_refresh_re_enables_and_reconciles_worker() {
+        let path = unique_settings_path("refresh-reenables");
+        let settings = SettingsStore::load(path.clone());
+        let (adapter, run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::Codex, adapter);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+
+        core.run_initial_scans();
+        assert!(!settings.provider(ProviderId::Codex).enabled);
+        assert_eq!(run_count.load(Ordering::SeqCst), 0);
+
+        // Phase 1 compat: refreshing while Codex is disabled re-enables it and starts the worker.
+        let next_state = core.handle_refresh().expect("should reconcile Codex");
+        assert!(settings.provider(ProviderId::Codex).enabled);
+        assert_eq!(
+            next_state.provider(ProviderId::Codex).unwrap().connection,
+            ConnectionState::Starting
+        );
+        assert!(core.workers.contains_key(&ProviderId::Codex));
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(AggregatorEvent::Update(ProviderUpdate {
+                provider: ProviderId::Codex,
+                kind: ProviderUpdateKind::Connecting,
+                ..
+            }))
+        ));
+        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+
+        let reloaded = SettingsStore::load(path.clone());
+        assert!(reloaded.provider(ProviderId::Codex).enabled);
+        assert!(reloaded.provider(ProviderId::Codex).initial_scan_completed);
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn enabled_codex_refresh_only_sends_refresh_without_modifying_settings() {
+        let path = unique_settings_path("refresh-enabled-no-settings-write");
+        let settings = SettingsStore::load(path.clone());
+        let (adapter, run_count, refresh_count, refresh_rx) = FakeCodexAdapter::new(true);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::Codex, adapter);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+
+        core.run_initial_scans();
+        assert!(settings.provider(ProviderId::Codex).enabled);
+        assert!(event_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+
+        let settings_before = std::fs::read_to_string(&path).unwrap();
+        // Remove the file to prove `handle_refresh` does not rewrite settings when already enabled.
+        std::fs::remove_file(&path).unwrap();
+
+        let state_change = core.handle_refresh();
+        assert!(state_change.is_none());
+        assert!(refresh_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(refresh_count.load(Ordering::SeqCst), 1);
+        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert!(!path.exists());
+        assert!(settings_before.contains(r#""enabled": true"#));
+
+        core.handle_shutdown();
+    }
+
+    #[test]
+    fn pending_initial_scan_starts_in_starting_state_until_aggregator_scans() {
+        let path = unique_settings_path("pending-initial-scan-starting");
+        let settings = SettingsStore::load(path.clone());
+        let (adapter, _run_count, _refresh_count, _refresh_rx) = FakeCodexAdapter::new(false);
+        let mut adapters: HashMap<ProviderId, Arc<dyn ProviderAdapter>> = HashMap::new();
+        adapters.insert(ProviderId::Codex, adapter);
+        let (event_tx, _event_rx) = mpsc::channel();
+
+        let mut core = AggregatorCore::new(settings.clone(), adapters, event_tx);
+        // Before background initial scan runs, Codex displays Starting rather than Disabled.
+        assert_eq!(
+            core.snapshot()
+                .provider(ProviderId::Codex)
+                .unwrap()
+                .connection,
+            ConnectionState::Starting
+        );
+        assert_eq!(
+            core.snapshot()
+                .provider(ProviderId::Antigravity)
+                .unwrap()
+                .connection,
+            ConnectionState::Disabled
+        );
+
+        let updates = core.run_initial_scans();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].provider(ProviderId::Codex).unwrap().connection,
+            ConnectionState::Disabled
+        );
+        assert!(settings.provider(ProviderId::Codex).initial_scan_completed);
+        assert!(!settings.provider(ProviderId::Codex).enabled);
+
+        core.handle_shutdown();
+        let _ = std::fs::remove_file(path);
+    }
+}

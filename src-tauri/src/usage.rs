@@ -1,11 +1,42 @@
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+const DEFAULT_CODEX_DISABLED_MESSAGE: &str =
+    "Codex 연결이 꺼져 있습니다. 실행 파일을 선택하거나 자동 탐지로 다시 연결하세요.";
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderId {
+    Codex,
+    ClaudeCode,
+    Antigravity,
+}
+
+impl ProviderId {
+    pub const ALL: [Self; 3] = [Self::Codex, Self::ClaudeCode, Self::Antigravity];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claude_code",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+pub fn namespaced_window_id(provider: ProviderId, local_id: &str) -> String {
+    format!("{}/{local_id}", provider.as_str())
+}
+
+pub fn split_window_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
+    Disabled,
     Starting,
     Ready,
     Stale,
@@ -17,66 +48,96 @@ pub enum ConnectionState {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum UsageWindowKind {
+pub enum UsageWindowRole {
     Regular,
-    LunaReserve,
+    FallbackReserve,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Freshness {
+    Confirmed,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     pub id: String,
-    pub bucket_id: String,
-    pub bucket_label: Option<String>,
-    pub kind: UsageWindowKind,
-    pub used_percent: i32,
-    pub remaining_percent: i32,
+    pub provider: ProviderId,
+    pub scope_label: Option<String>,
+    pub role: UsageWindowRole,
+    pub used_percent: Option<f64>,
+    pub remaining_percent: Option<f64>,
     pub window_duration_mins: Option<i64>,
     pub resets_at: Option<i64>,
+    pub freshness: Freshness,
+    pub observed_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UsageViewState {
+pub struct ProviderUsageState {
+    pub provider: ProviderId,
+    pub enabled: bool,
     pub connection: ConnectionState,
     pub windows: Vec<UsageWindow>,
-    pub luna_reserve_active: bool,
+    pub fallback_active: bool,
     pub featured_window_id: Option<String>,
-    pub fetched_at: Option<i64>,
     pub last_successful_at: Option<i64>,
     pub error_message: Option<String>,
 }
 
-impl UsageViewState {
-    pub fn initial() -> Self {
+impl ProviderUsageState {
+    pub fn disabled(provider: ProviderId) -> Self {
         Self {
-            connection: ConnectionState::Starting,
+            provider,
+            enabled: false,
+            connection: ConnectionState::Disabled,
             windows: Vec::new(),
-            luna_reserve_active: false,
+            fallback_active: false,
             featured_window_id: None,
-            fetched_at: None,
             last_successful_at: None,
             error_message: None,
         }
     }
 
-    pub fn successful(windows: Vec<UsageWindow>) -> Self {
-        let now = unix_timestamp();
-        let featured_window_id = windows.first().map(|window| window.id.clone());
+    pub fn starting(provider: ProviderId) -> Self {
         Self {
+            provider,
+            enabled: true,
+            connection: ConnectionState::Starting,
+            windows: Vec::new(),
+            fallback_active: false,
+            featured_window_id: None,
+            last_successful_at: None,
+            error_message: None,
+        }
+    }
+
+    pub fn successful(
+        provider: ProviderId,
+        windows: Vec<UsageWindow>,
+        fallback_active: bool,
+        featured_window_id: Option<String>,
+        observed_at: i64,
+        warning: Option<String>,
+    ) -> Self {
+        Self {
+            provider,
+            enabled: true,
             connection: if windows.is_empty() {
                 ConnectionState::NoLimits
             } else {
                 ConnectionState::Ready
             },
-            luna_reserve_active: is_luna_reserve_active(&windows),
             windows,
+            fallback_active,
             featured_window_id,
-            fetched_at: Some(now),
-            last_successful_at: Some(now),
-            error_message: None,
+            last_successful_at: Some(observed_at),
+            error_message: warning,
         }
     }
 
@@ -86,150 +147,212 @@ impl UsageViewState {
         message: impl Into<String>,
     ) -> Self {
         let has_last_value = !previous.windows.is_empty() && previous.last_successful_at.is_some();
+        let windows = if has_last_value {
+            previous
+                .windows
+                .iter()
+                .cloned()
+                .map(|mut window| {
+                    window.freshness = Freshness::Stale;
+                    window
+                })
+                .collect()
+        } else {
+            previous.windows.clone()
+        };
         Self {
+            provider: previous.provider,
+            enabled: previous.enabled,
             connection: if has_last_value {
                 ConnectionState::Stale
             } else {
                 connection
             },
-            windows: previous.windows.clone(),
-            luna_reserve_active: previous.luna_reserve_active,
+            windows,
+            fallback_active: previous.fallback_active,
             featured_window_id: previous.featured_window_id.clone(),
-            fetched_at: previous.fetched_at,
             last_successful_at: previous.last_successful_at,
             error_message: Some(message.into()),
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RawRateLimitResponse {
-    rate_limits: Option<RawRateLimitBucket>,
-    rate_limits_by_limit_id: Option<HashMap<String, RawRateLimitBucket>>,
+pub struct UsageViewState {
+    pub revision: u64,
+    pub providers: Vec<ProviderUsageState>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawRateLimitBucket {
-    limit_id: Option<String>,
-    limit_name: Option<String>,
-    primary: Option<RawRateLimitWindow>,
-    secondary: Option<RawRateLimitWindow>,
+impl UsageViewState {
+    pub fn provider(&self, id: ProviderId) -> Option<&ProviderUsageState> {
+        self.providers
+            .iter()
+            .find(|provider| provider.provider == id)
+    }
+
+    pub fn to_legacy_codex_view(&self) -> LegacyUsageViewState {
+        match self.provider(ProviderId::Codex) {
+            Some(codex) => project_codex_provider_to_legacy(codex),
+            None => LegacyUsageViewState::starting(),
+        }
+    }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawRateLimitWindow {
-    used_percent: i32,
-    window_duration_mins: Option<i64>,
-    resets_at: Option<i64>,
+/// Phase 1 frontend compatibility projection matching `src/types.ts`.
+/// Remove in Phase 2 once the React UI migrates to multi-provider `UsageViewState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyConnectionState {
+    Starting,
+    Ready,
+    Stale,
+    NoLimits,
+    CliMissing,
+    CliUnsupported,
+    LoginRequired,
+    UnsupportedAuth,
+    Error,
 }
 
-pub fn normalize_rate_limits(value: serde_json::Value) -> Result<Vec<UsageWindow>, String> {
-    let response: RawRateLimitResponse = serde_json::from_value(value)
-        .map_err(|error| format!("사용량 응답을 해석할 수 없습니다: {error}"))?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LegacyUsageWindowKind {
+    Regular,
+    LunaReserve,
+}
 
-    let mut buckets = if let Some(by_id) = response
-        .rate_limits_by_limit_id
-        .filter(|buckets| !buckets.is_empty())
-    {
-        by_id.into_iter().collect::<Vec<_>>()
-    } else if let Some(bucket) = response.rate_limits {
-        let id = bucket
-            .limit_id
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyUsageWindow {
+    pub id: String,
+    pub bucket_id: String,
+    pub bucket_label: Option<String>,
+    pub kind: LegacyUsageWindowKind,
+    pub used_percent: i32,
+    pub remaining_percent: i32,
+    pub window_duration_mins: Option<i64>,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyUsageViewState {
+    pub connection: LegacyConnectionState,
+    pub windows: Vec<LegacyUsageWindow>,
+    pub luna_reserve_active: bool,
+    pub featured_window_id: Option<String>,
+    pub fetched_at: Option<i64>,
+    pub last_successful_at: Option<i64>,
+    pub error_message: Option<String>,
+}
+
+impl LegacyUsageViewState {
+    pub fn starting() -> Self {
+        Self {
+            connection: LegacyConnectionState::Starting,
+            windows: Vec::new(),
+            luna_reserve_active: false,
+            featured_window_id: None,
+            fetched_at: None,
+            last_successful_at: None,
+            error_message: None,
+        }
+    }
+}
+
+pub fn project_codex_provider_to_legacy(codex: &ProviderUsageState) -> LegacyUsageViewState {
+    let connection = match codex.connection {
+        ConnectionState::Disabled | ConnectionState::CliMissing => {
+            LegacyConnectionState::CliMissing
+        }
+        ConnectionState::Starting => LegacyConnectionState::Starting,
+        ConnectionState::Ready => LegacyConnectionState::Ready,
+        ConnectionState::Stale => LegacyConnectionState::Stale,
+        ConnectionState::NoLimits => LegacyConnectionState::NoLimits,
+        ConnectionState::CliUnsupported => LegacyConnectionState::CliUnsupported,
+        ConnectionState::LoginRequired => LegacyConnectionState::LoginRequired,
+        ConnectionState::UnsupportedAuth => LegacyConnectionState::UnsupportedAuth,
+        ConnectionState::Error => LegacyConnectionState::Error,
+    };
+    let error_message = if codex.connection == ConnectionState::Disabled {
+        codex
+            .error_message
             .clone()
-            .unwrap_or_else(|| "codex".to_string());
-        vec![(id, bucket)]
+            .or_else(|| Some(DEFAULT_CODEX_DISABLED_MESSAGE.to_string()))
     } else {
-        Vec::new()
+        codex.error_message.clone()
     };
 
-    buckets.sort_by(|left, right| left.0.cmp(&right.0));
-
-    let mut windows = Vec::new();
-    for (map_id, bucket) in buckets {
-        // `rateLimitsByLimitId` is the only identifier guaranteed to stay distinct
-        // when a server payload reuses `limitId` for more than one bucket.
-        let kind = usage_window_kind(&map_id, &bucket);
-        if let Some(window) = bucket.primary {
-            windows.push(to_usage_window(
-                &map_id,
-                bucket.limit_name.clone(),
-                kind.clone(),
-                "primary",
-                window,
-            ));
-        }
-        if let Some(window) = bucket.secondary {
-            windows.push(to_usage_window(
-                &map_id,
-                bucket.limit_name.clone(),
-                kind,
-                "secondary",
-                window,
-            ));
-        }
-    }
-
-    windows.sort_by(compare_windows);
-    Ok(windows)
-}
-
-fn to_usage_window(
-    bucket_id: &str,
-    bucket_label: Option<String>,
-    kind: UsageWindowKind,
-    slot: &str,
-    raw: RawRateLimitWindow,
-) -> UsageWindow {
-    let used_percent = raw.used_percent.clamp(0, 100);
-    UsageWindow {
-        id: format!("{bucket_id}:{slot}"),
-        bucket_id: bucket_id.to_string(),
-        bucket_label,
-        kind,
-        used_percent,
-        remaining_percent: 100 - used_percent,
-        window_duration_mins: raw.window_duration_mins,
-        resets_at: raw.resets_at,
-    }
-}
-
-fn usage_window_kind(map_id: &str, bucket: &RawRateLimitBucket) -> UsageWindowKind {
-    if is_gpt_reserve_id(map_id)
-        || bucket.limit_id.as_deref().is_some_and(is_gpt_reserve_id)
-        || bucket.limit_name.as_deref().is_some_and(is_gpt_reserve_id)
-    {
-        UsageWindowKind::LunaReserve
-    } else {
-        UsageWindowKind::Regular
-    }
-}
-
-fn is_gpt_reserve_id(value: &str) -> bool {
-    value == "gpt-reserve"
-}
-
-pub fn is_luna_reserve(window: &UsageWindow) -> bool {
-    window.kind == UsageWindowKind::LunaReserve
-}
-
-/// app-server does not expose whether Luna Reserve is currently selected. This is a
-/// display-only inference: a remaining reserve window becomes preferred after any
-/// regular window is exhausted.
-pub fn is_luna_reserve_active(windows: &[UsageWindow]) -> bool {
-    windows
+    let windows = codex
+        .windows
         .iter()
-        .any(|window| is_luna_reserve(window) && window.remaining_percent > 0)
-        && windows
-            .iter()
-            .any(|window| !is_luna_reserve(window) && window.remaining_percent == 0)
+        .filter_map(|window| {
+            let used = window
+                .used_percent
+                .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))?;
+            let remaining = window
+                .remaining_percent
+                .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
+                .unwrap_or(100.0 - used);
+            let used_percent = used.round().clamp(0.0, 100.0) as i32;
+            let remaining_percent = remaining.round().clamp(0.0, 100.0) as i32;
+            Some(LegacyUsageWindow {
+                id: window.id.clone(),
+                bucket_id: codex_bucket_id(&window.id),
+                bucket_label: window.scope_label.clone(),
+                kind: match window.role {
+                    UsageWindowRole::Regular => LegacyUsageWindowKind::Regular,
+                    UsageWindowRole::FallbackReserve => LegacyUsageWindowKind::LunaReserve,
+                },
+                used_percent,
+                remaining_percent,
+                window_duration_mins: window.window_duration_mins,
+                resets_at: window.resets_at,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let featured_window_id = codex
+        .featured_window_id
+        .as_ref()
+        .filter(|id| windows.iter().any(|window| &window.id == *id))
+        .cloned()
+        .or_else(|| windows.first().map(|window| window.id.clone()));
+
+    LegacyUsageViewState {
+        connection,
+        windows,
+        luna_reserve_active: codex.fallback_active,
+        featured_window_id,
+        fetched_at: codex.last_successful_at,
+        last_successful_at: codex.last_successful_at,
+        error_message,
+    }
 }
 
-fn compare_windows(left: &UsageWindow, right: &UsageWindow) -> Ordering {
-    left.remaining_percent
-        .cmp(&right.remaining_percent)
+fn codex_bucket_id(window_id: &str) -> String {
+    let local = split_window_id(window_id)
+        .map(|(_, local)| local)
+        .unwrap_or(window_id);
+    local
+        .rsplit_once(':')
+        .map(|(bucket, _)| bucket)
+        .unwrap_or(local)
+        .to_string()
+}
+
+pub fn compare_windows(left: &UsageWindow, right: &UsageWindow) -> Ordering {
+    let left_remaining = left
+        .remaining_percent
+        .filter(|value| value.is_finite())
+        .unwrap_or(f64::INFINITY);
+    let right_remaining = right
+        .remaining_percent
+        .filter(|value| value.is_finite())
+        .unwrap_or(f64::INFINITY);
+    left_remaining
+        .total_cmp(&right_remaining)
         .then_with(|| {
             left.resets_at
                 .unwrap_or(i64::MAX)
@@ -253,172 +376,224 @@ pub fn unix_timestamp() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn weekly_only_is_a_valid_single_window() {
-        let fixture = serde_json::from_str(include_str!("../fixtures/weekly-only.json")).unwrap();
-        let windows = normalize_rate_limits(fixture).unwrap();
+    fn window_id_namespace_preserves_provider_local_suffix() {
+        let regular_id = namespaced_window_id(ProviderId::Codex, "codex:primary");
+        let reserve_id = namespaced_window_id(ProviderId::Codex, "gpt-reserve:primary");
+        let nested_id = namespaced_window_id(ProviderId::Codex, "org/team:secondary");
 
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].window_duration_mins, Some(10_080));
-        assert_eq!(windows[0].remaining_percent, 60);
-        assert!(!windows
-            .iter()
-            .any(|window| window.id.ends_with("secondary")));
-    }
-
-    #[test]
-    fn multi_window_response_is_sorted_by_lowest_remaining() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "codex": {
-                    "limitId": "codex",
-                    "primary": { "usedPercent": 20, "windowDurationMins": 300, "resetsAt": 200 },
-                    "secondary": { "usedPercent": 75, "windowDurationMins": 10080, "resetsAt": 300 }
-                }
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0].remaining_percent, 25);
-        assert_eq!(windows[0].window_duration_mins, Some(10_080));
-    }
-
-    #[test]
-    fn empty_multi_bucket_map_falls_back_to_single_bucket() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimits": {
-                "limitId": "fallback",
-                "primary": { "usedPercent": 10, "windowDurationMins": 60, "resetsAt": null }
-            },
-            "rateLimitsByLimitId": {}
-        }))
-        .unwrap();
-
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].bucket_id, "fallback");
-    }
-
-    #[test]
-    fn secondary_only_and_multiple_limit_ids_remain_independent() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "b": {
-                    "primary": null,
-                    "secondary": { "usedPercent": 30, "windowDurationMins": 10080 }
-                },
-                "a": {
-                    "primary": { "usedPercent": 90, "windowDurationMins": 45 },
-                    "secondary": null
-                }
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0].id, "a:primary");
-        assert_eq!(windows[1].id, "b:secondary");
-        assert_eq!(windows[1].window_duration_mins, Some(10_080));
-    }
-
-    #[test]
-    fn missing_windows_produces_no_limits_instead_of_fake_percentages() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimits": { "limitId": "codex", "primary": null, "secondary": null }
-        }))
-        .unwrap();
-
-        assert!(windows.is_empty());
+        assert_eq!(regular_id, "codex/codex:primary");
+        assert_eq!(reserve_id, "codex/gpt-reserve:primary");
         assert_eq!(
-            UsageViewState::successful(windows).connection,
-            ConnectionState::NoLimits
+            split_window_id(&regular_id),
+            Some(("codex", "codex:primary"))
+        );
+        assert_eq!(
+            split_window_id(&nested_id),
+            Some(("codex", "org/team:secondary"))
+        );
+        assert_eq!(codex_bucket_id(&regular_id), "codex");
+        assert_eq!(codex_bucket_id(&reserve_id), "gpt-reserve");
+        assert_eq!(codex_bucket_id(&nested_id), "org/team");
+    }
+
+    #[test]
+    fn failure_from_marks_previous_windows_as_stale_and_preserves_last_success() {
+        let regular = UsageWindow {
+            id: namespaced_window_id(ProviderId::Codex, "codex:primary"),
+            provider: ProviderId::Codex,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(40.0),
+            remaining_percent: Some(60.0),
+            window_duration_mins: Some(10_080),
+            resets_at: Some(2_000_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_700_000_000),
+        };
+        let ready = ProviderUsageState::successful(
+            ProviderId::Codex,
+            vec![regular.clone()],
+            false,
+            Some(regular.id),
+            1_700_000_000,
+            None,
+        );
+
+        let stale = ProviderUsageState::failure_from(&ready, ConnectionState::Error, "연결 끊김");
+
+        assert_eq!(stale.connection, ConnectionState::Stale);
+        assert_eq!(stale.last_successful_at, Some(1_700_000_000));
+        assert_eq!(stale.windows.len(), 1);
+        assert_eq!(stale.windows[0].freshness, Freshness::Stale);
+        assert_eq!(stale.error_message.as_deref(), Some("연결 끊김"));
+    }
+
+    #[test]
+    fn compat_projection_preserves_frontend_contract_for_codex_and_luna_reserve() {
+        let regular_id = namespaced_window_id(ProviderId::Codex, "codex:primary");
+        let reserve_id = namespaced_window_id(ProviderId::Codex, "gpt-reserve:primary");
+        let codex = ProviderUsageState::successful(
+            ProviderId::Codex,
+            vec![
+                UsageWindow {
+                    id: regular_id.clone(),
+                    provider: ProviderId::Codex,
+                    scope_label: None,
+                    role: UsageWindowRole::Regular,
+                    used_percent: Some(100.0),
+                    remaining_percent: Some(0.0),
+                    window_duration_mins: Some(300),
+                    resets_at: Some(10_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
+                },
+                UsageWindow {
+                    id: reserve_id.clone(),
+                    provider: ProviderId::Codex,
+                    scope_label: Some("gpt-reserve".to_string()),
+                    role: UsageWindowRole::FallbackReserve,
+                    used_percent: Some(10.0),
+                    remaining_percent: Some(90.0),
+                    window_duration_mins: Some(10_080),
+                    resets_at: Some(20_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
+                },
+            ],
+            true,
+            Some(regular_id.clone()),
+            5_000,
+            None,
+        );
+        let view = UsageViewState {
+            revision: 3,
+            providers: vec![codex],
+        };
+
+        let legacy = view.to_legacy_codex_view();
+        assert_eq!(legacy.connection, LegacyConnectionState::Ready);
+        assert!(legacy.luna_reserve_active);
+        assert_eq!(
+            legacy.featured_window_id.as_deref(),
+            Some(regular_id.as_str())
+        );
+        assert_eq!(legacy.fetched_at, Some(5_000));
+        assert_eq!(legacy.last_successful_at, Some(5_000));
+        assert_eq!(legacy.windows.len(), 2);
+        assert_eq!(legacy.windows[0].id, regular_id);
+        assert_eq!(legacy.windows[0].bucket_id, "codex");
+        assert_eq!(legacy.windows[0].kind, LegacyUsageWindowKind::Regular);
+        assert_eq!(legacy.windows[0].used_percent, 100);
+        assert_eq!(legacy.windows[0].remaining_percent, 0);
+        assert_eq!(legacy.windows[1].id, reserve_id);
+        assert_eq!(legacy.windows[1].bucket_id, "gpt-reserve");
+        assert_eq!(
+            legacy.windows[1].bucket_label.as_deref(),
+            Some("gpt-reserve")
+        );
+        assert_eq!(legacy.windows[1].kind, LegacyUsageWindowKind::LunaReserve);
+        assert_eq!(legacy.windows[1].used_percent, 10);
+        assert_eq!(legacy.windows[1].remaining_percent, 90);
+
+        let json = serde_json::to_value(&legacy).unwrap();
+        assert_eq!(json["connection"], "ready");
+        assert_eq!(json["lunaReserveActive"], true);
+        assert_eq!(json["featuredWindowId"], "codex/codex:primary");
+        assert_eq!(json["windows"][1]["kind"], "lunaReserve");
+        assert_eq!(json["windows"][1]["bucketId"], "gpt-reserve");
+    }
+
+    #[test]
+    fn compat_projection_maps_disabled_codex_to_cli_missing_recovery_state() {
+        let view = UsageViewState {
+            revision: 1,
+            providers: vec![ProviderUsageState::disabled(ProviderId::Codex)],
+        };
+
+        let legacy = view.to_legacy_codex_view();
+        assert_eq!(legacy.connection, LegacyConnectionState::CliMissing);
+        assert!(legacy.windows.is_empty());
+        assert!(!legacy.luna_reserve_active);
+        assert_eq!(
+            legacy.error_message.as_deref(),
+            Some(DEFAULT_CODEX_DISABLED_MESSAGE)
         );
     }
 
     #[test]
-    fn percentages_are_clamped() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "a": { "primary": { "usedPercent": 120 } },
-                "b": { "primary": { "usedPercent": -4 } }
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(windows[0].remaining_percent, 0);
-        assert_eq!(windows[1].remaining_percent, 100);
-    }
-
-    #[test]
-    fn luna_reserve_is_classified_and_activated_only_after_regular_exhaustion() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "codex": {
-                    "primary": { "usedPercent": 100, "windowDurationMins": 300 },
-                    "secondary": { "usedPercent": 20, "windowDurationMins": 10080 }
+    fn compat_projection_omits_windows_without_valid_used_percent() {
+        let valid_id = namespaced_window_id(ProviderId::Codex, "codex:secondary");
+        let missing_id = namespaced_window_id(ProviderId::Codex, "codex:primary");
+        let nan_id = namespaced_window_id(ProviderId::Codex, "codex:nan");
+        let out_of_range_id = namespaced_window_id(ProviderId::Codex, "codex:invalid");
+        let codex = ProviderUsageState::successful(
+            ProviderId::Codex,
+            vec![
+                UsageWindow {
+                    id: missing_id.clone(),
+                    provider: ProviderId::Codex,
+                    scope_label: None,
+                    role: UsageWindowRole::Regular,
+                    used_percent: None,
+                    remaining_percent: None,
+                    window_duration_mins: Some(300),
+                    resets_at: Some(10_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
                 },
-                "gpt-reserve": {
-                    "limitId": "codex",
-                    "limitName": "gpt-reserve",
-                    "primary": { "usedPercent": 10, "windowDurationMins": 10080 },
-                    "secondary": { "usedPercent": 50, "windowDurationMins": 300 }
-                }
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(
-            windows
-                .iter()
-                .filter(|window| is_luna_reserve(window))
-                .count(),
-            2
+                UsageWindow {
+                    id: nan_id,
+                    provider: ProviderId::Codex,
+                    scope_label: None,
+                    role: UsageWindowRole::Regular,
+                    used_percent: Some(f64::NAN),
+                    remaining_percent: Some(f64::NAN),
+                    window_duration_mins: Some(300),
+                    resets_at: Some(10_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
+                },
+                UsageWindow {
+                    id: out_of_range_id,
+                    provider: ProviderId::Codex,
+                    scope_label: None,
+                    role: UsageWindowRole::Regular,
+                    used_percent: Some(150.0),
+                    remaining_percent: Some(-50.0),
+                    window_duration_mins: Some(300),
+                    resets_at: Some(10_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
+                },
+                UsageWindow {
+                    id: valid_id.clone(),
+                    provider: ProviderId::Codex,
+                    scope_label: None,
+                    role: UsageWindowRole::Regular,
+                    used_percent: Some(35.0),
+                    remaining_percent: Some(65.0),
+                    window_duration_mins: Some(10_080),
+                    resets_at: Some(20_000),
+                    freshness: Freshness::Confirmed,
+                    observed_at: Some(5_000),
+                },
+            ],
+            false,
+            Some(missing_id),
+            5_000,
+            None,
         );
-        assert!(is_luna_reserve_active(&windows));
-        assert!(UsageViewState::successful(windows.clone()).luna_reserve_active);
-        assert!(windows
-            .iter()
-            .filter(|window| is_luna_reserve(window))
-            .all(|window| window.id.starts_with("gpt-reserve:")));
-    }
 
-    #[test]
-    fn luna_reserve_stays_inactive_without_remaining_reserve_or_regular_exhaustion() {
-        let regular_remaining = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "codex": { "primary": { "usedPercent": 90 } },
-                "gpt-reserve": { "primary": { "usedPercent": 10 } }
-            }
-        }))
-        .unwrap();
-        let reserve_exhausted = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "codex": { "primary": { "usedPercent": 100 } },
-                "gpt-reserve": { "primary": { "usedPercent": 100 } }
-            }
-        }))
-        .unwrap();
-
-        assert!(!is_luna_reserve_active(&regular_remaining));
-        assert!(!is_luna_reserve_active(&reserve_exhausted));
-    }
-
-    #[test]
-    fn luna_reserve_can_be_identified_by_limit_name_when_the_map_key_is_opaque() {
-        let windows = normalize_rate_limits(json!({
-            "rateLimitsByLimitId": {
-                "server-assigned-reserve": {
-                    "limitId": "codex",
-                    "limitName": "gpt-reserve",
-                    "primary": { "usedPercent": 10, "windowDurationMins": 10080 }
-                }
-            }
-        }))
-        .unwrap();
-
-        assert_eq!(windows[0].bucket_id, "server-assigned-reserve");
-        assert!(is_luna_reserve(&windows[0]));
+        let legacy = project_codex_provider_to_legacy(&codex);
+        assert_eq!(legacy.windows.len(), 1);
+        assert_eq!(legacy.windows[0].id, valid_id);
+        assert_eq!(legacy.windows[0].used_percent, 35);
+        assert_eq!(legacy.windows[0].remaining_percent, 65);
+        assert_eq!(
+            legacy.featured_window_id.as_deref(),
+            Some(valid_id.as_str())
+        );
     }
 }

@@ -1,10 +1,12 @@
-mod codex;
 mod pace;
+mod provider;
 mod settings;
 mod usage;
+mod usage_service;
 
-use codex::{inspect_cli, CliInfo, UsageService};
 use pace::{PaceService, PaceViewState};
+use provider::codex::CodexAdapter;
+use provider::{CliInfo, ProviderAdapter};
 use serde::{Deserialize, Serialize};
 use settings::{
     validate_overlay_opacity, EditableSettings, Language, LargePlanVisualization,
@@ -23,7 +25,8 @@ use tauri::{
     WebviewWindow, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{Builder as AutostartBuilder, ManagerExt};
-use usage::{is_luna_reserve, is_luna_reserve_active, UsageViewState, UsageWindow};
+use usage::{LegacyUsageViewState, ProviderId, UsageViewState, UsageWindow, UsageWindowRole};
+use usage_service::UsageService;
 
 struct AppState {
     usage: UsageService,
@@ -333,8 +336,8 @@ fn menu_text(language: Language, korean: &'static str, english: &'static str) ->
 }
 
 #[tauri::command]
-fn get_usage_state(state: State<'_, AppState>) -> UsageViewState {
-    state.usage.state()
+fn get_usage_state(state: State<'_, AppState>) -> LegacyUsageViewState {
+    state.usage.legacy_codex_state()
 }
 
 #[tauri::command]
@@ -365,9 +368,9 @@ fn refresh_usage(state: State<'_, AppState>) {
 #[tauri::command]
 fn set_codex_executable(path: String, state: State<'_, AppState>) -> Result<CliInfo, String> {
     let explicit_path = PathBuf::from(path);
-    let cli = inspect_cli(Some(explicit_path.clone()))?;
+    let cli = CodexAdapter.inspect_cli(Some(explicit_path.clone()))?;
     state.settings.set_codex_executable(Some(explicit_path))?;
-    state.usage.executable_changed();
+    state.usage.config_changed(ProviderId::Codex);
     Ok(cli)
 }
 
@@ -381,8 +384,9 @@ fn get_codex_executable_preference(state: State<'_, AppState>) -> Option<String>
 
 #[tauri::command]
 fn clear_codex_executable(state: State<'_, AppState>) -> Result<(), String> {
+    // Phase 1 호환 동작: 자동 탐지 복귀는 꺼진 Codex를 다시 켜고 워커를 재조정한다.
     state.settings.set_codex_executable(None)?;
-    state.usage.executable_changed();
+    state.usage.config_changed(ProviderId::Codex);
     Ok(())
 }
 
@@ -673,7 +677,8 @@ fn set_overlay_layout(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let usage = state.usage.state();
-    resize_overlay_window(&window, size, &usage.windows)
+    let (windows, fallback_active) = overlay_windows_and_fallback(&usage);
+    resize_overlay_window(&window, size, &windows, fallback_active)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -709,7 +714,7 @@ pub fn run() {
             let menus = setup_menus(app, settings.overlay_size(), settings.language())?;
             app.manage(menus);
             if let Some(window) = app.get_webview_window("main") {
-                let (width, height) = overlay_dimensions(settings.overlay_size(), &[]);
+                let (width, height) = overlay_dimensions(settings.overlay_size(), &[], false);
                 window.set_size(LogicalSize::new(width, height))?;
                 position_window(&window, &settings);
                 install_window_handlers(&window);
@@ -913,24 +918,35 @@ fn quit_app(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
+fn overlay_windows_and_fallback(usage: &UsageViewState) -> (Vec<UsageWindow>, bool) {
+    usage
+        .provider(ProviderId::Codex)
+        .map(|provider| (provider.windows.clone(), provider.fallback_active))
+        .unwrap_or_default()
+}
+
 fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
-    let windows = if let Some(state) = app.try_state::<AppState>() {
-        let windows = state.usage.state().windows;
+    let (windows, fallback_active) = if let Some(state) = app.try_state::<AppState>() {
+        let usage = state.usage.state();
         let _ = state.settings.set_overlay_size(size);
-        windows
+        overlay_windows_and_fallback(&usage)
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
     if let Some(menus) = app.try_state::<OverlayMenus>() {
         let _ = menus.sync(size);
     }
     if let Some(window) = app.get_webview_window("main") {
-        let _ = resize_overlay_window(&window, size, &windows);
+        let _ = resize_overlay_window(&window, size, &windows, fallback_active);
     }
     let _ = app.emit("ui://overlay-size-changed", size);
 }
 
-fn overlay_dimensions(size: OverlaySize, windows: &[UsageWindow]) -> (f64, f64) {
+fn overlay_dimensions(
+    size: OverlaySize,
+    windows: &[UsageWindow],
+    fallback_active: bool,
+) -> (f64, f64) {
     if size != OverlaySize::Large {
         return size.base_dimensions();
     }
@@ -938,18 +954,21 @@ fn overlay_dimensions(size: OverlaySize, windows: &[UsageWindow]) -> (f64, f64) 
     if windows.is_empty() {
         return (360.0, 240.0);
     }
-    let reserve_active = is_luna_reserve_active(windows);
     let row_height = windows.iter().fold(0.0_f64, |height, window| {
         height
-            + if is_luna_reserve(window) {
-                if reserve_active {
+            + if window.role == UsageWindowRole::FallbackReserve {
+                if fallback_active {
                     56.0
                 } else {
                     48.0
                 }
-            } else if reserve_active && window.remaining_percent == 0 {
+            } else if fallback_active
+                && window
+                    .remaining_percent
+                    .is_some_and(|percent| percent <= 0.0)
+            {
                 44.0
-            } else if reserve_active {
+            } else if fallback_active {
                 0.0
             } else if window
                 .window_duration_mins
@@ -968,11 +987,12 @@ fn resize_overlay_window(
     window: &WebviewWindow,
     size: OverlaySize,
     windows: &[UsageWindow],
+    fallback_active: bool,
 ) -> Result<(), String> {
     let old_position = window.outer_position().ok();
     let old_size = window.outer_size().ok();
     let monitor = window.current_monitor().ok().flatten();
-    let (width, height) = overlay_dimensions(size, windows);
+    let (width, height) = overlay_dimensions(size, windows, fallback_active);
 
     window
         .set_size(LogicalSize::new(width, height))
@@ -1177,7 +1197,7 @@ mod tests {
         OverlayAppearancePhase, OverlayAppearancePreviewController, OverlayMenuPosition,
     };
     use crate::settings::{LargePlanVisualization, OverlaySize};
-    use crate::usage::{UsageWindow, UsageWindowKind};
+    use crate::usage::{Freshness, ProviderId, UsageWindow, UsageWindowRole};
     use tauri::{PhysicalPosition, PhysicalSize};
 
     fn appearance(
@@ -1192,27 +1212,31 @@ mod tests {
 
     fn usage_window(id: &str, duration_minutes: i64) -> UsageWindow {
         UsageWindow {
-            id: id.to_string(),
-            bucket_id: "codex".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::Regular,
-            used_percent: 0,
-            remaining_percent: 100,
+            id: format!("codex/{id}"),
+            provider: ProviderId::Codex,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(0.0),
+            remaining_percent: Some(100.0),
             window_duration_mins: Some(duration_minutes),
             resets_at: None,
+            freshness: Freshness::Confirmed,
+            observed_at: None,
         }
     }
 
     fn reserve_window(id: &str, duration_minutes: i64) -> UsageWindow {
         UsageWindow {
-            id: id.to_string(),
-            bucket_id: "gpt-reserve".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::LunaReserve,
-            used_percent: 0,
-            remaining_percent: 100,
+            id: format!("codex/{id}"),
+            provider: ProviderId::Codex,
+            scope_label: Some("gpt-reserve".to_string()),
+            role: UsageWindowRole::FallbackReserve,
+            used_percent: Some(0.0),
+            remaining_percent: Some(100.0),
             window_duration_mins: Some(duration_minutes),
             resets_at: None,
+            freshness: Freshness::Confirmed,
+            observed_at: None,
         }
     }
 
@@ -1280,15 +1304,15 @@ mod tests {
     fn collapsed_dimensions_follow_the_selected_information_density() {
         let weekly = [usage_window("weekly", 7 * 24 * 60)];
         assert_eq!(
-            overlay_dimensions(OverlaySize::Small, &weekly),
+            overlay_dimensions(OverlaySize::Small, &weekly, false),
             (152.0, 56.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Middle, &weekly),
+            overlay_dimensions(OverlaySize::Middle, &weekly, false),
             (280.0, 72.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &weekly),
+            overlay_dimensions(OverlaySize::Large, &weekly, false),
             (360.0, 240.0)
         );
     }
@@ -1298,19 +1322,19 @@ mod tests {
         let short = usage_window("five-hours", 300);
         let weekly = usage_window("weekly", 7 * 24 * 60);
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&short)),
+            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&short), false),
             (360.0, 144.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&weekly)),
+            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&weekly), false),
             (360.0, 240.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[short.clone(), weekly.clone()]),
+            overlay_dimensions(OverlaySize::Large, &[short.clone(), weekly.clone()], false),
             (360.0, 320.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[weekly.clone(), weekly]),
+            overlay_dimensions(OverlaySize::Large, &[weekly.clone(), weekly], false),
             (360.0, 416.0)
         );
         assert_eq!(
@@ -1324,10 +1348,14 @@ mod tests {
                     short.clone(),
                     short,
                 ],
+                false,
             ),
             (360.0, 520.0)
         );
-        assert_eq!(overlay_dimensions(OverlaySize::Large, &[]), (360.0, 240.0));
+        assert_eq!(
+            overlay_dimensions(OverlaySize::Large, &[], false),
+            (360.0, 240.0)
+        );
     }
 
     #[test]
@@ -1335,17 +1363,21 @@ mod tests {
         let regular = usage_window("weekly", 7 * 24 * 60);
         let reserve = reserve_window("gpt-reserve:primary", 7 * 24 * 60);
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[regular.clone(), reserve.clone()]),
+            overlay_dimensions(
+                OverlaySize::Large,
+                &[regular.clone(), reserve.clone()],
+                false
+            ),
             (360.0, 288.0)
         );
 
         let exhausted = UsageWindow {
-            used_percent: 100,
-            remaining_percent: 0,
+            used_percent: Some(100.0),
+            remaining_percent: Some(0.0),
             ..regular
         };
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[exhausted, reserve]),
+            overlay_dimensions(OverlaySize::Large, &[exhausted, reserve], true),
             (360.0, 164.0)
         );
     }
