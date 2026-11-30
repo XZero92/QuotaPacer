@@ -15,9 +15,9 @@
       {
         "label": "main",
         "title": "QuotaPacer",
-        "width": 280,
+        "width": 300,
         "height": 72,
-        "minWidth": 152,
+        "minWidth": 98,
         "minHeight": 56,
         "decorations": false,
         "transparent": true,
@@ -40,6 +40,21 @@
         "alwaysOnTop": false,
         "skipTaskbar": false,
         "resizable": false,
+        "shadow": true,
+        "visible": false
+      },
+      {
+        "label": "pace-detail",
+        "title": "QuotaPacer 페이스 상세",
+        "width": 640,
+        "height": 680,
+        "minWidth": 520,
+        "minHeight": 480,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true,
         "shadow": true,
         "visible": false
       }

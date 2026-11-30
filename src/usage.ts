@@ -3,7 +3,7 @@ import {
   type ConnectionState,
   type ExtraUsageStatus,
   type Language,
-  type LargeProviderFilter,
+  type OverlayLayoutProjection,
   type PaceViewState,
   type ProviderId,
   type ProviderUsageState,
@@ -14,17 +14,25 @@ import {
 } from "./types";
 import { locale, text } from "./i18n";
 
-export const INITIAL_USAGE_STATE: UsageViewState = {
-  revision: 0,
-  providers: [],
-  largeLayout: {
+export const EMPTY_LAYOUT: OverlayLayoutProjection = {
+  enabledProviders: [],
+  displayProviders: [],
+  small: { width: 152, height: 56, laneHeight: 56 },
+  middle: { width: 300, height: 72, laneHeight: 72 },
+  large: {
     width: 360,
     height: 240,
-    showFilterBar: false,
-    activeFilter: "all",
+    contentHeight: 240,
+    showProviderChips: false,
     isEmptyGuide: true,
     sections: [],
   },
+};
+
+export const INITIAL_USAGE_STATE: UsageViewState = {
+  revision: 0,
+  providers: [],
+  layout: EMPTY_LAYOUT,
 };
 
 export function isProviderId(value: unknown): value is ProviderId {
@@ -39,12 +47,6 @@ export function isRegisteredProvider(
   return (REGISTERED_PROVIDERS as readonly string[]).includes(value);
 }
 
-export function isLargeProviderFilter(
-  value: unknown,
-): value is LargeProviderFilter {
-  return value === "all" || isProviderId(value);
-}
-
 export function providerDisplayName(provider: ProviderId) {
   switch (provider) {
     case "codex":
@@ -54,6 +56,31 @@ export function providerDisplayName(provider: ProviderId) {
     case "antigravity":
       return "Antigravity";
   }
+}
+
+/**
+ * Two-letter provider code. Only a text fallback now: the overlay shows the official
+ * single-colour mark (`ProviderIcon`) and uses this when a provider has no mark.
+ */
+export function providerCode(provider: ProviderId) {
+  switch (provider) {
+    case "codex":
+      return "CX";
+    case "claude_code":
+      return "CL";
+    case "antigravity":
+      return "AG";
+    default:
+      return String(provider).slice(0, 2).toUpperCase();
+  }
+}
+
+/** Short model-group name: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude & GPT". */
+export function shortGroupLabel(label: string) {
+  return label
+    .replace(/\s+models?$/i, "")
+    .replace(/\s+and\s+/i, " & ")
+    .trim();
 }
 
 export function providerShortName(provider: ProviderId) {
@@ -77,16 +104,28 @@ export function enabledProviders(usage: UsageViewState): ProviderUsageState[] {
   );
 }
 
-export function resolveDisplayProvider(
+/** Mirrors Rust `effective_display_providers`: saved ∩ enabled, else every enabled. */
+export function effectiveDisplayProviders(
+  saved: readonly ProviderId[],
+  enabled: readonly ProviderId[],
+): ProviderId[] {
+  const ordered = REGISTERED_PROVIDERS.filter((id) => enabled.includes(id));
+  const intersection = ordered.filter((id) => saved.includes(id));
+  return intersection.length > 0 ? intersection : ordered;
+}
+
+export function displayedProviders(
   usage: UsageViewState,
-  savedProvider: ProviderId,
-): ProviderUsageState | null {
-  const enabled = enabledProviders(usage);
-  if (enabled.length === 0) return null;
-  return (
-    enabled.find((provider) => provider.provider === savedProvider) ??
-    enabled[0]
+): ProviderUsageState[] {
+  const byId = new Map(
+    usage.providers.map((provider) => [provider.provider, provider]),
   );
+  return usage.layout.displayProviders
+    .map((id) => byId.get(id))
+    .filter(
+      (provider): provider is ProviderUsageState =>
+        provider !== undefined && provider.enabled,
+    );
 }
 
 export function displayPercent(
@@ -153,17 +192,36 @@ export function preferredCompactWindow(
   return shortQuotaWindows[0] ?? sortedWindows(candidates)[0] ?? null;
 }
 
+/** Enabled providers outside `visible` that carry a confirmed early-exhaustion risk. */
+export function hiddenProvidersWithExhaustionRisk(
+  usage: UsageViewState,
+  pace: PaceViewState,
+  visible: readonly ProviderId[],
+): ProviderId[] {
+  return providersWithExhaustionRisk(usage, pace).filter(
+    (provider) => !visible.includes(provider),
+  );
+}
+
 export function otherProvidersWithExhaustionRisk(
   usage: UsageViewState,
   pace: PaceViewState,
   currentProvider: ProviderId | null,
+): ProviderId[] {
+  return providersWithExhaustionRisk(usage, pace).filter(
+    (provider) => provider !== currentProvider,
+  );
+}
+
+export function providersWithExhaustionRisk(
+  usage: UsageViewState,
+  pace: PaceViewState,
 ): ProviderId[] {
   const paceByWindow = new Map(
     pace.windows.map((window) => [window.windowId, window]),
   );
   const risky: ProviderId[] = [];
   for (const provider of enabledProviders(usage)) {
-    if (provider.provider === currentProvider) continue;
     const hasConfirmedRisk = provider.windows.some((window) => {
       if (isLunaReserve(window)) return false;
       const entry = paceByWindow.get(window.id);

@@ -96,6 +96,15 @@ pub struct PaceWindowView {
     pub planned_used_percent: Option<f64>,
     pub plan_delta_percent_points: Option<f64>,
     pub plan_breakdown: Option<PacePlanBreakdownView>,
+    /// Remaining percent expected at reset if the current pace holds (0 when the
+    /// window is projected to run out first). Drives the solid "safe" part of the
+    /// unified pace gauge.
+    pub projected_remaining_at_reset: Option<f64>,
+    /// Cumulative plan at the end of the current 24h segment minus current usage.
+    /// Positive: headroom left in this segment. Negative: borrowed from later segments.
+    pub current_segment_remaining_percent: Option<f64>,
+    /// Unix timestamp at which the current 24h plan segment ends.
+    pub current_segment_ends_at: Option<i64>,
     pub status: PaceStatus,
 }
 
@@ -558,6 +567,12 @@ fn calculate_window(
         PaceStatus::Unavailable
     };
 
+    let projected_remaining_at_reset = projected_remaining_at_reset(
+        used_percent,
+        forecast.projected_exhaustion_at,
+        forecast.projected_end_percent,
+    );
+    let current_segment = current_plan_segment(window, as_of, plan_breakdown.as_ref());
     PaceWindowView {
         window_id: window.id.clone(),
         forecast_basis: forecast.basis,
@@ -569,8 +584,55 @@ fn calculate_window(
         planned_used_percent: plan,
         plan_delta_percent_points: plan_delta,
         plan_breakdown,
+        projected_remaining_at_reset,
+        current_segment_remaining_percent: current_segment
+            .map(|(cumulative_plan, _)| cumulative_plan - used_percent),
+        current_segment_ends_at: current_segment.map(|(_, ends_at)| ends_at),
         status,
     }
+}
+
+fn projected_remaining_at_reset(
+    used_percent: f64,
+    projected_exhaustion_at: Option<i64>,
+    projected_end_percent: Option<f64>,
+) -> Option<f64> {
+    let current_remaining = (100.0 - used_percent).clamp(0.0, 100.0);
+    if projected_exhaustion_at.is_some() {
+        return Some(0.0);
+    }
+    projected_end_percent
+        .filter(|percent| percent.is_finite())
+        .map(|percent| (100.0 - percent).clamp(0.0, current_remaining))
+}
+
+/// Returns `(cumulative plan % at the segment end, segment end timestamp)` for the
+/// reset-aligned 24h segment containing `as_of`. Weekly windows use the weekday
+/// allocation; other windows of a day or longer use an even (linear) plan.
+fn current_plan_segment(
+    window: &UsageWindow,
+    as_of: i64,
+    breakdown: Option<&PacePlanBreakdownView>,
+) -> Option<(f64, i64)> {
+    let duration_seconds = window.window_duration_mins?.checked_mul(60)?;
+    if duration_seconds < DAY_SECONDS {
+        return None;
+    }
+    let resets_at = window.resets_at?;
+    let starts_at = resets_at - duration_seconds;
+    if as_of < starts_at || as_of >= resets_at {
+        return None;
+    }
+    if let Some(segment) =
+        breakdown.and_then(|breakdown| breakdown.segments.get(breakdown.current_segment_index))
+    {
+        return Some((segment.cumulative_percent, segment.ends_at.min(resets_at)));
+    }
+    let index = (as_of - starts_at) / DAY_SECONDS;
+    let ends_at = (starts_at + (index + 1) * DAY_SECONDS).min(resets_at);
+    let cumulative =
+        ((ends_at - starts_at) as f64 / duration_seconds as f64 * 100.0).clamp(0.0, 100.0);
+    Some((cumulative, ends_at))
 }
 
 #[derive(Default)]
@@ -1303,8 +1365,7 @@ fn window_duration_label(duration_minutes: Option<i64>, language: Language) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::LargeProviderFilter;
-    use crate::usage::project_large_layout;
+    use crate::usage::project_overlay_layout;
 
     fn weekly_window(used_percent: i32, resets_at: i64) -> UsageWindow {
         UsageWindow {
@@ -1337,11 +1398,11 @@ mod tests {
             issue_code: None,
             error_message: None,
         }];
-        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
         UsageViewState {
             revision: 1,
             providers,
-            large_layout,
+            layout,
         }
     }
 
@@ -1414,11 +1475,11 @@ mod tests {
             issue_code: None,
             error_message: None,
         }];
-        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
         let usage = UsageViewState {
             revision: 1,
             providers,
-            large_layout,
+            layout,
         };
         let mut history = PaceHistoryFile::default();
 
@@ -2100,6 +2161,87 @@ mod tests {
     }
 
     #[test]
+    fn current_segment_reports_headroom_or_borrowing_against_the_segment_end() {
+        let resets_at = 7 * DAY_SECONDS;
+        // Day 3 (index 2) midway: the segment ends at 3 days with 42.9% planned.
+        let as_of = 2 * DAY_SECONDS + DAY_SECONDS / 2;
+        let under = calculate_window(
+            &weekly_window(30, resets_at),
+            as_of,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert_eq!(under.current_segment_ends_at, Some(3 * DAY_SECONDS));
+        assert!((under.current_segment_remaining_percent.unwrap() - 12.9).abs() < 0.001);
+
+        let over = calculate_window(
+            &weekly_window(46, resets_at),
+            as_of,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert!((over.current_segment_remaining_percent.unwrap() + 3.1).abs() < 0.001);
+
+        // A one-day window has a single segment that ends at reset with a 100% plan.
+        let daily = UsageWindow {
+            window_duration_mins: Some(24 * 60),
+            ..weekly_window(40, DAY_SECONDS)
+        };
+        let daily_pace =
+            calculate_window(&daily, DAY_SECONDS / 4, &PaceSettings::default(), &[], None);
+        assert_eq!(daily_pace.current_segment_ends_at, Some(DAY_SECONDS));
+        assert!((daily_pace.current_segment_remaining_percent.unwrap() - 60.0).abs() < 0.001);
+
+        let short_window = UsageWindow {
+            window_duration_mins: Some(300),
+            ..weekly_window(10, 300 * 60)
+        };
+        let short = calculate_window(&short_window, 60, &PaceSettings::default(), &[], None);
+        assert_eq!(short.current_segment_remaining_percent, None);
+        assert_eq!(short.current_segment_ends_at, None);
+    }
+
+    #[test]
+    fn projected_remaining_at_reset_is_zero_on_early_exhaustion_and_clamped_otherwise() {
+        assert_eq!(
+            projected_remaining_at_reset(40.0, Some(1_000), Some(130.0)),
+            Some(0.0)
+        );
+        assert_eq!(
+            projected_remaining_at_reset(40.0, None, Some(70.0)),
+            Some(30.0)
+        );
+        // Never above what is left right now.
+        assert_eq!(
+            projected_remaining_at_reset(40.0, None, Some(20.0)),
+            Some(60.0)
+        );
+        assert_eq!(projected_remaining_at_reset(40.0, None, None), None);
+
+        let resets_at = 7 * DAY_SECONDS;
+        let window = weekly_window(50, resets_at);
+        // Half the window elapsed at 50% used: period average lands exactly at 100%.
+        let pace = calculate_window(
+            &window,
+            resets_at / 2,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert_eq!(pace.projected_remaining_at_reset, Some(0.0));
+        let calm = calculate_window(
+            &weekly_window(20, resets_at),
+            resets_at / 2,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert!((calm.projected_remaining_at_reset.unwrap() - 60.0).abs() < 0.001);
+    }
+
+    #[test]
     fn weekday_weights_normalize_to_exact_tenths() {
         assert_eq!(
             normalized_weekday_allocations(&[5; 7]),
@@ -2593,11 +2735,11 @@ mod tests {
             error_message: None,
         };
         let providers = vec![codex_provider.clone(), agy_provider.clone()];
-        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
         let usage = UsageViewState {
             revision: 1,
             providers,
-            large_layout,
+            layout,
         };
         let mut runtime = PaceRuntime::default();
         assert!(record_provider_samples(
@@ -2714,11 +2856,11 @@ mod tests {
             error_message: None,
         };
         let providers = vec![agy_provider.clone()];
-        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
         let usage = UsageViewState {
             revision: 1,
             providers,
-            large_layout,
+            layout,
         };
         let view = calculate_state(&usage, &PaceSettings::default(), &[]);
         let mut runtime = PaceRuntime::default();
@@ -2777,14 +2919,14 @@ mod tests {
             None,
             None,
         );
-        let large_layout = project_large_layout(
+        let layout = project_overlay_layout(
             std::slice::from_ref(&spend_managed),
-            LargeProviderFilter::All,
+            &ProviderId::REGISTERED,
         );
         let usage = UsageViewState {
             revision: 1,
             providers: vec![spend_managed.clone()],
-            large_layout,
+            layout,
         };
         let mut runtime = PaceRuntime::default();
         assert!(!record_provider_samples(
@@ -2835,9 +2977,9 @@ mod tests {
         let usage = UsageViewState {
             revision: 1,
             providers: vec![provider.clone()],
-            large_layout: project_large_layout(
+            layout: project_overlay_layout(
                 std::slice::from_ref(&provider),
-                LargeProviderFilter::All,
+                &ProviderId::REGISTERED,
             ),
         };
         let mut runtime = PaceRuntime::default();

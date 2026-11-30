@@ -13,8 +13,11 @@ Product principles and established technical and UX decisions are documented in 
 ## Key features
 
 - **An always-on-top overlay with three information densities**
-  - Small and Middle show the main limit window of the one service you choose. Middle adds a small dot when another service has a confirmed exhaustion risk.
-  - Large shows every limit window actually returned, in per-service sections with a filter.
+  - All three sizes show the same set of services, picked from the tray, the right-click menu or the icon chips in the Large header (several at once). Services are told apart by their official single-colour icon and name.
+  - Small: the same ring cell for every service, whether one or several are shown. The official icon and period (`5h`, `7d`) sit on the left, the remaining % sits inside a ring, and weekly windows add an I-shaped plan tick (98×56 for one service, 242×56 for three).
+  - Middle: one row per service with a unified pace gauge, a reset countdown and a weekly `7d` chip. A small dot appears when a hidden service has a confirmed exhaustion risk.
+  - Large (Pace Board): every limit window actually returned, as two-row lanes grouped by service, with action phrases such as `9% till 9 PM` and `3 pp borrowed`.
+  - Pace details window: per-window plan variance, weekly allocation by day, forecast basis and a run-out timeline.
 - **Independent service connections**
   - Turn Codex, Claude Code, and Antigravity on or off individually. Any combination works, including no Codex.
   - On first launch the app scans once for installed CLIs and turns on the services it finds.
@@ -107,3 +110,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 ## License
 
 QuotaPacer is distributed under the [MIT License](LICENSE). The Pretendard font is covered by a separate [SIL Open Font License](src-tauri/resources/licenses/Pretendard-OFL.txt).
+
+### Trademarks
+
+OpenAI, Claude, Antigravity and their logos are trademarks of their respective owners; QuotaPacer is an unofficial tool.
+
+The overlay and the pace details window use small single-colour service icons only to show where each value comes from; they never appear in the app icon, the tray icon or window titles.

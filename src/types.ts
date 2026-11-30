@@ -7,9 +7,6 @@ export const REGISTERED_PROVIDERS: readonly RegisteredProviderId[] = [
   "antigravity",
 ];
 
-export type LargeProviderFilter =
-  "all" | "codex" | "claude_code" | "antigravity";
-
 export type ConnectionState =
   | "disabled"
   | "consent_required"
@@ -111,15 +108,19 @@ export type LargeRowKind =
   | "short"
   | "detail"
   | "displayOnly"
-  | "reserveWaiting"
   | "reserveAvailable"
   | "reserveExhausted"
+  | "statusBanner"
+  | "reserveWaiting"
   | "regularExhausted"
-  | "statusBanner";
+  | "unusedGroup";
 
 export interface LargeLayoutRow {
   kind: LargeRowKind;
   windowId: string | null;
+  /** Every window folded into this row (`unusedGroup` folds a whole model group). */
+  windowIds: string[];
+  groupLabel: string | null;
   height: number;
 }
 
@@ -127,21 +128,38 @@ export interface LargeLayoutSection {
   provider: ProviderId;
   showHeader: boolean;
   rows: LargeLayoutRow[];
+  height: number;
 }
 
 export interface LargeLayoutProjection {
   width: number;
+  /** Window height (content height capped at 520px). */
   height: number;
-  showFilterBar: boolean;
-  activeFilter: LargeProviderFilter;
+  contentHeight: number;
+  showProviderChips: boolean;
   isEmptyGuide: boolean;
   sections: LargeLayoutSection[];
+}
+
+export interface CompactLayoutProjection {
+  width: number;
+  height: number;
+  laneHeight: number;
+}
+
+/** Rust-owned single source of truth for every overlay size. */
+export interface OverlayLayoutProjection {
+  enabledProviders: ProviderId[];
+  displayProviders: ProviderId[];
+  small: CompactLayoutProjection;
+  middle: CompactLayoutProjection;
+  large: LargeLayoutProjection;
 }
 
 export interface UsageViewState {
   revision: number;
   providers: ProviderUsageState[];
-  largeLayout: LargeLayoutProjection;
+  layout: OverlayLayoutProjection;
 }
 
 export interface CliInfo {
@@ -181,6 +199,11 @@ export interface PaceWindowView {
   plannedUsedPercent: number | null;
   planDeltaPercentPoints: number | null;
   planBreakdown?: PacePlanBreakdownView | null;
+  /** Remaining % expected at reset at the current pace (0 on early exhaustion). */
+  projectedRemainingAtReset?: number | null;
+  /** Plan at the end of the current 24h segment minus usage (negative = borrowed). */
+  currentSegmentRemainingPercent?: number | null;
+  currentSegmentEndsAt?: number | null;
   status: PaceStatus;
 }
 
@@ -189,7 +212,6 @@ export interface PaceViewState {
   updatedAtByProvider: Partial<Record<ProviderId, number>>;
 }
 
-export type LargePlanVisualization = "deviation" | "weeklyAllocation";
 export type Language = "ko" | "en";
 
 export interface PaceSettings {
@@ -232,7 +254,6 @@ export interface SettingsSession {
 
 export interface OverlayAppearance {
   overlayOpacity: number;
-  largePlanVisualization: LargePlanVisualization;
 }
 
 export type OverlayAppearancePhase = "preview" | "committed" | "reverted";

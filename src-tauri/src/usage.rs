@@ -1,14 +1,28 @@
-use crate::settings::LargeProviderFilter;
+use crate::settings::effective_display_providers;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Small uses one ring-cell grammar for every N ≥ 1:
+/// width = SMALL_PADDING + SMALL_CELL_WIDTH · N + SMALL_MENU_GUTTER (98 / 170 / 242).
+/// Only the empty guide (no enabled provider) keeps a wider text capsule.
+pub const SMALL_EMPTY_WIDTH: f64 = 152.0;
+pub const SMALL_HEIGHT: f64 = 56.0;
+pub const SMALL_CELL_WIDTH: f64 = 72.0;
+pub const SMALL_PADDING: f64 = 12.0;
+pub const SMALL_MENU_GUTTER: f64 = 14.0;
+pub const MIDDLE_WIDTH: f64 = 300.0;
+pub const MIDDLE_SINGLE_HEIGHT: f64 = 72.0;
+pub const MIDDLE_LANE_HEIGHT: f64 = 36.0;
+pub const MIDDLE_MULTI_PADDING: f64 = 12.0;
 pub const LARGE_OVERLAY_WIDTH: f64 = 360.0;
 pub const LARGE_EMPTY_GUIDE_HEIGHT: f64 = 240.0;
-pub const LARGE_OUTER_PADDING_HEIGHT: f64 = 16.0;
-pub const LARGE_HEADER_HEIGHT: f64 = 48.0;
-pub const LARGE_FILTER_BAR_HEIGHT: f64 = 32.0;
-pub const LARGE_SECTION_HEADER_HEIGHT: f64 = 28.0;
+pub const LARGE_HEADER_HEIGHT: f64 = 40.0;
+pub const LARGE_BLOCK_HEADER_HEIGHT: f64 = 22.0;
+pub const LARGE_BLOCK_GAP: f64 = 6.0;
+pub const LARGE_BOTTOM_PADDING: f64 = 8.0;
+pub const LARGE_LANE_HEIGHT: f64 = 44.0;
+pub const LARGE_FOOTNOTE_HEIGHT: f64 = 20.0;
 pub const LARGE_MAX_HEIGHT: f64 = 520.0;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
@@ -273,27 +287,46 @@ impl ProviderUsageState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LargeRowKind {
+    /// Window lane for a sub-day limit (e.g. 5 hours).
     Short,
+    /// Window lane for a limit of a day or longer (e.g. weekly).
     Detail,
+    /// Window lane for a limit without a reset time (no pace forecast).
     DisplayOnly,
-    ReserveWaiting,
+    /// Window lane for an active fallback reserve that still has capacity.
     ReserveAvailable,
+    /// Window lane for an active fallback reserve that has run out.
     ReserveExhausted,
-    RegularExhausted,
+    /// Lane that explains a provider connection problem or consent step.
     StatusBanner,
+    /// Footnote: an inactive fallback reserve waiting behind the regular limits.
+    ReserveWaiting,
+    /// Footnote: a regular window that hit 0% while the reserve carries the load.
+    RegularExhausted,
+    /// Footnote: a model group whose every window is untouched (100%, no reset time).
+    UnusedGroup,
 }
 
 impl LargeRowKind {
     pub const fn height(self) -> f64 {
         match self {
-            Self::Short => 80.0,
-            Self::Detail => 176.0,
-            Self::DisplayOnly => 56.0,
-            Self::ReserveWaiting => 48.0,
-            Self::ReserveAvailable | Self::ReserveExhausted => 56.0,
-            Self::RegularExhausted => 44.0,
-            Self::StatusBanner => 52.0,
+            Self::Short
+            | Self::Detail
+            | Self::DisplayOnly
+            | Self::ReserveAvailable
+            | Self::ReserveExhausted
+            | Self::StatusBanner => LARGE_LANE_HEIGHT,
+            Self::ReserveWaiting | Self::RegularExhausted | Self::UnusedGroup => {
+                LARGE_FOOTNOTE_HEIGHT
+            }
         }
+    }
+
+    const fn is_footnote(self) -> bool {
+        matches!(
+            self,
+            Self::ReserveWaiting | Self::RegularExhausted | Self::UnusedGroup
+        )
     }
 }
 
@@ -302,7 +335,33 @@ impl LargeRowKind {
 pub struct LargeLayoutRow {
     pub kind: LargeRowKind,
     pub window_id: Option<String>,
+    /// Every window folded into this row (only `UnusedGroup` folds more than one).
+    pub window_ids: Vec<String>,
+    /// Model group label for `UnusedGroup` rows.
+    pub group_label: Option<String>,
     pub height: f64,
+}
+
+impl LargeLayoutRow {
+    fn window(kind: LargeRowKind, window: &UsageWindow) -> Self {
+        Self {
+            kind,
+            window_id: Some(window.id.clone()),
+            window_ids: vec![window.id.clone()],
+            group_label: None,
+            height: kind.height(),
+        }
+    }
+
+    fn status_banner() -> Self {
+        Self {
+            kind: LargeRowKind::StatusBanner,
+            window_id: None,
+            window_ids: Vec::new(),
+            group_label: None,
+            height: LargeRowKind::StatusBanner.height(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -311,109 +370,147 @@ pub struct LargeLayoutSection {
     pub provider: ProviderId,
     pub show_header: bool,
     pub rows: Vec<LargeLayoutRow>,
+    pub height: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LargeLayoutProjection {
     pub is_empty_guide: bool,
-    pub show_filter_bar: bool,
-    pub active_filter: LargeProviderFilter,
+    pub show_provider_chips: bool,
     pub sections: Vec<LargeLayoutSection>,
     pub width: f64,
+    /// Window height: the content height capped at `LARGE_MAX_HEIGHT`.
     pub height: f64,
+    /// Full content height; larger than `height` when the board scrolls.
+    pub content_height: f64,
 }
 
 impl Default for LargeLayoutProjection {
     fn default() -> Self {
         Self {
             is_empty_guide: true,
-            show_filter_bar: false,
-            active_filter: LargeProviderFilter::All,
+            show_provider_chips: false,
             sections: Vec::new(),
             width: LARGE_OVERLAY_WIDTH,
             height: LARGE_EMPTY_GUIDE_HEIGHT,
+            content_height: LARGE_EMPTY_GUIDE_HEIGHT,
         }
     }
 }
 
-pub fn project_large_layout(
-    providers: &[ProviderUsageState],
-    requested_filter: LargeProviderFilter,
-) -> LargeLayoutProjection {
-    let enabled_providers = providers
-        .iter()
-        .filter(|provider| provider.enabled)
-        .collect::<Vec<_>>();
-    if enabled_providers.is_empty() {
-        return LargeLayoutProjection::default();
-    }
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactLayoutProjection {
+    pub width: f64,
+    pub height: f64,
+    /// Height of one provider lane/cell inside the capsule.
+    pub lane_height: f64,
+}
 
-    let show_filter_bar = enabled_providers.len() >= 2;
-    let active_filter = if !show_filter_bar {
-        LargeProviderFilter::All
-    } else if let Some(target_provider) = requested_filter.provider() {
-        if enabled_providers
-            .iter()
-            .any(|provider| provider.provider == target_provider)
-        {
-            requested_filter
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayLayoutProjection {
+    /// Enabled providers in registry order.
+    pub enabled_providers: Vec<ProviderId>,
+    /// Providers drawn on the overlay (saved display set ∩ enabled, with fallback).
+    pub display_providers: Vec<ProviderId>,
+    pub small: CompactLayoutProjection,
+    pub middle: CompactLayoutProjection,
+    pub large: LargeLayoutProjection,
+}
+
+impl Default for OverlayLayoutProjection {
+    fn default() -> Self {
+        project_overlay_layout(&[], &ProviderId::REGISTERED)
+    }
+}
+
+/// Single source of truth for every overlay size. React renders exactly these
+/// providers, cells, lanes and rows, and Rust sizes the window from the same numbers.
+pub fn project_overlay_layout(
+    providers: &[ProviderUsageState],
+    saved_display_providers: &[ProviderId],
+) -> OverlayLayoutProjection {
+    let enabled_providers = ProviderId::REGISTERED
+        .into_iter()
+        .filter(|id| {
+            providers
+                .iter()
+                .any(|provider| provider.provider == *id && provider.enabled)
+        })
+        .collect::<Vec<_>>();
+    let display_providers =
+        effective_display_providers(saved_display_providers, &enabled_providers);
+    let count = display_providers.len().max(1) as f64;
+
+    let small = CompactLayoutProjection {
+        width: if display_providers.is_empty() {
+            SMALL_EMPTY_WIDTH
         } else {
-            LargeProviderFilter::All
+            SMALL_PADDING + SMALL_CELL_WIDTH * count + SMALL_MENU_GUTTER
+        },
+        height: SMALL_HEIGHT,
+        lane_height: SMALL_HEIGHT,
+    };
+    let middle = if display_providers.len() >= 2 {
+        CompactLayoutProjection {
+            width: MIDDLE_WIDTH,
+            height: MIDDLE_MULTI_PADDING + MIDDLE_LANE_HEIGHT * count,
+            lane_height: MIDDLE_LANE_HEIGHT,
         }
     } else {
-        LargeProviderFilter::All
+        CompactLayoutProjection {
+            width: MIDDLE_WIDTH,
+            height: MIDDLE_SINGLE_HEIGHT,
+            lane_height: MIDDLE_SINGLE_HEIGHT,
+        }
     };
 
-    let visible_providers = match active_filter.provider() {
-        Some(target) => enabled_providers
-            .into_iter()
-            .filter(|provider| provider.provider == target)
-            .collect::<Vec<_>>(),
-        None => enabled_providers,
-    };
-
-    let show_section_headers = visible_providers.len() >= 2;
-    let mut sections = Vec::with_capacity(visible_providers.len());
-
-    for provider in visible_providers {
-        let rows = project_provider_large_rows(provider);
-        sections.push(LargeLayoutSection {
-            provider: provider.provider,
-            show_header: show_section_headers,
-            rows,
-        });
-    }
-
-    let filter_height = if show_filter_bar {
-        LARGE_FILTER_BAR_HEIGHT
+    let large = if display_providers.is_empty() {
+        LargeLayoutProjection::default()
     } else {
-        0.0
+        let show_section_headers = display_providers.len() >= 2;
+        let sections = display_providers
+            .iter()
+            .filter_map(|id| providers.iter().find(|provider| provider.provider == *id))
+            .map(|provider| {
+                let rows = project_provider_large_rows(provider);
+                let rows_height: f64 = rows.iter().map(|row| row.height).sum();
+                let header_height = if show_section_headers {
+                    LARGE_BLOCK_HEADER_HEIGHT
+                } else {
+                    0.0
+                };
+                LargeLayoutSection {
+                    provider: provider.provider,
+                    show_header: show_section_headers,
+                    rows,
+                    height: header_height + rows_height,
+                }
+            })
+            .collect::<Vec<_>>();
+        let gaps = sections.len().saturating_sub(1) as f64 * LARGE_BLOCK_GAP;
+        let content_height = LARGE_HEADER_HEIGHT
+            + sections.iter().map(|section| section.height).sum::<f64>()
+            + gaps
+            + LARGE_BOTTOM_PADDING;
+        LargeLayoutProjection {
+            is_empty_guide: false,
+            show_provider_chips: enabled_providers.len() >= 2,
+            sections,
+            width: LARGE_OVERLAY_WIDTH,
+            height: content_height.min(LARGE_MAX_HEIGHT),
+            content_height,
+        }
     };
-    let section_headers_height = sections
-        .iter()
-        .filter(|section| section.show_header)
-        .count() as f64
-        * LARGE_SECTION_HEADER_HEIGHT;
-    let rows_height: f64 = sections
-        .iter()
-        .flat_map(|section| section.rows.iter())
-        .map(|row| row.height)
-        .sum();
-    let height = (LARGE_OUTER_PADDING_HEIGHT
-        + LARGE_HEADER_HEIGHT
-        + filter_height
-        + section_headers_height
-        + rows_height)
-        .min(LARGE_MAX_HEIGHT);
 
-    LargeLayoutProjection {
-        is_empty_guide: false,
-        show_filter_bar,
-        active_filter,
-        sections,
-        width: LARGE_OVERLAY_WIDTH,
-        height,
+    OverlayLayoutProjection {
+        enabled_providers,
+        display_providers,
+        small,
+        middle,
+        large,
     }
 }
 
@@ -423,46 +520,68 @@ fn project_provider_large_rows(provider: &ProviderUsageState) -> Vec<LargeLayout
         ConnectionState::Ready | ConnectionState::Stale
     ) || provider.windows.is_empty()
     {
-        return vec![LargeLayoutRow {
-            kind: LargeRowKind::StatusBanner,
-            window_id: None,
-            height: LargeRowKind::StatusBanner.height(),
-        }];
+        return vec![LargeLayoutRow::status_banner()];
     }
 
+    let valid = |window: &&UsageWindow| {
+        valid_percent(window.remaining_percent).is_some()
+            && valid_percent(window.used_percent).is_some()
+    };
+    let group_order = model_group_order(provider);
     let mut regular = provider
         .windows
         .iter()
         .filter(|window| window.role == UsageWindowRole::Regular)
+        .filter(valid)
         .collect::<Vec<_>>();
-    regular.sort_by(|left, right| compare_large_regular_windows(left, right));
-
+    regular.sort_by(|left, right| {
+        group_rank(&group_order, left)
+            .cmp(&group_rank(&group_order, right))
+            .then_with(|| compare_large_regular_windows(left, right))
+    });
     let mut reserves = provider
         .windows
         .iter()
         .filter(|window| window.role == UsageWindowRole::FallbackReserve)
+        .filter(valid)
         .collect::<Vec<_>>();
     reserves.sort_by(|left, right| compare_windows(left, right));
 
-    let mut rows = Vec::new();
-    for window in regular.into_iter().chain(reserves) {
-        let Some(remaining) = valid_percent(window.remaining_percent) else {
-            continue;
-        };
-        if valid_percent(window.used_percent).is_none() {
+    let unused_groups = group_order
+        .iter()
+        .filter(|label| {
+            let members = regular
+                .iter()
+                .filter(|window| window_group(window) == Some(label.as_str()))
+                .collect::<Vec<_>>();
+            !members.is_empty() && members.iter().all(|window| is_untouched_window(window))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let mut lanes = Vec::new();
+    let mut footnotes = Vec::new();
+    for label in &unused_groups {
+        let window_ids = regular
+            .iter()
+            .filter(|window| window_group(window) == Some(label.as_str()))
+            .map(|window| window.id.clone())
+            .collect::<Vec<_>>();
+        footnotes.push(LargeLayoutRow {
+            kind: LargeRowKind::UnusedGroup,
+            window_id: window_ids.first().cloned(),
+            window_ids,
+            group_label: Some(label.clone()),
+            height: LargeRowKind::UnusedGroup.height(),
+        });
+    }
+
+    for window in regular {
+        if window_group(window).is_some_and(|label| unused_groups.iter().any(|u| u == label)) {
             continue;
         }
-        let kind = if window.role == UsageWindowRole::FallbackReserve {
-            if provider.fallback_active {
-                if remaining > 0.0 {
-                    LargeRowKind::ReserveAvailable
-                } else {
-                    LargeRowKind::ReserveExhausted
-                }
-            } else {
-                LargeRowKind::ReserveWaiting
-            }
-        } else if provider.fallback_active {
+        let remaining = window.remaining_percent.unwrap_or(0.0);
+        let kind = if provider.fallback_active {
             if remaining <= 0.0 {
                 LargeRowKind::RegularExhausted
             } else {
@@ -479,23 +598,81 @@ fn project_provider_large_rows(provider: &ProviderUsageState) -> Vec<LargeLayout
         } else {
             LargeRowKind::Detail
         };
-
-        rows.push(LargeLayoutRow {
-            kind,
-            window_id: Some(window.id.clone()),
-            height: kind.height(),
-        });
+        let row = LargeLayoutRow::window(kind, window);
+        if kind.is_footnote() {
+            footnotes.push(row);
+        } else {
+            lanes.push(row);
+        }
     }
 
-    if rows.is_empty() {
-        rows.push(LargeLayoutRow {
-            kind: LargeRowKind::StatusBanner,
-            window_id: None,
-            height: LargeRowKind::StatusBanner.height(),
-        });
+    for window in reserves {
+        let remaining = window.remaining_percent.unwrap_or(0.0);
+        let kind = if provider.fallback_active {
+            if remaining > 0.0 {
+                LargeRowKind::ReserveAvailable
+            } else {
+                LargeRowKind::ReserveExhausted
+            }
+        } else {
+            LargeRowKind::ReserveWaiting
+        };
+        let row = LargeLayoutRow::window(kind, window);
+        if kind.is_footnote() {
+            footnotes.push(row);
+        } else {
+            // The active reserve is what the user is spending now: lead with it.
+            lanes.insert(0, row);
+        }
     }
 
-    rows
+    // Footnotes always trail the lanes: exhausted regular limits first, then the
+    // waiting reserve, then folded model groups.
+    footnotes.sort_by_key(|row| match row.kind {
+        LargeRowKind::RegularExhausted => 0,
+        LargeRowKind::ReserveWaiting => 1,
+        _ => 2,
+    });
+    lanes.extend(footnotes);
+    if lanes.is_empty() {
+        lanes.push(LargeLayoutRow::status_banner());
+    }
+    lanes
+}
+
+fn window_group(window: &UsageWindow) -> Option<&str> {
+    (window.scope == ScopeKind::ModelGroup)
+        .then_some(window.scope_label.as_deref())
+        .flatten()
+}
+
+fn model_group_order(provider: &ProviderUsageState) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    for window in &provider.windows {
+        if window.role != UsageWindowRole::Regular {
+            continue;
+        }
+        if let Some(label) = window_group(window) {
+            if !order.iter().any(|existing| existing == label) {
+                order.push(label.to_string());
+            }
+        }
+    }
+    order
+}
+
+fn group_rank(order: &[String], window: &UsageWindow) -> usize {
+    window_group(window)
+        .and_then(|label| order.iter().position(|existing| existing == label))
+        .unwrap_or(0)
+}
+
+/// Antigravity reports untouched buckets with no reset time and a full quota.
+fn is_untouched_window(window: &UsageWindow) -> bool {
+    window.resets_at.is_none()
+        && window
+            .remaining_percent
+            .is_some_and(|remaining| remaining >= 100.0 - f64::EPSILON)
 }
 
 fn valid_percent(value: Option<f64>) -> Option<f64> {
@@ -514,7 +691,7 @@ fn compare_large_regular_windows(left: &UsageWindow, right: &UsageWindow) -> Ord
 pub struct UsageViewState {
     pub revision: u64,
     pub providers: Vec<ProviderUsageState>,
-    pub large_layout: LargeLayoutProjection,
+    pub layout: OverlayLayoutProjection,
 }
 
 impl UsageViewState {
@@ -653,8 +830,29 @@ mod tests {
         assert_eq!(stale.error_message.as_deref(), Some("연결 끊김"));
     }
 
+    fn ready(
+        provider: ProviderId,
+        windows: Vec<UsageWindow>,
+        fallback_active: bool,
+    ) -> ProviderUsageState {
+        ProviderUsageState::successful(
+            provider,
+            windows,
+            fallback_active,
+            None,
+            None,
+            1_000_000,
+            None,
+            None,
+        )
+    }
+
+    fn kinds(section: &LargeLayoutSection) -> Vec<LargeRowKind> {
+        section.rows.iter().map(|row| row.kind).collect()
+    }
+
     #[test]
-    fn large_layout_projection_handles_single_codex_reserve_and_cap() {
+    fn single_provider_layout_omits_block_headers_and_uses_uniform_lanes() {
         let short = regular_window(
             ProviderId::Codex,
             "five-hours",
@@ -669,77 +867,214 @@ mod tests {
             60.0,
             Some(2_000_000),
         );
-        let reserve = reserve_window("gpt-reserve:primary", 90.0);
-
-        let single = ProviderUsageState::successful(
-            ProviderId::Codex,
-            vec![short.clone(), weekly.clone()],
-            false,
-            None,
-            Some(short.id.clone()),
-            1_000_000,
-            None,
-            None,
+        let layout = project_overlay_layout(
+            &[ready(ProviderId::Codex, vec![weekly, short], false)],
+            &ProviderId::REGISTERED,
         );
-        let projected = project_large_layout(&[single], LargeProviderFilter::All);
-        assert!(!projected.is_empty_guide);
-        assert!(!projected.show_filter_bar);
-        assert_eq!(projected.sections.len(), 1);
-        assert!(!projected.sections[0].show_header);
-        assert_eq!(projected.height, 16.0 + 48.0 + 80.0 + 176.0);
-
-        // Inactive reserve sits below regular windows at 48px.
-        let with_waiting_reserve = ProviderUsageState::successful(
-            ProviderId::Codex,
-            vec![weekly.clone(), reserve.clone()],
-            false,
-            None,
-            Some(weekly.id.clone()),
-            1_000_000,
-            None,
-            None,
-        );
-        let waiting = project_large_layout(&[with_waiting_reserve], LargeProviderFilter::All);
-        assert_eq!(waiting.height, 16.0 + 48.0 + 176.0 + 48.0);
+        assert_eq!(layout.display_providers, vec![ProviderId::Codex]);
+        assert_eq!((layout.small.width, layout.small.height), (98.0, 56.0));
+        assert_eq!((layout.middle.width, layout.middle.height), (300.0, 72.0));
+        let large = &layout.large;
+        assert!(!large.is_empty_guide);
+        assert!(!large.show_provider_chips);
+        assert!(!large.sections[0].show_header);
         assert_eq!(
-            waiting.sections[0].rows[1].kind,
-            LargeRowKind::ReserveWaiting
+            kinds(&large.sections[0]),
+            vec![LargeRowKind::Short, LargeRowKind::Detail]
         );
+        // header 40 + two 44px lanes + bottom 8
+        assert_eq!(large.height, 40.0 + 44.0 * 2.0 + 8.0);
+        assert_eq!(large.content_height, large.height);
+    }
 
-        // Active reserve hides remaining regular windows and shows exhausted regular (44px) + reserve (56px).
+    #[test]
+    fn reserve_rows_lead_when_active_and_fold_into_footnotes_otherwise() {
+        let weekly = regular_window(
+            ProviderId::Codex,
+            "weekly",
+            Some(10_080),
+            60.0,
+            Some(2_000_000),
+        );
+        let reserve = reserve_window("gpt-reserve:primary", 90.0);
+        let waiting = project_overlay_layout(
+            &[ready(
+                ProviderId::Codex,
+                vec![reserve.clone(), weekly.clone()],
+                false,
+            )],
+            &[ProviderId::Codex],
+        );
+        assert_eq!(
+            kinds(&waiting.large.sections[0]),
+            vec![LargeRowKind::Detail, LargeRowKind::ReserveWaiting]
+        );
+        assert_eq!(waiting.large.height, 40.0 + 44.0 + 20.0 + 8.0);
+
         let exhausted = regular_window(
             ProviderId::Codex,
-            "exhausted",
+            "five-hours",
             Some(300),
             0.0,
             Some(2_000_000),
         );
-        let with_active_reserve = ProviderUsageState::successful(
-            ProviderId::Codex,
-            vec![exhausted, weekly, reserve],
-            true,
-            None,
-            None,
-            1_000_000,
-            None,
+        let active = project_overlay_layout(
+            &[ready(
+                ProviderId::Codex,
+                vec![exhausted, weekly, reserve],
+                true,
+            )],
+            &[ProviderId::Codex],
+        );
+        // Active reserve first, non-exhausted regular windows hidden, 0% regular as footnote.
+        assert_eq!(
+            kinds(&active.large.sections[0]),
+            vec![
+                LargeRowKind::ReserveAvailable,
+                LargeRowKind::RegularExhausted
+            ]
+        );
+        assert_eq!(active.large.height, 40.0 + 44.0 + 20.0 + 8.0);
+    }
+
+    #[test]
+    fn untouched_model_groups_collapse_into_one_footnote() {
+        let mut gemini_5h = regular_window(
+            ProviderId::Antigravity,
+            "gemini-5h",
+            Some(300),
+            78.0,
+            Some(2_000_000),
+        );
+        gemini_5h.scope_label = Some("Gemini Models".to_string());
+        let mut third_party_5h =
+            regular_window(ProviderId::Antigravity, "3p-5h", Some(300), 100.0, None);
+        third_party_5h.scope_label = Some("Claude and GPT models".to_string());
+        let mut third_party_weekly = regular_window(
+            ProviderId::Antigravity,
+            "3p-weekly",
+            Some(10_080),
+            100.0,
             None,
         );
-        let active = project_large_layout(&[with_active_reserve], LargeProviderFilter::All);
-        assert_eq!(active.height, 16.0 + 48.0 + 44.0 + 56.0);
-        assert_eq!(active.sections[0].rows.len(), 2);
+        third_party_weekly.scope_label = Some("Claude and GPT models".to_string());
+        let mut gemini_weekly = regular_window(
+            ProviderId::Antigravity,
+            "gemini-weekly",
+            Some(10_080),
+            40.0,
+            Some(2_000_000),
+        );
+        gemini_weekly.scope_label = Some("Gemini Models".to_string());
+
+        let layout = project_overlay_layout(
+            &[ready(
+                ProviderId::Antigravity,
+                vec![third_party_weekly, gemini_weekly, third_party_5h, gemini_5h],
+                false,
+            )],
+            &ProviderId::REGISTERED,
+        );
+        let section = &layout.large.sections[0];
         assert_eq!(
-            active.sections[0].rows[0].kind,
-            LargeRowKind::RegularExhausted
+            kinds(section),
+            vec![
+                LargeRowKind::Short,
+                LargeRowKind::Detail,
+                LargeRowKind::UnusedGroup
+            ]
+        );
+        let folded = &section.rows[2];
+        assert_eq!(folded.group_label.as_deref(), Some("Claude and GPT models"));
+        assert_eq!(folded.window_ids.len(), 2);
+        assert_eq!(section.height, 44.0 * 2.0 + 20.0);
+    }
+
+    #[test]
+    fn multi_provider_layout_follows_the_display_set_and_caps_large_height() {
+        let codex = ProviderUsageState::failure_from(
+            &ProviderUsageState::starting(ProviderId::Codex),
+            ConnectionState::LoginRequired,
+            UsageIssueCode::LoginRequired,
+            "login required",
+        );
+        let claude = ready(
+            ProviderId::ClaudeCode,
+            vec![
+                regular_window(
+                    ProviderId::ClaudeCode,
+                    "five_hour",
+                    Some(300),
+                    70.0,
+                    Some(2_000_000),
+                ),
+                regular_window(
+                    ProviderId::ClaudeCode,
+                    "seven_day",
+                    Some(10_080),
+                    41.0,
+                    Some(2_000_000),
+                ),
+            ],
+            false,
+        );
+        let agy = ready(
+            ProviderId::Antigravity,
+            vec![regular_window(
+                ProviderId::Antigravity,
+                "gemini-5h",
+                Some(300),
+                78.0,
+                Some(2_000_000),
+            )],
+            false,
+        );
+        let providers = vec![codex, claude, agy];
+
+        let all = project_overlay_layout(&providers, &ProviderId::REGISTERED);
+        assert_eq!(all.display_providers, ProviderId::REGISTERED.to_vec());
+        assert_eq!(
+            (all.small.width, all.small.height),
+            (12.0 + 72.0 * 3.0 + 14.0, 56.0)
         );
         assert_eq!(
-            active.sections[0].rows[1].kind,
-            LargeRowKind::ReserveAvailable
+            (all.middle.width, all.middle.height),
+            (300.0, 12.0 + 36.0 * 3.0)
+        );
+        assert!(all.large.show_provider_chips);
+        assert!(all.large.sections.iter().all(|section| section.show_header));
+        assert_eq!(
+            kinds(&all.large.sections[0]),
+            vec![LargeRowKind::StatusBanner]
+        );
+        // 40 + (22+44) + (22+88) + (22+44) + 2 gaps*6 + 8
+        assert_eq!(
+            all.large.content_height,
+            40.0 + 66.0 + 110.0 + 66.0 + 12.0 + 8.0
         );
 
-        // Height caps at 520px.
-        let many_short = ProviderUsageState::successful(
+        let two = project_overlay_layout(
+            &providers,
+            &[ProviderId::ClaudeCode, ProviderId::Antigravity],
+        );
+        assert_eq!(
+            two.display_providers,
+            vec![ProviderId::ClaudeCode, ProviderId::Antigravity]
+        );
+        assert_eq!(two.small.width, 12.0 + 72.0 * 2.0 + 14.0);
+        assert_eq!(two.middle.height, 12.0 + 36.0 * 2.0);
+        assert!(two.large.show_provider_chips);
+
+        // A saved set without enabled overlap falls back to every enabled provider.
+        let fallback = project_overlay_layout(&providers[1..], &[ProviderId::Codex]);
+        assert_eq!(
+            fallback.display_providers,
+            vec![ProviderId::ClaudeCode, ProviderId::Antigravity]
+        );
+
+        let many = ready(
             ProviderId::Codex,
-            (0..8)
+            (0..12)
                 .map(|index| {
                     regular_window(
                         ProviderId::Codex,
@@ -751,91 +1086,28 @@ mod tests {
                 })
                 .collect(),
             false,
-            None,
-            None,
-            1_000_000,
-            None,
-            None,
         );
-        let capped = project_large_layout(&[many_short], LargeProviderFilter::All);
-        assert_eq!(capped.height, 520.0);
-    }
+        let capped = project_overlay_layout(&[many], &[ProviderId::Codex]);
+        assert_eq!(capped.large.height, 520.0);
+        assert!(capped.large.content_height > 520.0);
 
-    #[test]
-    fn large_layout_projection_handles_multi_provider_sections_status_banner_and_display_only() {
-        let codex = ProviderUsageState::failure_from(
-            &ProviderUsageState::starting(ProviderId::Codex),
-            ConnectionState::LoginRequired,
-            UsageIssueCode::LoginRequired,
-            "login required",
-        );
-        let agy_5h = regular_window(
-            ProviderId::Antigravity,
-            "gemini-5h",
-            Some(300),
-            78.0,
-            Some(2_000_000),
-        );
-        let agy_unused = regular_window(
-            ProviderId::Antigravity,
-            "3p-weekly",
-            Some(10_080),
-            100.0,
-            None,
-        );
-        let agy = ProviderUsageState::successful(
-            ProviderId::Antigravity,
-            vec![agy_5h, agy_unused],
-            false,
-            None,
-            None,
-            1_000_000,
-            None,
-            None,
-        );
-
-        let all_view =
-            project_large_layout(&[codex.clone(), agy.clone()], LargeProviderFilter::All);
-        assert!(!all_view.is_empty_guide);
-        assert!(all_view.show_filter_bar);
-        assert_eq!(all_view.sections.len(), 2);
-        assert!(all_view.sections[0].show_header);
-        assert!(all_view.sections[1].show_header);
-        assert_eq!(
-            all_view.sections[0].rows[0].kind,
-            LargeRowKind::StatusBanner
-        );
-        assert_eq!(all_view.sections[1].rows[0].kind, LargeRowKind::Short);
-        assert_eq!(all_view.sections[1].rows[1].kind, LargeRowKind::DisplayOnly);
-        // 16 + 48 + 32 (filter) + 28*2 (2 headers) + 52 + 80 + 56 = 340
-        assert_eq!(all_view.height, 340.0);
-
-        // Filtering to Antigravity keeps the filter bar (since 2 providers enabled)
-        // and omits section headers for single-provider density.
-        let filtered = project_large_layout(&[codex, agy], LargeProviderFilter::Antigravity);
-        assert!(filtered.show_filter_bar);
-        assert_eq!(filtered.active_filter, LargeProviderFilter::Antigravity);
-        assert_eq!(filtered.sections.len(), 1);
-        assert!(!filtered.sections[0].show_header);
-        // 16 + 48 + 32 + 80 + 56 = 232
-        assert_eq!(filtered.height, 232.0);
-
-        // Zero enabled providers yields the 240px empty guide.
-        let empty = project_large_layout(
+        let empty = project_overlay_layout(
             &[
                 ProviderUsageState::disabled(ProviderId::Codex),
                 ProviderUsageState::disabled(ProviderId::Antigravity),
             ],
-            LargeProviderFilter::All,
+            &ProviderId::REGISTERED,
         );
-        assert!(empty.is_empty_guide);
-        assert_eq!(empty.height, 240.0);
+        assert!(empty.large.is_empty_guide);
+        assert!(empty.display_providers.is_empty());
+        assert_eq!(empty.large.height, 240.0);
+        assert_eq!((empty.small.width, empty.middle.height), (152.0, 72.0));
     }
 
     #[test]
     fn multi_provider_usage_view_serializes_expected_camel_case_shape() {
         let providers = vec![
-            ProviderUsageState::successful(
+            ready(
                 ProviderId::Codex,
                 vec![regular_window(
                     ProviderId::Codex,
@@ -845,13 +1117,8 @@ mod tests {
                     Some(2_000_000),
                 )],
                 false,
-                None,
-                Some("codex/codex:primary".to_string()),
-                1_000_000,
-                None,
-                None,
             ),
-            ProviderUsageState::successful(
+            ready(
                 ProviderId::Antigravity,
                 vec![regular_window(
                     ProviderId::Antigravity,
@@ -861,35 +1128,34 @@ mod tests {
                     Some(2_000_000),
                 )],
                 false,
-                None,
-                Some("antigravity/gemini-5h".to_string()),
-                1_000_000,
-                None,
-                None,
             ),
         ];
-        let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
         let view = UsageViewState {
             revision: 7,
             providers,
-            large_layout,
+            layout,
         };
 
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["revision"], 7);
         assert_eq!(json["providers"][0]["provider"], "codex");
-        assert_eq!(json["providers"][0]["windows"][0]["scope"], "account");
-        assert_eq!(json["providers"][1]["provider"], "antigravity");
         assert_eq!(json["providers"][1]["windows"][0]["scope"], "modelGroup");
-        assert_eq!(
-            json["providers"][1]["windows"][0]["scopeLabel"],
-            "Gemini Models"
-        );
         assert_eq!(json["providers"][1]["windows"][0]["remainingPercent"], 77.5);
-        assert_eq!(json["largeLayout"]["showFilterBar"], true);
         assert_eq!(
-            json["largeLayout"]["sections"][0]["rows"][0]["kind"],
+            json["layout"]["displayProviders"],
+            serde_json::json!(["codex", "antigravity"])
+        );
+        assert_eq!(json["layout"]["small"]["width"], 170.0);
+        assert_eq!(json["layout"]["middle"]["laneHeight"], 36.0);
+        assert_eq!(json["layout"]["large"]["showProviderChips"], true);
+        assert_eq!(
+            json["layout"]["large"]["sections"][0]["rows"][0]["kind"],
             "short"
+        );
+        assert_eq!(
+            json["layout"]["large"]["sections"][0]["rows"][0]["windowIds"],
+            serde_json::json!(["codex/codex:primary"])
         );
     }
 }

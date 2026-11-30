@@ -1,0 +1,1826 @@
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { text, useLanguage } from "./i18n";
+import {
+  formatWeekdayTime,
+  isShortWindow,
+  longWindowAction,
+  paceGaugeModel,
+  plannedRemainingPercent,
+  providerUpdatedAt,
+  resetCountdown,
+  shortPaceStatus,
+  shortWindowVerdict,
+  weeklyChipWindow,
+  windowVerdict,
+  formatApproximateDuration,
+  formatLeadDuration,
+  hasConfirmedEarlyExhaustion,
+  verdictGlyph,
+  verdictPhrase,
+  type Verdict,
+} from "./pace";
+import { PaceGauge } from "./PaceGauge";
+import { ProviderIcon } from "./ProviderIcon";
+import type {
+  ExtraUsageStatus,
+  LargeLayoutRow,
+  PaceViewState,
+  PaceWindowView,
+  ProviderId,
+  ProviderUsageState,
+  UsageViewState,
+  UsageWindow,
+} from "./types";
+import {
+  consentOutsideSessionHint,
+  displayedProviders,
+  displayPercent,
+  effectiveDisplayProviders,
+  extraUsageBadgeLabel,
+  extraUsageBilledNotice,
+  formatWindowDuration,
+  formatWindowLabel,
+  hiddenProvidersWithExhaustionRisk,
+  isLunaReserve,
+  localizedConnectionTitle,
+  localizedIssueDetail,
+  preferredCompactWindow,
+  providerDisplayName,
+  providersWithExhaustionRisk,
+  sessionReportedLabel,
+  shortGroupLabel,
+  spendManagedDetail,
+  staleAgeLabel,
+  staleLabel,
+  staleReasonLabel,
+  usageTone,
+} from "./usage";
+
+export type OverlaySize = "small" | "middle" | "large";
+
+export interface OverlayMenuPosition {
+  x: number;
+  y: number;
+}
+
+export interface CliRecoveryActions {
+  configuredPath: string | null;
+  error: string | null;
+  pending: boolean;
+  choose: () => Promise<void>;
+  useAutomatic: () => Promise<void>;
+}
+
+export interface ConsentActions {
+  pending: boolean;
+  error: string | null;
+  grant: () => Promise<void>;
+}
+
+export interface OverlayActions {
+  openSettings: () => void;
+  openPaceDetail: () => void;
+  openMenu: (position: OverlayMenuPosition) => void;
+  toggleProvider: (provider: ProviderId, visible: boolean) => void;
+  recoveryForProvider: (
+    providerState: ProviderUsageState,
+  ) => CliRecoveryActions | undefined;
+  consentForProvider: (
+    providerState: ProviderUsageState,
+  ) => ConsentActions | undefined;
+}
+
+export interface OverlayProps {
+  size: OverlaySize;
+  usage: UsageViewState;
+  pace: PaceViewState;
+  /** Saved display set; chips show `saved ∩ enabled` (with the same fallback as Rust). */
+  savedDisplayProviders: ProviderId[];
+  togglePending?: boolean;
+  actions: OverlayActions;
+  /** Preview-only: render hover affordances (⋯) as if hovered. */
+  forceHover?: boolean;
+}
+
+const stopPointer = (event: React.PointerEvent) => event.stopPropagation();
+
+/* ================================================================== */
+/* Small shared pieces                                                 */
+/* ================================================================== */
+
+function extraUsageShortLabel(status: ExtraUsageStatus, language: "ko" | "en") {
+  switch (status) {
+    case "active":
+      return text(language, "추가 사용량", "Extra usage");
+    case "limitReached":
+      return text(language, "추가 한도", "Extra limit");
+    case "spendManaged":
+      return text(language, "지출 한도", "Spend limit");
+  }
+}
+
+function ExtraUsageChip({
+  status,
+  compact = false,
+}: {
+  status: ExtraUsageStatus | null | undefined;
+  compact?: boolean;
+}) {
+  const language = useLanguage();
+  const label = extraUsageBadgeLabel(status, language);
+  if (!label || !status) return null;
+  return (
+    <span
+      className={`extra-usage-chip status-${status}`}
+      title={label}
+      aria-label={label}
+    >
+      {compact ? extraUsageShortLabel(status, language) : label}
+    </span>
+  );
+}
+
+function SessionConsentHint({
+  providerState,
+}: {
+  providerState: ProviderUsageState;
+}) {
+  const language = useLanguage();
+  if (
+    providerState.connection !== "ready" ||
+    providerState.windows.length === 0 ||
+    providerState.issueCode !== "oauthConsentRequired"
+  ) {
+    return null;
+  }
+  const hint = consentOutsideSessionHint(language);
+  return (
+    <span className="session-consent-hint" title={hint} aria-label={hint}>
+      {text(language, "상시 갱신 동의", "Consent")}
+    </span>
+  );
+}
+
+export function MoreMenuButton({
+  onOpen,
+}: {
+  onOpen: (position: OverlayMenuPosition) => void;
+}) {
+  const language = useLanguage();
+  return (
+    <button
+      type="button"
+      className="more-menu-button"
+      aria-label={text(language, "더보기 메뉴", "More menu")}
+      aria-haspopup="menu"
+      onPointerDown={stopPointer}
+      onClick={(event) => {
+        const bounds = event.currentTarget.getBoundingClientRect();
+        onOpen({ x: bounds.left, y: bounds.bottom });
+      }}
+    >
+      <svg viewBox="0 0 16 4" aria-hidden="true">
+        <circle cx="2" cy="2" r="1.5" />
+        <circle cx="8" cy="2" r="1.5" />
+        <circle cx="14" cy="2" r="1.5" />
+      </svg>
+    </button>
+  );
+}
+
+function PaceDetailButton({ onOpen }: { onOpen: () => void }) {
+  const language = useLanguage();
+  const label = text(language, "페이스 상세 열기", "Open pace details");
+  return (
+    <button
+      type="button"
+      className="icon-button pace-detail-button"
+      aria-label={label}
+      title={label}
+      onPointerDown={stopPointer}
+      onClick={onOpen}
+    >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M2.5 13.5h11" />
+        <path d="M4.5 11V7.5M8 11V4.5M11.5 11V8.5" />
+      </svg>
+    </button>
+  );
+}
+
+export function OtherProviderRiskDot({
+  providers,
+}: {
+  providers: ProviderId[];
+}) {
+  const language = useLanguage();
+  if (providers.length === 0) return null;
+  const names = providers.map(providerDisplayName).join(", ");
+  const label = text(
+    language,
+    `숨긴 서비스 소진 위험: ${names}`,
+    `Exhaustion risk in a hidden service: ${names}`,
+  );
+  return (
+    <span
+      className="other-provider-risk-dot"
+      role="img"
+      title={label}
+      aria-label={label}
+    />
+  );
+}
+
+function FreshnessIndicator({
+  providerState,
+}: {
+  providerState: ProviderUsageState;
+}) {
+  const language = useLanguage();
+  if (providerState.connection === "stale") {
+    const reason = staleReasonLabel(providerState.issueCode, language);
+    const compact =
+      staleAgeLabel(providerState.lastSuccessfulAt, undefined, language) ??
+      reason ??
+      text(language, "지연", "Delayed");
+    const full = reason
+      ? `${staleLabel(providerState.lastSuccessfulAt, undefined, language)} · ${reason}`
+      : staleLabel(providerState.lastSuccessfulAt, undefined, language);
+    return (
+      <span className="freshness is-stale" aria-label={full} title={full}>
+        <i aria-hidden="true" />
+        <small aria-hidden="true">{compact}</small>
+      </span>
+    );
+  }
+  if (
+    providerState.connection === "ready" ||
+    providerState.connection === "no_limits"
+  ) {
+    const label = text(language, "최신 사용량", "Latest usage");
+    return (
+      <span className="freshness" aria-label={label} title={label}>
+        <i aria-hidden="true" />
+      </span>
+    );
+  }
+  return null;
+}
+
+function ProviderMeta({
+  providerState,
+  compact = false,
+}: {
+  providerState: ProviderUsageState;
+  compact?: boolean;
+}) {
+  return (
+    <>
+      <ExtraUsageChip status={providerState.extraUsage} compact={compact} />
+      <SessionConsentHint providerState={providerState} />
+      <FreshnessIndicator providerState={providerState} />
+    </>
+  );
+}
+
+const GLYPH_TEXT = {
+  check: "✓",
+  observe: "…",
+  borrow: "↗",
+} as const;
+
+export function VerdictText({
+  verdict,
+  withDetail = false,
+}: {
+  verdict: Verdict;
+  withDetail?: boolean;
+}) {
+  const glyph = verdictGlyph(verdict);
+  return (
+    <span className={`verdict verdict-${verdict.tone}`}>
+      {glyph === "alert" ? (
+        <i className="verdict-alert" aria-hidden="true">
+          !
+        </i>
+      ) : glyph !== "none" ? (
+        <i className={`verdict-glyph glyph-${glyph}`} aria-hidden="true">
+          {GLYPH_TEXT[glyph]}
+        </i>
+      ) : null}
+      <span className="verdict-text">
+        {withDetail ? verdictPhrase(verdict) : verdict.text}
+      </span>
+    </span>
+  );
+}
+
+/** Universal period tag for dense cells and strips: `5h`, `7d`, `30m`. */
+export function periodTag(minutes: number | null) {
+  if (minutes === null || minutes <= 0) return "—";
+  if (minutes % 1_440 === 0) return `${minutes / 1_440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+/** Unambiguous countdown: `1시간 42분` / `1h 42m`, `2일 3시간` / `2d 3h`, `42분` / `42m`. */
+export function compactCountdown(
+  resetsAt: number | null,
+  updatedAt: number | null,
+  language: "ko" | "en",
+) {
+  if (resetsAt === null || updatedAt === null) return "—";
+  return formatLeadDuration(Math.max(0, resetsAt - updatedAt), language);
+}
+
+function percentText(value: number | null | undefined) {
+  const display = displayPercent(value);
+  return display === null ? "—" : `${display}%`;
+}
+
+function isSpendManagedOnly(providerState: ProviderUsageState) {
+  return (
+    providerState.windows.length === 0 &&
+    providerState.extraUsage === "spendManaged"
+  );
+}
+
+function statusTitle(providerState: ProviderUsageState, language: "ko" | "en") {
+  return isSpendManagedOnly(providerState)
+    ? (extraUsageBadgeLabel("spendManaged", language) ??
+        localizedConnectionTitle(
+          providerState.provider,
+          providerState.connection,
+          language,
+        ))
+    : localizedConnectionTitle(
+        providerState.provider,
+        providerState.connection,
+        language,
+      );
+}
+
+function statusDetail(
+  providerState: ProviderUsageState,
+  language: "ko" | "en",
+  override?: string | null,
+) {
+  return (
+    override ??
+    (isSpendManagedOnly(providerState)
+      ? spendManagedDetail(language)
+      : localizedIssueDetail(
+          providerState.provider,
+          providerState.connection,
+          providerState.issueCode,
+          providerState.errorMessage,
+          language,
+        ))
+  );
+}
+
+/** Lane/cell label: AGY lanes carry the short model group ("Gemini · 5시간"). */
+function laneWindowLabel(window: UsageWindow, language: "ko" | "en") {
+  const duration = formatWindowDuration(window.windowDurationMins, language);
+  if (isLunaReserve(window)) return `Luna Reserve`;
+  if (
+    (window.scope === "modelGroup" || window.scope === "model") &&
+    window.scopeLabel
+  ) {
+    return `${shortGroupLabel(window.scopeLabel)} · ${duration}`;
+  }
+  return duration;
+}
+
+/* ================================================================== */
+/* Empty guide                                                         */
+/* ================================================================== */
+
+function EmptyGuide({
+  size,
+  actions,
+}: {
+  size: OverlaySize;
+  actions: OverlayActions;
+}) {
+  const language = useLanguage();
+  const title = text(
+    language,
+    "설정에서 서비스를 연결하세요",
+    "Connect a service in Settings",
+  );
+  const actionLabel = text(language, "설정 열기", "Open settings");
+
+  if (size === "small") {
+    const compactAction = text(language, "설정 열기", "Settings");
+    return (
+      <div className="small-card is-empty is-empty-guide" aria-label={title}>
+        <div className="small-ring" aria-hidden="true">
+          <strong>—</strong>
+        </div>
+        <div className="small-copy">
+          <strong>{text(language, "연결 없음", "No service")}</strong>
+          <button
+            type="button"
+            className="cli-recovery-compact"
+            aria-label={actionLabel}
+            onPointerDown={stopPointer}
+            onClick={actions.openSettings}
+          >
+            {compactAction}
+          </button>
+        </div>
+        <MoreMenuButton onOpen={actions.openMenu} />
+      </div>
+    );
+  }
+
+  if (size === "middle") {
+    return (
+      <div className="middle-card is-empty-guide">
+        <div className="middle-empty">
+          <strong>QuotaPacer</strong>
+          <small>{title}</small>
+        </div>
+        <button
+          type="button"
+          className="soft-button"
+          onPointerDown={stopPointer}
+          onClick={actions.openSettings}
+        >
+          {actionLabel}
+        </button>
+        <MoreMenuButton onOpen={actions.openMenu} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="pace-board is-empty-guide"
+      role="region"
+      aria-label={text(
+        language,
+        "QuotaPacer 사용량 안내",
+        "QuotaPacer usage guide",
+      )}
+    >
+      <header className="board-header">
+        <strong className="board-title">QuotaPacer</strong>
+        <div className="board-header-actions">
+          <MoreMenuButton onOpen={actions.openMenu} />
+        </div>
+      </header>
+      <div className="empty-guide-body">
+        <span className="empty-guide-glyph" aria-hidden="true">
+          <svg viewBox="0 0 48 12">
+            <rect x="0" y="3" width="48" height="6" rx="3" />
+            <rect className="fill" x="0" y="3" width="30" height="6" rx="3" />
+          </svg>
+        </span>
+        <strong>{title}</strong>
+        <p>
+          {text(
+            language,
+            "연결할 AI 서비스를 켜면 사용량과 페이스를 바로 확인할 수 있습니다.",
+            "Enable an AI service to track usage and pace here.",
+          )}
+        </p>
+        <button
+          type="button"
+          className="primary-button"
+          onPointerDown={stopPointer}
+          onClick={actions.openSettings}
+        >
+          {actionLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
+/* Small                                                               */
+/* ================================================================== */
+
+/** One short word that fits inside the 42px ring (inner disc 35px) in KO and EN. */
+function ringStatusWord(
+  providerState: ProviderUsageState,
+  language: "ko" | "en",
+) {
+  if (isSpendManagedOnly(providerState)) return text(language, "지출", "Spend");
+  switch (providerState.connection) {
+    case "consent_required":
+      return text(language, "동의", "Agree");
+    case "starting":
+      return "…";
+    case "no_limits":
+      return "∞";
+    case "cli_missing":
+    case "cli_unsupported":
+      return "CLI";
+    case "login_required":
+      return text(language, "로그인", "Login");
+    case "unsupported_auth":
+      return text(language, "인증", "Auth");
+    case "disabled":
+      return text(language, "꺼짐", "Off");
+    default:
+      return text(language, "오류", "Error");
+  }
+}
+
+interface SmallRingModel {
+  window: UsageWindow | null;
+  /** `5h`, `7d`, `R` — the rail tag under the icon. Empty for status cells. */
+  period: string;
+  value: number | null;
+  remaining: number;
+  planned: number | null;
+  tone: string;
+  risk: boolean;
+  stale: boolean;
+  /** Compact sentence for N≥2 cells (name, window, %, verdict). */
+  label: string;
+  /** Full sentence for N=1 (countdown, confidence, plan, stale, extras). */
+  sentence: string;
+}
+
+function smallRingModel(
+  providerState: ProviderUsageState,
+  pace: PaceViewState,
+  updatedAt: number | null,
+  language: "ko" | "en",
+): SmallRingModel {
+  const name = providerDisplayName(providerState.provider);
+  const stale = providerState.connection === "stale";
+  const featured = preferredCompactWindow(providerState);
+
+  if (!featured) {
+    const title = statusTitle(providerState, language);
+    const detail = statusDetail(providerState, language);
+    return {
+      window: null,
+      period: "",
+      value: null,
+      remaining: 100,
+      planned: null,
+      tone: "muted",
+      risk: false,
+      stale,
+      label: `${name} · ${title}`,
+      sentence: isSpendManagedOnly(providerState)
+        ? `${name} · ${title}. ${detail}`
+        : `${name} · ${title}`,
+    };
+  }
+
+  const featuredPace = paceFor(pace, featured.id);
+  const short = isShortWindow(featured) && featured.resetsAt !== null;
+  const status = shortPaceStatus(featuredPace, featured.resetsAt);
+  const risk = short
+    ? status === "risk"
+    : hasConfirmedEarlyExhaustion(featuredPace, featured.resetsAt);
+  const planned = isShortWindow(featured)
+    ? null
+    : plannedRemainingPercent(featuredPace);
+  const remainingText = percentText(featured.remainingPercent);
+  const windowName = formatWindowLabel(featured, language);
+  const verdict = windowVerdict(featured, featuredPace, updatedAt, language);
+
+  const riskDuration =
+    featuredPace?.projectedExhaustionAt !== null &&
+    featuredPace?.projectedExhaustionAt !== undefined &&
+    updatedAt !== null
+      ? formatApproximateDuration(
+          featuredPace.projectedExhaustionAt - updatedAt,
+          language,
+        )
+      : null;
+  const confidenceSentence =
+    status === "collecting"
+      ? text(language, "페이스 관측 중입니다", "Pace is being observed")
+      : status === "provisional"
+        ? text(language, "추세를 확인 중입니다", "The trend is being checked")
+        : status === "risk" && riskDuration !== null
+          ? text(
+              language,
+              `${riskDuration} 후 소진 위험입니다`,
+              `Risk of running out in ${riskDuration}`,
+            )
+          : text(
+              language,
+              "초기화까지 충분합니다",
+              "Usage should last until reset",
+            );
+  const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
+  const suffix = `${featured.freshness === "sessionReported" ? ` · ${sessionReportedLabel(language)}` : ""}${extraLabel ? ` · ${extraLabel}` : ""}`;
+  const planLabel =
+    planned === null
+      ? ""
+      : text(
+          language,
+          `, 현재 시각 계획 기준 ${Math.round(planned)}% 남음`,
+          `, ${Math.round(planned)}% remaining by the current plan`,
+        );
+  const staleSentence = stale
+    ? text(language, " 업데이트가 지연되고 있습니다.", " Updates are delayed.")
+    : "";
+  const staleTag = stale
+    ? text(language, " · 업데이트 지연", " · update delayed")
+    : "";
+  const sentence = short
+    ? text(
+        language,
+        `${name} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
+        `The ${name} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
+      )
+    : text(
+        language,
+        `${name} · ${windowName} 제한 ${remainingText} 남음${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+        `${name} · ${windowName} limit, ${remainingText} remaining${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+      );
+
+  return {
+    window: featured,
+    period: isLunaReserve(featured)
+      ? "R"
+      : periodTag(featured.windowDurationMins),
+    value: displayPercent(featured.remainingPercent),
+    remaining: Math.max(0, Math.min(100, featured.remainingPercent ?? 0)),
+    planned,
+    tone: risk ? "danger" : usageTone(featured.remainingPercent),
+    risk,
+    stale,
+    label: text(
+      language,
+      `${name} ${laneWindowLabel(featured, language)} ${remainingText} 남음 · ${verdictPhrase(verdict)}${staleTag}`,
+      `${name} ${laneWindowLabel(featured, language)} ${remainingText} remaining · ${verdictPhrase(verdict)}${staleTag}`,
+    ),
+    sentence,
+  };
+}
+
+/**
+ * Small ring cell (option B), identical for N=1 and N≥2: a 14px rail with the
+ * official mark over the period tag, and a 42px ring (3.5px stroke) holding the
+ * remaining %. Weekly windows add a radial I-shaped plan tick; risk adds a `!`
+ * badge and stale a dot. Status cells hold one short word — or, when the provider
+ * offers a recovery/consent action, a button with that word — inside a grey ring.
+ */
+function SmallRingCell({
+  providerState,
+  model,
+  single,
+  recovery,
+  consent,
+}: {
+  providerState: ProviderUsageState;
+  model: SmallRingModel;
+  single: boolean;
+  recovery?: CliRecoveryActions;
+  consent?: ConsentActions;
+}) {
+  const language = useLanguage();
+  const isStatus = model.window === null;
+  const consentAction =
+    consent && providerState.connection === "consent_required"
+      ? consent
+      : undefined;
+  const hasAction = isStatus && (recovery || consentAction);
+
+  let center: ReactNode;
+  if (isStatus && recovery) {
+    const label = recovery.pending
+      ? text(language, "CLI 확인 중", "Checking CLI")
+      : text(language, "CLI 선택", "Choose CLI");
+    center = (
+      <button
+        type="button"
+        className="ring-action"
+        aria-label={label}
+        title={statusDetail(providerState, language, recovery.error)}
+        disabled={recovery.pending}
+        aria-busy={recovery.pending || undefined}
+        onPointerDown={stopPointer}
+        onClick={() => void recovery.choose()}
+      >
+        {recovery.pending ? "…" : "CLI"}
+      </button>
+    );
+  } else if (isStatus && consentAction) {
+    const word = text(language, "동의", "Agree");
+    center = (
+      <button
+        type="button"
+        className="ring-action"
+        aria-label={`${word} · ${statusTitle(providerState, language)}`}
+        title={statusDetail(providerState, language, consentAction.error)}
+        disabled={consentAction.pending}
+        aria-busy={consentAction.pending || undefined}
+        onPointerDown={stopPointer}
+        onClick={() => void consentAction.grant()}
+      >
+        {consentAction.pending ? "…" : word}
+      </button>
+    );
+  } else if (isStatus) {
+    center = (
+      <strong className="ring-word">
+        {ringStatusWord(providerState, language)}
+      </strong>
+    );
+  } else {
+    center = (
+      <strong
+        className={`ring-value ${model.value !== null && model.value >= 100 ? "is-three-digit" : ""}`}
+      >
+        {model.value ?? "—"}
+        {model.value !== null && <small>%</small>}
+      </strong>
+    );
+  }
+
+  // N≥2 cells announce themselves; the N=1 card carries the full sentence instead.
+  const a11y = single
+    ? { title: model.sentence }
+    : hasAction
+      ? { role: "group", "aria-label": model.label, title: model.label }
+      : { role: "img", "aria-label": model.label, title: model.label };
+
+  return (
+    <div
+      className={`small-ring-cell tone-${model.tone} ${model.stale ? "is-stale" : ""} ${isStatus ? "is-status" : ""}`}
+      {...a11y}
+    >
+      <span className="ring-rail" aria-hidden="true">
+        <ProviderIcon provider={providerState.provider} size={13} />
+        {model.period && <span className="ring-period">{model.period}</span>}
+      </span>
+      <span
+        className="ring-gauge"
+        style={
+          {
+            "--remaining": model.remaining,
+            "--plan-remaining": model.planned ?? 0,
+          } as CSSProperties
+        }
+      >
+        {model.planned !== null && (
+          <i className="ring-plan-tick" aria-hidden="true" />
+        )}
+        {model.risk && (
+          <span className="small-risk-icon" aria-hidden="true">
+            !
+          </span>
+        )}
+        {model.stale && <i className="ring-stale" aria-hidden="true" />}
+        <span
+          className="ring-center"
+          aria-hidden={hasAction ? undefined : true}
+        >
+          {center}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function SmallOverlay({
+  usage,
+  pace,
+  actions,
+}: {
+  usage: UsageViewState;
+  pace: PaceViewState;
+  actions: OverlayActions;
+}) {
+  const language = useLanguage();
+  const displayed = displayedProviders(usage);
+  if (displayed.length === 0) {
+    return <EmptyGuide size="small" actions={actions} />;
+  }
+  const single = displayed.length === 1;
+  const cells = displayed.map((providerState) => ({
+    providerState,
+    model: smallRingModel(
+      providerState,
+      pace,
+      providerUpdatedAt(providerState, pace.updatedAtByProvider),
+      language,
+    ),
+  }));
+  const groupLabel = single
+    ? cells[0].model.sentence
+    : text(language, "서비스별 남은 사용량", "Remaining usage by service");
+  return (
+    <div
+      className={`small-card is-ring ${single ? "is-single" : "is-multi"} ${single ? `tone-${cells[0].model.tone}` : ""}`}
+      role="group"
+      aria-label={groupLabel}
+      style={{ gridTemplateColumns: `repeat(${displayed.length}, 1fr)` }}
+    >
+      {cells.map(({ providerState, model }) => (
+        <SmallRingCell
+          key={providerState.provider}
+          providerState={providerState}
+          model={model}
+          single={single}
+          recovery={actions.recoveryForProvider(providerState)}
+          consent={actions.consentForProvider(providerState)}
+        />
+      ))}
+      <MoreMenuButton onOpen={actions.openMenu} />
+    </div>
+  );
+}
+
+/* ================================================================== */
+/* Middle                                                              */
+/* ================================================================== */
+
+function WeeklyChip({
+  providerState,
+  representative,
+  pace,
+}: {
+  providerState: ProviderUsageState;
+  representative: UsageWindow | null;
+  pace: PaceViewState;
+}) {
+  const language = useLanguage();
+  const weekly = weeklyChipWindow(providerState, representative);
+  if (!weekly || weekly.id === representative?.id) {
+    return <span className="weekly-chip is-placeholder" aria-hidden="true" />;
+  }
+  const weeklyPace = paceFor(pace, weekly.id);
+  const risk =
+    (weekly.remainingPercent ?? 100) <= 0 ||
+    hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
+  const overPlan =
+    !risk &&
+    weeklyPace?.planDeltaPercentPoints !== null &&
+    weeklyPace?.planDeltaPercentPoints !== undefined &&
+    weeklyPace.planDeltaPercentPoints > 1;
+  const state = risk ? "risk" : overPlan ? "over" : "ok";
+  const value = percentText(weekly.remainingPercent);
+  const action = longWindowAction(weekly, weeklyPace, language);
+  const label = text(
+    language,
+    `주간 ${value} 남음 · ${verdictPhrase(action)}`,
+    `Weekly ${value} remaining · ${verdictPhrase(action)}`,
+  );
+  return (
+    <span
+      className={`weekly-chip state-${state}`}
+      role="img"
+      aria-label={label}
+      title={label}
+    >
+      <span className="weekly-chip-key">7d</span>
+      <span className="weekly-chip-value">{value}</span>
+      {state !== "ok" && (
+        <i className="weekly-chip-alert" aria-hidden="true">
+          !
+        </i>
+      )}
+    </span>
+  );
+}
+
+function MiddleLane({
+  providerState,
+  pace,
+  recovery,
+}: {
+  providerState: ProviderUsageState;
+  pace: PaceViewState;
+  recovery?: CliRecoveryActions;
+}) {
+  const language = useLanguage();
+  const featured = preferredCompactWindow(providerState);
+  const updatedAt = providerUpdatedAt(providerState, pace.updatedAtByProvider);
+  const name = providerDisplayName(providerState.provider);
+  const isStale = providerState.connection === "stale";
+
+  const identity = (
+    <span className="lane-title">
+      <ProviderIcon provider={providerState.provider} size={14} />
+      <strong>{name}</strong>
+      {featured && (
+        <>
+          <span className="sep" aria-hidden="true">
+            ·
+          </span>
+          <span>{laneWindowLabel(featured, language)}</span>
+        </>
+      )}
+    </span>
+  );
+
+  if (!featured) {
+    const title = statusTitle(providerState, language);
+    const detail = statusDetail(providerState, language, recovery?.error);
+    return (
+      <div
+        className="middle-lane is-status is-single"
+        aria-label={`${name} · ${title}`}
+      >
+        <span className="lane-title">
+          <ProviderIcon provider={providerState.provider} size={14} />
+          <strong>{name}</strong>
+          <span className="sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="lane-status-title">{title}</span>
+        </span>
+        <div className="lane-main">
+          <small className="lane-meta lane-status-detail" title={detail}>
+            {detail}
+          </small>
+        </div>
+        {recovery ? (
+          <button
+            type="button"
+            className="soft-button lane-action"
+            disabled={recovery.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void recovery.choose()}
+          >
+            {recovery.pending
+              ? text(language, "확인 중", "Checking")
+              : providerState.connection === "cli_unsupported"
+                ? text(language, "다른 CLI", "Other CLI")
+                : text(language, "CLI 선택", "Choose CLI")}
+          </button>
+        ) : (
+          <span className="weekly-chip is-placeholder" aria-hidden="true" />
+        )}
+      </div>
+    );
+  }
+
+  const featuredPace = paceFor(pace, featured.id);
+  const model = paceGaugeModel(featured, featuredPace);
+  const verdict = representativeVerdict(
+    featured,
+    featuredPace,
+    updatedAt,
+    language,
+  );
+  const staleReason = staleReasonLabel(providerState.issueCode, language);
+  const timing = isStale
+    ? (staleReason ??
+      staleLabel(providerState.lastSuccessfulAt, undefined, language))
+    : isShortWindow(featured)
+      ? resetCountdown(featured.resetsAt, updatedAt, language)
+      : featured.resetsAt === null
+        ? text(language, "리셋 시각 미정", "Reset time unknown")
+        : text(
+            language,
+            `${formatWeekdayTime(featured.resetsAt, language)} 리셋`,
+            `Resets ${formatWeekdayTime(featured.resetsAt, language)}`,
+          );
+  const value = percentText(featured.remainingPercent);
+  const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
+  const gaugeLabel = [
+    text(
+      language,
+      `${name} ${laneWindowLabel(featured, language)} ${value} 남음`,
+      `${name} ${laneWindowLabel(featured, language)} ${value} remaining`,
+    ),
+    verdictPhrase(verdict),
+    timing,
+    extraLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className={`middle-lane is-single ${isStale ? "is-stale" : ""}`}>
+      {identity}
+      <div className="lane-main">
+        <div className="lane-gauge-row">
+          <PaceGauge model={model} size="thin" label={gaugeLabel} />
+          <strong className={`lane-value tone-text-${model.tone}`}>
+            {value}
+          </strong>
+        </div>
+        <small className="lane-meta">
+          <VerdictText verdict={verdict} withDetail />
+          <span className="sep" aria-hidden="true">
+            ·
+          </span>
+          <span className={isStale ? "is-stale-text" : ""}>{timing}</span>
+        </small>
+      </div>
+      <WeeklyChip
+        providerState={providerState}
+        representative={featured}
+        pace={pace}
+      />
+    </div>
+  );
+}
+
+function representativeVerdict(
+  window: UsageWindow,
+  pace: PaceWindowView | undefined,
+  updatedAt: number | null,
+  language: "ko" | "en",
+): Verdict {
+  if (isLunaReserve(window)) {
+    return {
+      text: text(language, "Reserve 사용 중", "Reserve in use"),
+      tone: "ok",
+      alert: false,
+    };
+  }
+  return isShortWindow(window)
+    ? shortWindowVerdict(window, pace, updatedAt, language)
+    : longWindowAction(window, pace, language);
+}
+
+/**
+ * One 36px row per provider when two or more are shown:
+ * `[icon] 5h ▬▬▬▬ 62% 1h 42m [7d 33%]`. The full sentence lives in the row's
+ * accessible name and tooltip.
+ */
+function MiddleStrip({
+  providerState,
+  pace,
+  recovery,
+}: {
+  providerState: ProviderUsageState;
+  pace: PaceViewState;
+  recovery?: CliRecoveryActions;
+}) {
+  const language = useLanguage();
+  const featured = preferredCompactWindow(providerState);
+  const updatedAt = providerUpdatedAt(providerState, pace.updatedAtByProvider);
+  const name = providerDisplayName(providerState.provider);
+  const isStale = providerState.connection === "stale";
+  const icon = (
+    <span className="strip-icon">
+      <ProviderIcon provider={providerState.provider} size={14} />
+    </span>
+  );
+
+  if (!featured) {
+    const title = statusTitle(providerState, language);
+    const detail = statusDetail(providerState, language, recovery?.error);
+    const label = `${name} · ${title}. ${detail}`;
+    return (
+      <div
+        className="middle-strip is-status"
+        role="group"
+        aria-label={label}
+        title={label}
+      >
+        {icon}
+        <strong className="strip-status">{title}</strong>
+        {recovery ? (
+          <button
+            type="button"
+            className="soft-button strip-action"
+            disabled={recovery.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void recovery.choose()}
+          >
+            {recovery.pending
+              ? text(language, "확인 중", "Checking")
+              : providerState.connection === "cli_unsupported"
+                ? text(language, "다른 CLI", "Other CLI")
+                : text(language, "CLI 선택", "Choose CLI")}
+          </button>
+        ) : (
+          <span className="weekly-chip is-placeholder" aria-hidden="true" />
+        )}
+      </div>
+    );
+  }
+
+  const featuredPace = paceFor(pace, featured.id);
+  const model = paceGaugeModel(featured, featuredPace);
+  const verdict = representativeVerdict(
+    featured,
+    featuredPace,
+    updatedAt,
+    language,
+  );
+  const value = percentText(featured.remainingPercent);
+  const windowName = laneWindowLabel(featured, language);
+  const staleText = isStale
+    ? (staleAgeLabel(providerState.lastSuccessfulAt, undefined, language) ??
+      text(language, "지연", "Delayed"))
+    : null;
+  const countdown = compactCountdown(featured.resetsAt, updatedAt, language);
+  const resetSentence = isStale
+    ? staleLabel(providerState.lastSuccessfulAt, undefined, language)
+    : featured.resetsAt === null
+      ? text(language, "리셋 시각 미정", "Reset time unknown")
+      : text(language, `${countdown} 후 리셋`, `Resets in ${countdown}`);
+  const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
+  const label = [
+    text(
+      language,
+      `${name} ${windowName} ${value} 남음`,
+      `${name} ${windowName} ${value} remaining`,
+    ),
+    verdictPhrase(verdict),
+    resetSentence,
+    extraLabel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div
+      className={`middle-strip ${isStale ? "is-stale" : ""}`}
+      role="group"
+      aria-label={label}
+      title={label}
+    >
+      {icon}
+      <span className="strip-period" aria-hidden="true">
+        {isLunaReserve(featured) ? "R" : periodTag(featured.windowDurationMins)}
+      </span>
+      <PaceGauge model={model} size="thin" label={label} />
+      <strong
+        className={`strip-value tone-text-${model.tone}`}
+        aria-hidden="true"
+      >
+        {verdict.alert && <i className="verdict-alert">!</i>}
+        {value}
+      </strong>
+      <span
+        className={`strip-countdown ${isStale ? "is-stale-text" : ""}`}
+        aria-hidden="true"
+      >
+        {staleText ?? countdown}
+      </span>
+      <WeeklyChip
+        providerState={providerState}
+        representative={featured}
+        pace={pace}
+      />
+    </div>
+  );
+}
+
+function MiddleOverlay({
+  usage,
+  pace,
+  actions,
+}: {
+  usage: UsageViewState;
+  pace: PaceViewState;
+  actions: OverlayActions;
+}) {
+  const displayed = displayedProviders(usage);
+  const hiddenRisk = useMemo(
+    () =>
+      hiddenProvidersWithExhaustionRisk(
+        usage,
+        pace,
+        displayed.map((provider) => provider.provider),
+      ),
+    [usage, pace, displayed],
+  );
+  if (displayed.length === 0) {
+    return <EmptyGuide size="middle" actions={actions} />;
+  }
+  const single = displayed.length === 1;
+  return (
+    <div
+      className={`middle-card ${single ? "is-single" : "is-multi"}`}
+      style={
+        {
+          "--lane-height": `${usage.layout.middle.laneHeight}px`,
+        } as CSSProperties
+      }
+    >
+      {displayed.map((providerState) =>
+        single ? (
+          <MiddleLane
+            key={providerState.provider}
+            providerState={providerState}
+            pace={pace}
+            recovery={actions.recoveryForProvider(providerState)}
+          />
+        ) : (
+          <MiddleStrip
+            key={providerState.provider}
+            providerState={providerState}
+            pace={pace}
+            recovery={actions.recoveryForProvider(providerState)}
+          />
+        ),
+      )}
+      <div className="middle-gutter">
+        <MoreMenuButton onOpen={actions.openMenu} />
+        <OtherProviderRiskDot providers={hiddenRisk} />
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
+/* Large — Pace Board                                                  */
+/* ================================================================== */
+
+function ProviderChips({
+  usage,
+  pace,
+  savedDisplayProviders,
+  pending,
+  onToggle,
+}: {
+  usage: UsageViewState;
+  pace: PaceViewState;
+  savedDisplayProviders: ProviderId[];
+  pending: boolean;
+  onToggle: (provider: ProviderId, visible: boolean) => void;
+}) {
+  const language = useLanguage();
+  const enabled = usage.layout.enabledProviders;
+  const visible = effectiveDisplayProviders(savedDisplayProviders, enabled);
+  const risky = providersWithExhaustionRisk(usage, pace);
+  return (
+    <div
+      className="provider-chips"
+      role="group"
+      aria-label={text(language, "표시할 서비스", "Services to show")}
+    >
+      {enabled.map((provider) => {
+        const active = visible.includes(provider);
+        const locked = active && visible.length === 1;
+        const hiddenRisk = !active && risky.includes(provider);
+        const name = providerDisplayName(provider);
+        const parts = [
+          name,
+          active
+            ? text(language, "표시 중", "shown")
+            : text(language, "숨김", "hidden"),
+        ];
+        if (locked)
+          parts.push(
+            text(language, "마지막 표시 서비스", "last visible service"),
+          );
+        if (hiddenRisk)
+          parts.push(text(language, "소진 위험", "exhaustion risk"));
+        const label = parts.join(" · ");
+        return (
+          <button
+            key={provider}
+            type="button"
+            className={`provider-chip ${active ? "is-active" : ""} ${locked ? "is-locked" : ""}`}
+            data-provider={provider}
+            aria-pressed={active}
+            aria-disabled={locked || undefined}
+            aria-label={label}
+            title={label}
+            disabled={pending && !locked}
+            onPointerDown={stopPointer}
+            onClick={() => {
+              if (locked) return;
+              onToggle(provider, !active);
+            }}
+          >
+            <ProviderIcon provider={provider} size={14} />
+            {hiddenRisk && <i className="chip-risk-dot" aria-hidden="true" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function LaneShell({
+  className = "",
+  label,
+  title,
+  verdict,
+  meta,
+  metaTone = "muted",
+  value,
+  valueTone,
+  gauge,
+  ariaLabel,
+}: {
+  className?: string;
+  label: ReactNode;
+  title?: string;
+  verdict?: Verdict | null;
+  meta?: string | null;
+  metaTone?: "muted" | "warn" | "danger";
+  value: string;
+  valueTone: string;
+  gauge: ReactNode;
+  ariaLabel: string;
+}) {
+  return (
+    <article
+      className={`board-lane ${className}`}
+      aria-label={ariaLabel}
+      title={title}
+    >
+      <div className="lane-line">
+        <strong className="lane-label">{label}</strong>
+        {verdict && <VerdictText verdict={verdict} />}
+        <strong className={`lane-value tone-text-${valueTone}`}>{value}</strong>
+      </div>
+      <div className="lane-gauge-line">
+        {gauge}
+        {meta && (
+          <small className={`lane-aside tone-${metaTone}`}>{meta}</small>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function WindowLane({
+  row,
+  window,
+  pace,
+  updatedAt,
+  extraUsage,
+}: {
+  row: LargeLayoutRow;
+  window: UsageWindow;
+  pace: PaceWindowView | undefined;
+  updatedAt: number | null;
+  extraUsage?: ExtraUsageStatus | null;
+}) {
+  const language = useLanguage();
+  const label = laneWindowLabel(window, language);
+  const value = percentText(window.remainingPercent);
+  const model = paceGaugeModel(window, pace);
+  const billed =
+    extraUsage === "active" &&
+    window.remainingPercent !== null &&
+    window.remainingPercent <= 0;
+  const resetAt =
+    window.resetsAt === null
+      ? null
+      : formatWeekdayTime(window.resetsAt, language);
+
+  let verdict: Verdict | null;
+  let meta: string | null;
+  let metaTone: "muted" | "warn" | "danger" = "muted";
+  switch (row.kind) {
+    case "short":
+      verdict = shortWindowVerdict(window, pace, updatedAt, language);
+      meta = billed
+        ? extraUsageBilledNotice(language)
+        : window.resetsAt === null || updatedAt === null
+          ? text(language, "리셋 미정", "Reset unknown")
+          : text(
+              language,
+              `${compactCountdown(window.resetsAt, updatedAt, language)} 후`,
+              `in ${compactCountdown(window.resetsAt, updatedAt, language)}`,
+            );
+      break;
+    case "detail": {
+      verdict = longWindowAction(window, pace, language);
+      const delta = pace?.planDeltaPercentPoints ?? null;
+      if (billed) {
+        meta = extraUsageBilledNotice(language);
+      } else if (verdict.detail) {
+        meta = verdict.detail;
+        metaTone = "danger";
+      } else if (
+        delta !== null &&
+        delta >= 1.5 &&
+        !window.freshness.startsWith("session")
+      ) {
+        meta = text(
+          language,
+          `계획 +${Math.round(delta)}%p`,
+          `+${Math.round(delta)} pp vs plan`,
+        );
+        metaTone = "warn";
+      } else {
+        meta = resetAt;
+      }
+      break;
+    }
+    case "displayOnly":
+      verdict = {
+        text: text(language, "리셋 시각 미정", "Reset time unknown"),
+        tone: "muted",
+        alert: false,
+        glyph: "none",
+      };
+      meta = text(language, "예측 없음", "No forecast");
+      break;
+    case "reserveAvailable":
+      verdict = {
+        text: text(language, "사용 중", "In use"),
+        tone: "ok",
+        alert: false,
+      };
+      meta = text(language, "Luna 전용", "Luna only");
+      break;
+    case "reserveExhausted":
+      verdict = {
+        text: text(language, "소진", "Exhausted"),
+        tone: "danger",
+        alert: true,
+      };
+      meta = resetAt;
+      break;
+    default:
+      verdict = null;
+      meta = null;
+  }
+  if (window.freshness === "sessionReported" && verdict) {
+    verdict = {
+      text: sessionReportedLabel(language),
+      tone: "muted",
+      alert: false,
+      glyph: "none",
+    };
+  }
+  const ariaLabel = [
+    text(language, `${label}, ${value} 남음`, `${label}, ${value} remaining`),
+    verdict ? verdictPhrase(verdict) : null,
+    meta && meta !== verdict?.detail ? meta : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  return (
+    <LaneShell
+      className={`lane-${row.kind}`}
+      label={label}
+      title={ariaLabel}
+      verdict={verdict}
+      meta={meta}
+      metaTone={metaTone}
+      value={value}
+      valueTone={model.tone}
+      ariaLabel={ariaLabel}
+      gauge={<PaceGauge model={model} size="regular" />}
+    />
+  );
+}
+
+function StatusLane({
+  providerState,
+  recovery,
+  consent,
+}: {
+  providerState: ProviderUsageState;
+  recovery?: CliRecoveryActions;
+  consent?: ConsentActions;
+}) {
+  const language = useLanguage();
+  const title = statusTitle(providerState, language);
+  const detail = statusDetail(
+    providerState,
+    language,
+    consent?.error ?? recovery?.error,
+  );
+  const detailId = `status-detail-${providerState.provider}`;
+  return (
+    <article
+      className={`board-lane status-lane connection-${providerState.connection}`}
+      aria-label={`${providerDisplayName(providerState.provider)} · ${title}`}
+      aria-describedby={detailId}
+      title={detail}
+    >
+      <span className="status-glyph" aria-hidden="true" />
+      <div className="status-copy">
+        <strong>{title}</strong>
+        <small id={detailId}>{detail}</small>
+      </div>
+      {consent && providerState.connection === "consent_required" && (
+        <div className="status-actions">
+          <button
+            type="button"
+            className="primary-button"
+            aria-describedby={detailId}
+            disabled={consent.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void consent.grant()}
+          >
+            {consent.pending
+              ? text(language, "동의 중", "Saving")
+              : text(language, "동의", "Agree")}
+          </button>
+        </div>
+      )}
+      {recovery && (
+        <div className="status-actions">
+          <button
+            type="button"
+            className="soft-button"
+            disabled={recovery.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void recovery.choose()}
+          >
+            {recovery.pending
+              ? text(language, "확인 중", "Checking")
+              : text(language, "실행 파일 선택", "Choose executable")}
+          </button>
+          {recovery.configuredPath && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={recovery.pending}
+              onPointerDown={stopPointer}
+              onClick={() => void recovery.useAutomatic()}
+            >
+              {text(language, "자동 탐지", "Auto-detect")}
+            </button>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function FootnoteRow({
+  row,
+  windowsById,
+}: {
+  row: LargeLayoutRow;
+  windowsById: Map<string, UsageWindow>;
+}) {
+  const language = useLanguage();
+  const window = row.windowId ? windowsById.get(row.windowId) : undefined;
+  let body: string;
+  let tone = "muted";
+  switch (row.kind) {
+    case "reserveWaiting":
+      body = text(
+        language,
+        `Luna Reserve 대기 · ${percentText(window?.remainingPercent)}`,
+        `Luna Reserve standing by · ${percentText(window?.remainingPercent)}`,
+      );
+      break;
+    case "regularExhausted": {
+      const name = window
+        ? formatWindowDuration(window.windowDurationMins, language)
+        : "";
+      const reset =
+        window?.resetsAt !== null && window?.resetsAt !== undefined
+          ? formatWeekdayTime(window.resetsAt, language)
+          : null;
+      body = reset
+        ? text(
+            language,
+            `${name} 소진 · ${reset} 리셋`,
+            `${name} exhausted · resets ${reset}`,
+          )
+        : text(language, `${name} 소진`, `${name} exhausted`);
+      tone = "warn";
+      break;
+    }
+    case "unusedGroup":
+      body = text(
+        language,
+        `${shortGroupLabel(row.groupLabel ?? "")} 모델 · 미사용`,
+        `${shortGroupLabel(row.groupLabel ?? "")} models · unused`,
+      );
+      break;
+    default:
+      body = "";
+  }
+  return (
+    <div
+      className={`board-footnote footnote-${row.kind} tone-${tone}`}
+      title={body}
+    >
+      <i aria-hidden="true" />
+      <span>{body}</span>
+    </div>
+  );
+}
+
+function LargeOverlay({
+  usage,
+  pace,
+  savedDisplayProviders,
+  togglePending,
+  actions,
+}: {
+  usage: UsageViewState;
+  pace: PaceViewState;
+  savedDisplayProviders: ProviderId[];
+  togglePending: boolean;
+  actions: OverlayActions;
+}) {
+  const language = useLanguage();
+  const layout = usage.layout.large;
+  const providersById = useMemo(
+    () =>
+      new Map(usage.providers.map((provider) => [provider.provider, provider])),
+    [usage.providers],
+  );
+  const paceByWindow = useMemo(
+    () => new Map(pace.windows.map((window) => [window.windowId, window])),
+    [pace.windows],
+  );
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollState, setScrollState] = useState({ top: false, bottom: false });
+  const updateScrollState = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const top = element.scrollTop > 2;
+    const bottom =
+      element.scrollHeight - element.clientHeight - element.scrollTop > 2;
+    setScrollState((current) =>
+      current.top === top && current.bottom === bottom
+        ? current
+        : { top, bottom },
+    );
+  }, []);
+  const scrollable = layout.contentHeight > layout.height + 0.5;
+  useEffect(() => {
+    updateScrollState();
+  }, [updateScrollState, layout.contentHeight, layout.height]);
+
+  if (layout.isEmptyGuide || layout.sections.length === 0) {
+    return <EmptyGuide size="large" actions={actions} />;
+  }
+
+  const promoted =
+    layout.sections.length === 1 && !layout.sections[0].showHeader
+      ? providersById.get(layout.sections[0].provider)
+      : undefined;
+
+  return (
+    <div
+      className={`pace-board ${promoted?.connection === "stale" ? "is-stale" : ""}`}
+      role="region"
+      aria-label={text(
+        language,
+        "QuotaPacer 페이스 보드",
+        "QuotaPacer pace board",
+      )}
+    >
+      <header className="board-header">
+        <strong className="board-title">QuotaPacer</strong>
+        {layout.showProviderChips && (
+          <ProviderChips
+            usage={usage}
+            pace={pace}
+            savedDisplayProviders={savedDisplayProviders}
+            pending={togglePending}
+            onToggle={actions.toggleProvider}
+          />
+        )}
+        <div className="board-header-meta">
+          {promoted && (
+            <>
+              {!layout.showProviderChips && (
+                <span className="board-provider-name">
+                  <ProviderIcon provider={promoted.provider} size={14} />
+                  {providerDisplayName(promoted.provider)}
+                </span>
+              )}
+              <ProviderMeta
+                providerState={promoted}
+                compact={layout.showProviderChips}
+              />
+            </>
+          )}
+        </div>
+        <div className="board-header-actions">
+          <PaceDetailButton onOpen={actions.openPaceDetail} />
+          <MoreMenuButton onOpen={actions.openMenu} />
+        </div>
+      </header>
+      <div
+        ref={scrollRef}
+        className={`board-body ${scrollable ? "is-scrollable" : ""} ${
+          scrollState.bottom ? "has-more-below" : ""
+        } ${scrollState.top ? "has-more-above" : ""}`}
+        onScroll={updateScrollState}
+      >
+        {layout.sections.map((section) => {
+          const providerState = providersById.get(section.provider);
+          if (!providerState) return null;
+          const windowsById = new Map(
+            providerState.windows.map((window) => [window.id, window]),
+          );
+          const updatedAt = providerUpdatedAt(
+            providerState,
+            pace.updatedAtByProvider,
+          );
+          return (
+            <section
+              key={section.provider}
+              className={`board-block ${providerState.connection === "stale" ? "is-stale" : ""}`}
+              aria-label={providerDisplayName(section.provider)}
+            >
+              {section.showHeader && (
+                <div className="block-header">
+                  <strong className="block-name">
+                    <ProviderIcon provider={section.provider} size={13} />
+                    {providerDisplayName(section.provider)}
+                  </strong>
+                  <div className="block-meta">
+                    <ProviderMeta providerState={providerState} />
+                  </div>
+                </div>
+              )}
+              {section.rows.map((row, index) => {
+                if (row.kind === "statusBanner") {
+                  return (
+                    <StatusLane
+                      key={`${section.provider}:status:${index}`}
+                      providerState={providerState}
+                      recovery={actions.recoveryForProvider(providerState)}
+                      consent={actions.consentForProvider(providerState)}
+                    />
+                  );
+                }
+                if (
+                  row.kind === "reserveWaiting" ||
+                  row.kind === "regularExhausted" ||
+                  row.kind === "unusedGroup"
+                ) {
+                  return (
+                    <FootnoteRow
+                      key={`${row.kind}:${row.windowIds.join(",")}`}
+                      row={row}
+                      windowsById={windowsById}
+                    />
+                  );
+                }
+                const window = row.windowId
+                  ? windowsById.get(row.windowId)
+                  : undefined;
+                if (!window) return null;
+                return (
+                  <WindowLane
+                    key={window.id}
+                    row={row}
+                    window={window}
+                    pace={paceByWindow.get(window.id)}
+                    updatedAt={updatedAt}
+                    extraUsage={providerState.extraUsage}
+                  />
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== */
+/* Surface                                                             */
+/* ================================================================== */
+
+function paceFor(pace: PaceViewState, windowId: string) {
+  return pace.windows.find((window) => window.windowId === windowId);
+}
+
+export function overlayDimensions(size: OverlaySize, usage: UsageViewState) {
+  const layout = usage.layout;
+  if (size === "small")
+    return { width: layout.small.width, height: layout.small.height };
+  if (size === "middle")
+    return { width: layout.middle.width, height: layout.middle.height };
+  return { width: layout.large.width, height: layout.large.height };
+}
+
+export function OverlaySurface({
+  size,
+  usage,
+  pace,
+  savedDisplayProviders,
+  togglePending = false,
+  actions,
+}: OverlayProps) {
+  if (size === "small") {
+    return <SmallOverlay usage={usage} pace={pace} actions={actions} />;
+  }
+  if (size === "middle") {
+    return <MiddleOverlay usage={usage} pace={pace} actions={actions} />;
+  }
+  return (
+    <LargeOverlay
+      usage={usage}
+      pace={pace}
+      savedDisplayProviders={savedDisplayProviders}
+      togglePending={togglePending}
+      actions={actions}
+    />
+  );
+}

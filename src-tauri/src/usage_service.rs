@@ -6,10 +6,10 @@ use crate::provider::{
     CliInfo, ProviderAdapter, ProviderCommand, ProviderRunContext, ProviderUpdate,
     ProviderUpdateKind,
 };
-use crate::settings::{LargeProviderFilter, SettingsStore};
+use crate::settings::SettingsStore;
 use crate::statusline::StatusLineManager;
 use crate::usage::{
-    project_large_layout, ConnectionState, ProviderId, ProviderUsageState, UsageIssueCode,
+    project_overlay_layout, ConnectionState, ProviderId, ProviderUsageState, UsageIssueCode,
     UsageViewState,
 };
 use std::collections::HashMap;
@@ -29,11 +29,11 @@ pub struct UsageAggregator {
     revision: u64,
     order: Vec<ProviderId>,
     slots: HashMap<ProviderId, ProviderSlot>,
-    large_filter: LargeProviderFilter,
+    display_providers: Vec<ProviderId>,
 }
 
 impl UsageAggregator {
-    pub fn new(providers: Vec<(ProviderId, bool)>, large_filter: LargeProviderFilter) -> Self {
+    pub fn new(providers: Vec<(ProviderId, bool)>, display_providers: Vec<ProviderId>) -> Self {
         let mut order = Vec::with_capacity(providers.len());
         let mut slots = HashMap::with_capacity(providers.len());
         for (provider, enabled) in providers {
@@ -56,12 +56,12 @@ impl UsageAggregator {
             revision: 0,
             order,
             slots,
-            large_filter,
+            display_providers,
         }
     }
 
-    pub fn set_large_filter(&mut self, filter: LargeProviderFilter) -> UsageViewState {
-        self.large_filter = filter;
+    pub fn set_display_providers(&mut self, display_providers: Vec<ProviderId>) -> UsageViewState {
+        self.display_providers = display_providers;
         self.revision = self.revision.saturating_add(1);
         self.snapshot()
     }
@@ -165,11 +165,11 @@ impl UsageAggregator {
             .iter()
             .filter_map(|id| self.slots.get(id).map(|slot| slot.state.clone()))
             .collect();
-        let large_layout = project_large_layout(&providers, self.large_filter);
+        let layout = project_overlay_layout(&providers, &self.display_providers);
         UsageViewState {
             revision: self.revision,
             providers,
-            large_layout,
+            layout,
         }
     }
 }
@@ -184,7 +184,7 @@ pub struct UsageService {
 enum ServiceCommand {
     Refresh,
     ConfigChanged(ProviderId),
-    LayoutFilterChanged(LargeProviderFilter),
+    DisplayProvidersChanged(Vec<ProviderId>),
     Shutdown,
 }
 
@@ -257,11 +257,11 @@ impl UsageService {
                     UsageIssueCode::QueryFailed,
                     "사용량 상태를 읽을 수 없습니다.",
                 )];
-                let large_layout = project_large_layout(&providers, LargeProviderFilter::All);
+                let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
                 UsageViewState {
                     revision: 0,
                     providers,
-                    large_layout,
+                    layout,
                 }
             })
     }
@@ -280,9 +280,9 @@ impl UsageService {
             )));
     }
 
-    pub fn set_large_filter(&self, filter: LargeProviderFilter) {
+    pub fn set_display_providers(&self, display_providers: Vec<ProviderId>) {
         let _ = self.events.send(AggregatorEvent::Command(
-            ServiceCommand::LayoutFilterChanged(filter),
+            ServiceCommand::DisplayProvidersChanged(display_providers),
         ));
     }
 
@@ -317,8 +317,7 @@ impl AggregatorCore {
                 (provider, initially_starting)
             })
             .collect::<Vec<_>>();
-        let large_filter = settings.large_provider_filter();
-        let mut aggregator = UsageAggregator::new(initial_providers, large_filter);
+        let mut aggregator = UsageAggregator::new(initial_providers, settings.display_providers());
         let claude_entry = settings.provider(ProviderId::ClaudeCode);
         if claude_entry.enabled && !claude_entry.oauth_consent {
             aggregator.activate_consent_required(ProviderId::ClaudeCode);
@@ -360,6 +359,8 @@ impl AggregatorCore {
 
         let entry = self.settings.provider(provider);
         let enabled = entry.enabled;
+        // Enabling a provider may add it to the saved display set.
+        self.aggregator.display_providers = self.settings.display_providers();
         let generation = if provider == ProviderId::ClaudeCode && enabled && !entry.oauth_consent {
             // Keep ConsentRequired state while spawning Claude's IPC-only statusLine listener
             // (ClaudeAdapter never touches credentials when `oauth_consent == false`).
@@ -405,8 +406,11 @@ impl AggregatorCore {
         }
     }
 
-    fn handle_layout_filter_changed(&mut self, filter: LargeProviderFilter) -> UsageViewState {
-        self.aggregator.set_large_filter(filter)
+    fn handle_display_providers_changed(
+        &mut self,
+        display_providers: Vec<ProviderId>,
+    ) -> UsageViewState {
+        self.aggregator.set_display_providers(display_providers)
     }
 
     fn handle_shutdown(&mut self) {
@@ -445,8 +449,8 @@ impl AggregatorRuntime {
                     self.pace.recompute(&next_state);
                     self.publish(next_state);
                 }
-                AggregatorEvent::Command(ServiceCommand::LayoutFilterChanged(filter)) => {
-                    let next_state = self.core.handle_layout_filter_changed(filter);
+                AggregatorEvent::Command(ServiceCommand::DisplayProvidersChanged(providers)) => {
+                    let next_state = self.core.handle_display_providers_changed(providers);
                     self.publish(next_state);
                 }
                 AggregatorEvent::Command(ServiceCommand::Shutdown) => {
@@ -636,8 +640,10 @@ mod tests {
 
     #[test]
     fn aggregator_drops_updates_from_stale_config_generation() {
-        let mut aggregator =
-            UsageAggregator::new(vec![(ProviderId::Codex, true)], LargeProviderFilter::All);
+        let mut aggregator = UsageAggregator::new(
+            vec![(ProviderId::Codex, true)],
+            ProviderId::REGISTERED.to_vec(),
+        );
         let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
         let first = aggregator
             .apply_update(snapshot_update(ProviderId::Codex, gen1, 1, 25.0))
@@ -666,8 +672,10 @@ mod tests {
 
     #[test]
     fn aggregator_drops_updates_with_lower_or_duplicate_revision() {
-        let mut aggregator =
-            UsageAggregator::new(vec![(ProviderId::Codex, true)], LargeProviderFilter::All);
+        let mut aggregator = UsageAggregator::new(
+            vec![(ProviderId::Codex, true)],
+            ProviderId::REGISTERED.to_vec(),
+        );
         let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
 
         let rev2 = aggregator
@@ -697,7 +705,7 @@ mod tests {
     fn aggregator_disables_provider_and_ignores_late_worker_updates() {
         let mut aggregator = UsageAggregator::new(
             vec![(ProviderId::Codex, true), (ProviderId::Antigravity, false)],
-            LargeProviderFilter::All,
+            ProviderId::REGISTERED.to_vec(),
         );
         let gen1 = aggregator.activate_generation(ProviderId::Codex, true);
         aggregator
@@ -800,10 +808,10 @@ mod tests {
     }
 
     #[test]
-    fn layout_filter_change_updates_large_layout_and_bumps_revision() {
+    fn display_set_change_updates_every_layout_and_bumps_revision() {
         let mut aggregator = UsageAggregator::new(
             vec![(ProviderId::Codex, true), (ProviderId::Antigravity, true)],
-            LargeProviderFilter::All,
+            ProviderId::REGISTERED.to_vec(),
         );
         let codex_gen = aggregator.activate_generation(ProviderId::Codex, true);
         let agy_gen = aggregator.activate_generation(ProviderId::Antigravity, true);
@@ -830,19 +838,22 @@ mod tests {
             })
             .unwrap();
 
-        assert!(both.large_layout.show_filter_bar);
-        assert_eq!(both.large_layout.sections.len(), 2);
+        assert!(both.layout.large.show_provider_chips);
+        assert_eq!(both.layout.large.sections.len(), 2);
+        assert_eq!(both.layout.small.width, 12.0 + 72.0 * 2.0 + 14.0);
 
-        let filtered = aggregator.set_large_filter(LargeProviderFilter::Antigravity);
+        let filtered = aggregator.set_display_providers(vec![ProviderId::Antigravity]);
         assert!(filtered.revision > both.revision);
-        assert!(filtered.large_layout.show_filter_bar);
+        assert!(filtered.layout.large.show_provider_chips);
         assert_eq!(
-            filtered.large_layout.active_filter,
-            LargeProviderFilter::Antigravity
+            filtered.layout.display_providers,
+            vec![ProviderId::Antigravity]
         );
-        assert_eq!(filtered.large_layout.sections.len(), 1);
+        assert_eq!(filtered.layout.large.sections.len(), 1);
+        assert!(!filtered.layout.large.sections[0].show_header);
+        assert_eq!(filtered.layout.small.width, 98.0);
         assert_eq!(
-            filtered.large_layout.sections[0].provider,
+            filtered.layout.large.sections[0].provider,
             ProviderId::Antigravity
         );
     }

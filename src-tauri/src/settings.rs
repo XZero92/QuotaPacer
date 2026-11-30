@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_OVERLAY_OPACITY: u8 = 100;
 pub const MIN_OVERLAY_OPACITY: u8 = 40;
-pub const SETTINGS_SCHEMA_VERSION: u32 = 4;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 5;
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -54,41 +54,12 @@ pub enum Language {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LargePlanVisualization {
-    #[default]
-    Deviation,
-    WeeklyAllocation,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlaySize {
     Small,
     #[default]
     Middle,
     Large,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LargeProviderFilter {
-    #[default]
-    All,
-    Codex,
-    ClaudeCode,
-    Antigravity,
-}
-
-impl LargeProviderFilter {
-    pub const fn provider(self) -> Option<ProviderId> {
-        match self {
-            Self::All => None,
-            Self::Codex => Some(ProviderId::Codex),
-            Self::ClaudeCode => Some(ProviderId::ClaudeCode),
-            Self::Antigravity => Some(ProviderId::Antigravity),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -121,7 +92,6 @@ pub struct EditableSettings {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OverlayAppearanceSettings {
     pub overlay_opacity: u8,
-    pub large_plan_visualization: LargePlanVisualization,
 }
 
 impl EditableSettings {
@@ -153,16 +123,6 @@ impl PaceSettings {
 
 fn default_weekday_weights() -> [u8; 7] {
     [5; 7]
-}
-
-impl OverlaySize {
-    pub fn base_dimensions(self) -> (f64, f64) {
-        match self {
-            Self::Small => (152.0, 56.0),
-            Self::Middle => (280.0, 72.0),
-            Self::Large => (360.0, 240.0),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -215,17 +175,15 @@ pub struct AppSettings {
     pub schema_version: u32,
     #[serde(default)]
     pub providers: ProvidersSettings,
-    #[serde(default = "default_display_provider")]
-    pub display_provider: ProviderId,
-    #[serde(default)]
-    pub large_provider_filter: LargeProviderFilter,
+    /// Providers the user wants on the overlay, in the fixed registry order.
+    /// Disabled providers may stay in this list so they reappear once enabled.
+    #[serde(default = "default_display_providers")]
+    pub display_providers: Vec<ProviderId>,
     pub window_position: Option<StoredPosition>,
     #[serde(default)]
     pub overlay_size: OverlaySize,
     #[serde(default = "default_overlay_opacity")]
     pub overlay_opacity: u8,
-    #[serde(default)]
-    pub large_plan_visualization: LargePlanVisualization,
     #[serde(default)]
     pub pace: PaceSettings,
     #[serde(default)]
@@ -237,16 +195,105 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             providers: ProvidersSettings::default(),
-            display_provider: default_display_provider(),
-            large_provider_filter: LargeProviderFilter::default(),
+            display_providers: default_display_providers(),
             window_position: None,
             overlay_size: OverlaySize::default(),
             overlay_opacity: DEFAULT_OVERLAY_OPACITY,
-            large_plan_visualization: LargePlanVisualization::default(),
             pace: PaceSettings::default(),
             language: Language::default(),
         }
     }
+}
+
+impl AppSettings {
+    fn enabled_providers(&self) -> Vec<ProviderId> {
+        ProviderId::REGISTERED
+            .into_iter()
+            .filter(|&provider| self.providers.get(provider).enabled)
+            .collect()
+    }
+}
+
+/// Returns `providers` in the fixed registry order (Codex → Claude Code → Antigravity)
+/// without duplicates.
+pub fn normalize_display_providers(providers: &[ProviderId]) -> Vec<ProviderId> {
+    ProviderId::REGISTERED
+        .into_iter()
+        .filter(|provider| providers.contains(provider))
+        .collect()
+}
+
+/// The providers actually drawn on the overlay: the saved set limited to enabled
+/// providers. When nothing overlaps but some provider is enabled, every enabled
+/// provider is shown while the saved value stays untouched.
+pub fn effective_display_providers(
+    saved: &[ProviderId],
+    enabled: &[ProviderId],
+) -> Vec<ProviderId> {
+    let enabled = normalize_display_providers(enabled);
+    let intersection = enabled
+        .iter()
+        .copied()
+        .filter(|provider| saved.contains(provider))
+        .collect::<Vec<_>>();
+    if intersection.is_empty() {
+        enabled
+    } else {
+        intersection
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisplayToggleError {
+    LastVisibleProvider,
+    ProviderDisabled,
+}
+
+impl DisplayToggleError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::LastVisibleProvider => "마지막으로 표시 중인 서비스는 숨길 수 없습니다.",
+            Self::ProviderDisabled => "꺼진 서비스는 표시 대상으로 선택할 수 없습니다.",
+        }
+    }
+}
+
+/// Computes the saved display set after showing or hiding `provider`.
+///
+/// The toggle always operates on what the user currently sees. When the saved set is
+/// only a fallback (no overlap with enabled providers) the visible set is materialized
+/// first so hiding one provider does not snap back to "everything". Saved entries for
+/// disabled providers are preserved so they reappear when enabled again.
+pub fn next_display_providers(
+    saved: &[ProviderId],
+    enabled: &[ProviderId],
+    provider: ProviderId,
+    visible: bool,
+) -> Result<Vec<ProviderId>, DisplayToggleError> {
+    let effective = effective_display_providers(saved, enabled);
+    if !enabled.contains(&provider) {
+        return if visible {
+            Err(DisplayToggleError::ProviderDisabled)
+        } else {
+            Ok(normalize_display_providers(saved))
+        };
+    }
+    let mut base = effective.clone();
+    base.extend(
+        saved
+            .iter()
+            .copied()
+            .filter(|saved_provider| !enabled.contains(saved_provider)),
+    );
+    if visible {
+        base.push(provider);
+    } else {
+        if effective == [provider] {
+            return Err(DisplayToggleError::LastVisibleProvider);
+        }
+        base.retain(|candidate| *candidate != provider);
+    }
+    Ok(normalize_display_providers(&base))
 }
 
 #[derive(Deserialize)]
@@ -275,15 +322,16 @@ struct RawAppSettings {
     codex_executable: Option<String>,
     #[serde(default)]
     providers: ProvidersSettings,
-    display_provider: Option<ProviderId>,
-    large_provider_filter: Option<LargeProviderFilter>,
+    /// v5+. Unknown entries are skipped so a newer file never breaks an older build.
+    #[serde(default)]
+    display_providers: Option<Vec<serde_json::Value>>,
+    // v4 fields (`displayProvider`, `largeProviderFilter`, `largePlanVisualization`) are
+    // accepted and dropped: serde ignores unknown keys, so they need no declaration.
     window_position: Option<StoredPosition>,
     #[serde(default)]
     overlay_size: OverlaySize,
     #[serde(default = "default_overlay_opacity")]
     overlay_opacity: u8,
-    #[serde(default)]
-    large_plan_visualization: LargePlanVisualization,
     #[serde(default)]
     pace: RawPaceSettings,
     #[serde(default)]
@@ -336,30 +384,56 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
         providers.claude_code.oauth_consent = false;
         providers.antigravity.oauth_consent = false;
         true
-    } else if version < SETTINGS_SCHEMA_VERSION {
-        // v3 -> v4: `oauth_consent` defaults to false via serde without altering existing fields.
-        true
     } else {
-        false
+        // v3 -> v4: `oauth_consent` defaults to false via serde without altering existing fields.
+        // v4 -> v5: handled below (display set replaces displayProvider/largeProviderFilter).
+        version < SETTINGS_SCHEMA_VERSION
     };
 
-    let settings = AppSettings {
+    let parsed_display_providers = raw.display_providers.map(|values| {
+        values
+            .into_iter()
+            .filter_map(|value| serde_json::from_value::<ProviderId>(value).ok())
+            .collect::<Vec<_>>()
+    });
+    let mut settings = AppSettings {
         schema_version: SETTINGS_SCHEMA_VERSION,
         providers,
-        display_provider: raw
-            .display_provider
-            .unwrap_or_else(default_display_provider),
-        large_provider_filter: raw.large_provider_filter.unwrap_or_default(),
+        display_providers: Vec::new(),
         window_position: raw.window_position,
         overlay_size: raw.overlay_size,
         overlay_opacity: normalize_overlay_opacity(raw.overlay_opacity),
-        large_plan_visualization: raw.large_plan_visualization,
         pace: PaceSettings {
             weekday_weights: raw.pace.weekday_weights,
         },
         language: raw.language,
     };
-    Ok((settings, migrated))
+    let display_migrated = match parsed_display_providers {
+        Some(saved) if version >= 5 => {
+            let normalized = normalize_display_providers(&saved);
+            if normalized.is_empty() {
+                settings.display_providers = default_display_providers();
+                true
+            } else {
+                let changed = normalized != saved;
+                settings.display_providers = normalized;
+                changed
+            }
+        }
+        _ => {
+            // v4 -> v5: start from every enabled provider so multi-provider users see all
+            // of them; with nothing enabled keep the full registry so a provider shows up
+            // as soon as it is turned on.
+            let enabled = settings.enabled_providers();
+            settings.display_providers = if enabled.is_empty() {
+                default_display_providers()
+            } else {
+                enabled
+            };
+            true
+        }
+    };
+    Ok((settings, migrated || display_migrated))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -414,9 +488,13 @@ impl SettingsStore {
             .lock()
             .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
         let mut next = value.clone();
+        let was_enabled = next.providers.get(provider).enabled;
         let target = next.providers.get_mut(provider);
         target.enabled = enabled;
         target.initial_scan_completed = true;
+        if enabled && !was_enabled {
+            include_display_provider(&mut next, provider);
+        }
         self.save_locked(&next)?;
         *value = next;
         Ok(())
@@ -459,42 +537,35 @@ impl SettingsStore {
         Ok(())
     }
 
-    pub fn display_provider(&self) -> ProviderId {
+    pub fn display_providers(&self) -> Vec<ProviderId> {
         self.value
             .lock()
-            .map(|value| value.display_provider)
-            .unwrap_or_else(|_| default_display_provider())
+            .map(|value| value.display_providers.clone())
+            .unwrap_or_else(|_| default_display_providers())
     }
 
-    pub fn set_display_provider(&self, provider: ProviderId) -> Result<(), String> {
+    /// Shows or hides one provider on the overlay. The last visible provider is
+    /// protected so the overlay never ends up empty while services are enabled.
+    pub fn set_display_provider_visible(
+        &self,
+        provider: ProviderId,
+        visible: bool,
+    ) -> Result<Vec<ProviderId>, String> {
         let mut value = self
             .value
             .lock()
             .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
+        let enabled = value.enabled_providers();
+        let saved = next_display_providers(&value.display_providers, &enabled, provider, visible)
+            .map_err(|error| error.message().to_string())?;
+        if saved == value.display_providers {
+            return Ok(saved);
+        }
         let mut next = value.clone();
-        next.display_provider = provider;
+        next.display_providers = saved.clone();
         self.save_locked(&next)?;
         *value = next;
-        Ok(())
-    }
-
-    pub fn large_provider_filter(&self) -> LargeProviderFilter {
-        self.value
-            .lock()
-            .map(|value| value.large_provider_filter)
-            .unwrap_or_default()
-    }
-
-    pub fn set_large_provider_filter(&self, filter: LargeProviderFilter) -> Result<(), String> {
-        let mut value = self
-            .value
-            .lock()
-            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
-        let mut next = value.clone();
-        next.large_provider_filter = filter;
-        self.save_locked(&next)?;
-        *value = next;
-        Ok(())
+        Ok(saved)
     }
 
     pub fn ensure_initial_scan<F>(&self, provider: ProviderId, scan: F) -> Result<bool, String>
@@ -524,6 +595,9 @@ impl SettingsStore {
         let target = next.providers.get_mut(provider);
         target.enabled = detected;
         target.initial_scan_completed = true;
+        if detected {
+            include_display_provider(&mut next, provider);
+        }
         self.save_locked(&next)?;
         *value = next;
         Ok(detected)
@@ -579,30 +653,10 @@ impl SettingsStore {
             .lock()
             .map(|value| OverlayAppearanceSettings {
                 overlay_opacity: value.overlay_opacity,
-                large_plan_visualization: value.large_plan_visualization,
             })
             .unwrap_or(OverlayAppearanceSettings {
                 overlay_opacity: DEFAULT_OVERLAY_OPACITY,
-                large_plan_visualization: LargePlanVisualization::default(),
             })
-    }
-
-    pub fn set_large_plan_visualization(
-        &self,
-        large_plan_visualization: LargePlanVisualization,
-    ) -> Result<OverlayAppearanceSettings, String> {
-        let mut value = self
-            .value
-            .lock()
-            .map_err(|_| "설정을 잠글 수 없습니다.".to_string())?;
-        let mut next = value.clone();
-        next.large_plan_visualization = large_plan_visualization;
-        self.save_locked(&next)?;
-        *value = next;
-        Ok(OverlayAppearanceSettings {
-            overlay_opacity: value.overlay_opacity,
-            large_plan_visualization: value.large_plan_visualization,
-        })
     }
 
     pub fn set_editable_settings(
@@ -620,10 +674,15 @@ impl SettingsStore {
         next.language = settings.language;
         for provider_draft in &settings.providers {
             let target = next.providers.get_mut(provider_draft.provider);
+            let newly_enabled = provider_draft.enabled && !target.enabled;
             if target.enabled != provider_draft.enabled {
                 target.enabled = provider_draft.enabled;
                 target.initial_scan_completed = true;
             }
+            if newly_enabled {
+                include_display_provider(&mut next, provider_draft.provider);
+            }
+            let target = next.providers.get_mut(provider_draft.provider);
             target.executable_path =
                 normalize_executable_path(provider_draft.executable_path.clone());
             target.notifications_enabled = provider_draft.notifications_enabled;
@@ -683,8 +742,17 @@ fn normalize_executable_path(path: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-const fn default_display_provider() -> ProviderId {
-    ProviderId::Codex
+fn default_display_providers() -> Vec<ProviderId> {
+    ProviderId::REGISTERED.to_vec()
+}
+
+/// A provider the user just turned on is shown right away; hiding it again is one click.
+fn include_display_provider(settings: &mut AppSettings, provider: ProviderId) {
+    if !settings.display_providers.contains(&provider) {
+        let mut next = settings.display_providers.clone();
+        next.push(provider);
+        settings.display_providers = normalize_display_providers(&next);
+    }
 }
 
 const fn default_schema_version() -> u32 {
@@ -712,11 +780,12 @@ pub fn validate_overlay_opacity(opacity: u8) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
+        effective_display_providers, next_display_providers, normalize_display_providers,
         normalize_overlay_opacity, parse_and_migrate_settings, validate_overlay_opacity,
-        write_file_atomically, AppSettings, EditableProviderSettings, EditableSettings, Language,
-        LargePlanVisualization, LargeProviderFilter, OverlaySize, PaceSettings, ProviderSettings,
-        ProvidersSettings, SettingsStore, StoredPosition, DEFAULT_OVERLAY_OPACITY,
-        MIN_OVERLAY_OPACITY, SETTINGS_SCHEMA_VERSION,
+        write_file_atomically, AppSettings, DisplayToggleError, EditableProviderSettings,
+        EditableSettings, Language, OverlaySize, PaceSettings, ProviderSettings, ProvidersSettings,
+        SettingsStore, StoredPosition, DEFAULT_OVERLAY_OPACITY, MIN_OVERLAY_OPACITY,
+        SETTINGS_SCHEMA_VERSION,
     };
     use crate::usage::ProviderId;
     use std::path::PathBuf;
@@ -731,8 +800,7 @@ mod tests {
         assert_eq!(settings.schema_version, SETTINGS_SCHEMA_VERSION);
         assert_eq!(settings.overlay_size, OverlaySize::Middle);
         assert_eq!(settings.overlay_opacity, DEFAULT_OVERLAY_OPACITY);
-        assert_eq!(settings.display_provider, ProviderId::Codex);
-        assert_eq!(settings.large_provider_filter, LargeProviderFilter::All);
+        assert_eq!(settings.display_providers, vec![ProviderId::Codex]);
         assert_eq!(
             settings.providers.codex.executable_path.as_deref(),
             Some("codex")
@@ -740,10 +808,6 @@ mod tests {
         assert!(settings.providers.codex.enabled);
         assert!(!settings.providers.codex.notifications_enabled);
         assert_eq!(settings.pace.weekday_weights, [5; 7]);
-        assert_eq!(
-            settings.large_plan_visualization,
-            LargePlanVisualization::Deviation
-        );
         assert_eq!(settings.language, Language::Ko);
         let serialized = serde_json::to_string(&settings).unwrap();
         assert!(serialized.contains(r#""weekdayWeights":[5,5,5,5,5,5,5]"#));
@@ -814,48 +878,95 @@ mod tests {
         let settings: AppSettings = serde_json::from_str(r#"{"overlaySize":"large"}"#).unwrap();
 
         assert_eq!(settings.overlay_size, OverlaySize::Large);
-        assert_eq!(settings.overlay_size.base_dimensions(), (360.0, 240.0));
         assert!(serde_json::to_string(&settings)
             .unwrap()
             .contains(r#""overlaySize":"large""#));
     }
 
     #[test]
-    fn large_plan_visualization_uses_stable_camel_case_values() {
-        let settings: AppSettings =
-            serde_json::from_str(r#"{"largePlanVisualization":"weeklyAllocation"}"#).unwrap();
-
+    fn display_set_is_ordered_deduplicated_and_falls_back_to_enabled_providers() {
+        use ProviderId::{Antigravity, ClaudeCode, Codex};
         assert_eq!(
-            settings.large_plan_visualization,
-            LargePlanVisualization::WeeklyAllocation
+            normalize_display_providers(&[Antigravity, Codex, Antigravity, ClaudeCode]),
+            vec![Codex, ClaudeCode, Antigravity]
         );
-        assert!(serde_json::to_string(&settings)
-            .unwrap()
-            .contains(r#""largePlanVisualization":"weeklyAllocation""#));
+        assert_eq!(
+            effective_display_providers(&[Codex, Antigravity], &[Codex, ClaudeCode, Antigravity]),
+            vec![Codex, Antigravity]
+        );
+        // No overlap: show every enabled provider without touching the saved set.
+        assert_eq!(
+            effective_display_providers(&[Antigravity], &[ClaudeCode, Codex]),
+            vec![Codex, ClaudeCode]
+        );
+        assert!(effective_display_providers(&[Codex], &[]).is_empty());
     }
 
     #[test]
-    fn display_provider_and_large_filter_persist_independently() {
-        let path = unique_test_path("display-provider-and-filter");
-        let store = SettingsStore::load(path.clone());
-
-        assert_eq!(store.display_provider(), ProviderId::Codex);
-        assert_eq!(store.large_provider_filter(), LargeProviderFilter::All);
-
-        store.set_display_provider(ProviderId::Antigravity).unwrap();
-        store
-            .set_large_provider_filter(LargeProviderFilter::Antigravity)
-            .unwrap();
-
-        let reloaded = SettingsStore::load(path.clone());
-        assert_eq!(reloaded.display_provider(), ProviderId::Antigravity);
+    fn display_toggle_protects_the_last_visible_provider_and_keeps_disabled_entries() {
+        use ProviderId::{Antigravity, ClaudeCode, Codex};
+        let enabled = [Codex, ClaudeCode];
         assert_eq!(
-            reloaded.large_provider_filter(),
-            LargeProviderFilter::Antigravity
+            next_display_providers(
+                &[Codex, ClaudeCode, Antigravity],
+                &enabled,
+                ClaudeCode,
+                false
+            ),
+            Ok(vec![Codex, Antigravity])
         );
         assert_eq!(
-            reloaded.large_provider_filter().provider(),
-            Some(ProviderId::Antigravity)
+            next_display_providers(&[Codex, Antigravity], &enabled, Codex, false),
+            Err(DisplayToggleError::LastVisibleProvider)
+        );
+        assert_eq!(
+            next_display_providers(&[Codex], &enabled, ClaudeCode, true),
+            Ok(vec![Codex, ClaudeCode])
+        );
+        assert_eq!(
+            next_display_providers(&[Codex], &enabled, Antigravity, true),
+            Err(DisplayToggleError::ProviderDisabled)
+        );
+        // A fallback view (saved set disjoint from enabled) is materialized before hiding.
+        assert_eq!(
+            next_display_providers(&[Antigravity], &enabled, ClaudeCode, false),
+            Ok(vec![Codex, Antigravity])
+        );
+    }
+
+    #[test]
+    fn display_toggle_persists_and_newly_enabled_providers_join_the_display_set() {
+        let path = unique_test_path("display-providers");
+        let store = SettingsStore::load(path.clone());
+        store.set_provider_enabled(ProviderId::Codex, true).unwrap();
+        store
+            .set_provider_enabled(ProviderId::Antigravity, true)
+            .unwrap();
+        assert_eq!(store.display_providers(), ProviderId::REGISTERED.to_vec());
+
+        let saved = store
+            .set_display_provider_visible(ProviderId::Codex, false)
+            .unwrap();
+        assert_eq!(saved, vec![ProviderId::ClaudeCode, ProviderId::Antigravity]);
+        assert!(store
+            .set_display_provider_visible(ProviderId::Antigravity, false)
+            .unwrap_err()
+            .contains("마지막"));
+
+        let reloaded = SettingsStore::load(path.clone());
+        assert_eq!(
+            reloaded.display_providers(),
+            vec![ProviderId::ClaudeCode, ProviderId::Antigravity]
+        );
+        reloaded
+            .set_provider_enabled(ProviderId::Codex, false)
+            .unwrap();
+        reloaded
+            .set_provider_enabled(ProviderId::Codex, true)
+            .unwrap();
+        assert_eq!(
+            reloaded.display_providers(),
+            ProviderId::REGISTERED.to_vec()
         );
         let _ = std::fs::remove_file(path);
     }
@@ -892,11 +1003,9 @@ mod tests {
                 },
                 ..ProvidersSettings::default()
             },
-            display_provider: ProviderId::Antigravity,
-            large_provider_filter: LargeProviderFilter::Codex,
+            display_providers: vec![ProviderId::Codex],
             window_position: Some(StoredPosition { x: 42, y: 84 }),
             overlay_size: OverlaySize::Large,
-            large_plan_visualization: LargePlanVisualization::WeeklyAllocation,
             ..AppSettings::default()
         };
         let store = SettingsStore {
@@ -959,15 +1068,19 @@ mod tests {
             saved.providers.antigravity.executable_path.as_deref(),
             Some("custom-agy")
         );
-        assert_eq!(saved.display_provider, ProviderId::Antigravity);
-        assert_eq!(saved.large_provider_filter, LargeProviderFilter::Codex);
+        // Claude Code and Antigravity were turned on in this save, so they join the
+        // display set; Codex was already enabled and stays as saved.
+        assert_eq!(
+            saved.display_providers,
+            vec![
+                ProviderId::Codex,
+                ProviderId::ClaudeCode,
+                ProviderId::Antigravity
+            ]
+        );
         assert_eq!(saved.window_position.unwrap().x, 42);
         assert_eq!(saved.overlay_size, OverlaySize::Large);
         assert_eq!(saved.language, Language::En);
-        assert_eq!(
-            saved.large_plan_visualization,
-            LargePlanVisualization::WeeklyAllocation
-        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -1015,46 +1128,6 @@ mod tests {
     }
 
     #[test]
-    fn large_plan_visualization_saves_without_touching_other_settings() {
-        let path = unique_test_path("large-plan-visualization");
-        let store = SettingsStore::load(path.clone());
-
-        let appearance = store
-            .set_large_plan_visualization(LargePlanVisualization::WeeklyAllocation)
-            .unwrap();
-        let saved: AppSettings =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-
-        assert_eq!(appearance.overlay_opacity, DEFAULT_OVERLAY_OPACITY);
-        assert_eq!(
-            appearance.large_plan_visualization,
-            LargePlanVisualization::WeeklyAllocation
-        );
-        assert_eq!(
-            saved.large_plan_visualization,
-            LargePlanVisualization::WeeklyAllocation
-        );
-        assert_eq!(saved.overlay_opacity, DEFAULT_OVERLAY_OPACITY);
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn failed_large_plan_visualization_save_keeps_the_in_memory_value() {
-        let store = SettingsStore {
-            path: std::env::temp_dir(),
-            value: Arc::new(Mutex::new(AppSettings::default())),
-        };
-
-        assert!(store
-            .set_large_plan_visualization(LargePlanVisualization::WeeklyAllocation)
-            .is_err());
-        assert_eq!(
-            store.overlay_appearance().large_plan_visualization,
-            LargePlanVisualization::Deviation
-        );
-    }
-
-    #[test]
     fn v1_settings_with_codex_executable_migrate_to_v3_and_preserve_all_fields() {
         let path = unique_test_path("v1-to-v3-with-path");
         let v1_json = r#"{
@@ -1080,8 +1153,13 @@ mod tests {
         assert!(persisted_json["pace"]
             .get("osNotificationsEnabled")
             .is_none());
-        assert_eq!(persisted_json["displayProvider"], "codex");
-        assert_eq!(persisted_json["largeProviderFilter"], "all");
+        assert_eq!(
+            persisted_json["displayProviders"],
+            serde_json::json!(["codex"])
+        );
+        assert!(persisted_json.get("displayProvider").is_none());
+        assert!(persisted_json.get("largeProviderFilter").is_none());
+        assert!(persisted_json.get("largePlanVisualization").is_none());
         assert_eq!(persisted_json["providers"]["codex"]["enabled"], true);
         assert_eq!(
             persisted_json["providers"]["codex"]["notificationsEnabled"],
@@ -1130,10 +1208,6 @@ mod tests {
         );
         assert_eq!(store.overlay_size(), OverlaySize::Large);
         assert_eq!(store.overlay_appearance().overlay_opacity, 75);
-        assert_eq!(
-            store.overlay_appearance().large_plan_visualization,
-            LargePlanVisualization::WeeklyAllocation
-        );
         assert_eq!(store.pace_settings().weekday_weights, [8, 8, 8, 8, 8, 5, 5]);
         assert_eq!(store.language(), Language::En);
 
@@ -1257,8 +1331,10 @@ mod tests {
             Some(r"C:\tools\agy.exe")
         );
         assert!(!reparsed.providers.claude_code.notifications_enabled);
-        assert_eq!(reparsed.display_provider, ProviderId::Codex);
-        assert_eq!(reparsed.large_provider_filter, LargeProviderFilter::All);
+        assert_eq!(
+            reparsed.display_providers,
+            vec![ProviderId::Codex, ProviderId::Antigravity]
+        );
         assert_eq!(store.pace_settings().weekday_weights, [7, 7, 7, 7, 7, 3, 3]);
         assert!(!persisted_raw.contains("osNotificationsEnabled"));
         let _ = std::fs::remove_file(path);
@@ -1304,11 +1380,7 @@ mod tests {
         assert!(!parsed.providers.claude_code.oauth_consent);
         assert!(parsed.providers.antigravity.enabled);
         assert!(parsed.providers.antigravity.notifications_enabled);
-        assert_eq!(parsed.display_provider, ProviderId::Antigravity);
-        assert_eq!(
-            parsed.large_provider_filter,
-            LargeProviderFilter::Antigravity
-        );
+        assert_eq!(parsed.display_providers, vec![ProviderId::Antigravity]);
 
         // Loading migrates atomically to v4; reloading must be idempotent.
         let _store = SettingsStore::load(path.clone());
@@ -1319,6 +1391,57 @@ mod tests {
         assert!(!reparsed.providers.claude_code.oauth_consent);
         assert!(reparsed.providers.antigravity.notifications_enabled);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn v4_settings_migrate_to_a_v5_display_set_and_drop_legacy_fields() {
+        let v4_with_two_enabled = r#"{
+            "schemaVersion": 4,
+            "providers": {
+                "codex": { "enabled": true, "initialScanCompleted": true },
+                "claude_code": { "enabled": true, "initialScanCompleted": true, "oauthConsent": true },
+                "antigravity": { "enabled": false, "initialScanCompleted": true }
+            },
+            "displayProvider": "claude_code",
+            "largeProviderFilter": "codex",
+            "largePlanVisualization": "weeklyAllocation",
+            "overlaySize": "large"
+        }"#;
+        let (parsed, migrated) = parse_and_migrate_settings(v4_with_two_enabled).unwrap();
+        assert!(migrated);
+        assert_eq!(parsed.schema_version, 5);
+        assert_eq!(
+            parsed.display_providers,
+            vec![ProviderId::Codex, ProviderId::ClaudeCode]
+        );
+        assert_eq!(parsed.overlay_size, OverlaySize::Large);
+        assert!(parsed.providers.claude_code.oauth_consent);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized.contains("\"displayProvider\""));
+        assert!(!serialized.contains("largeProviderFilter"));
+        assert!(!serialized.contains("largePlanVisualization"));
+        let (reparsed, migrated_again) = parse_and_migrate_settings(&serialized).unwrap();
+        assert!(!migrated_again);
+        assert_eq!(reparsed.display_providers, parsed.display_providers);
+
+        // Nothing enabled: keep the full registry so a provider appears once it is on.
+        let (none_enabled, _) =
+            parse_and_migrate_settings(r#"{"schemaVersion":4,"displayProvider":"codex"}"#).unwrap();
+        assert_eq!(
+            none_enabled.display_providers,
+            ProviderId::REGISTERED.to_vec()
+        );
+
+        // v5 files tolerate unknown or duplicated entries.
+        let (lenient, cleaned) = parse_and_migrate_settings(
+            r#"{"schemaVersion":5,"displayProviders":["antigravity","future_tool","codex","codex"]}"#,
+        )
+        .unwrap();
+        assert!(cleaned);
+        assert_eq!(
+            lenient.display_providers,
+            vec![ProviderId::Codex, ProviderId::Antigravity]
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ import type {
   UsageViewState,
   UsageWindow,
 } from "./types";
+import { projectOverlayLayout } from "./layoutProjection";
 import {
   displayPercent,
   extraUsageBadgeLabel,
@@ -15,10 +16,13 @@ import {
   localizedConnectionTitle,
   localizedIssueDetail,
   otherProvidersWithExhaustionRisk,
+  effectiveDisplayProviders,
+  hiddenProvidersWithExhaustionRisk,
   preferredCompactWindow,
+  providerCode,
   providerDisplayName,
   providerShortName,
-  resolveDisplayProvider,
+  shortGroupLabel,
   sortedLargeWindows,
   sortedWindows,
   spendManagedDetail,
@@ -67,14 +71,7 @@ function usageView(providers: ProviderUsageState[]): UsageViewState {
   return {
     revision: 1,
     providers,
-    largeLayout: {
-      width: 360,
-      height: 240,
-      showFilterBar: false,
-      activeFilter: "all",
-      isEmptyGuide: providers.every((provider) => !provider.enabled),
-      sections: [],
-    },
+    layout: projectOverlayLayout(providers),
   };
 }
 
@@ -230,28 +227,27 @@ describe("사용량 표시 규칙", () => {
     ).toBe("codex/codex:primary");
   });
 
-  it("displayProvider가 꺼져 있으면 등록 순서(Codex → Claude Code → Antigravity)의 첫 켜진 provider로 대체한다", () => {
-    const view = usageView([
-      providerState([], { provider: "codex", enabled: false }),
-      providerState([], { provider: "claude_code", enabled: true }),
-      providerState([], { provider: "antigravity", enabled: true }),
-    ]);
-
-    expect(resolveDisplayProvider(view, "codex")?.provider).toBe("claude_code");
-    expect(resolveDisplayProvider(view, "antigravity")?.provider).toBe(
-      "antigravity",
-    );
+  it("표시 집합은 고정 순서의 저장값∩켜진 provider이고, 겹침이 없으면 켜진 전부로 대체한다", () => {
+    expect(
+      effectiveDisplayProviders(
+        ["antigravity", "codex"],
+        ["antigravity", "claude_code", "codex"],
+      ),
+    ).toEqual(["codex", "antigravity"]);
+    expect(
+      effectiveDisplayProviders(["codex"], ["claude_code", "antigravity"]),
+    ).toEqual(["claude_code", "antigravity"]);
+    expect(effectiveDisplayProviders(["codex"], [])).toEqual([]);
     expect(providerDisplayName("claude_code")).toBe("Claude Code");
-    expect(providerShortName("claude_code")).toBe("Claude");
     expect(providerShortName("antigravity")).toBe("AGY");
     expect(providerShortName("codex")).toBe("Codex");
-
-    const noneEnabled = usageView([
-      providerState([], { provider: "codex", enabled: false }),
-      providerState([], { provider: "claude_code", enabled: false }),
-      providerState([], { provider: "antigravity", enabled: false }),
-    ]);
-    expect(resolveDisplayProvider(noneEnabled, "codex")).toBeNull();
+    expect(
+      ["codex", "claude_code", "antigravity"].map((id) =>
+        providerCode(id as "codex"),
+      ),
+    ).toEqual(["CX", "CL", "AG"]);
+    expect(shortGroupLabel("Gemini Models")).toBe("Gemini");
+    expect(shortGroupLabel("Claude and GPT models")).toBe("Claude & GPT");
   });
 
   it("다른 켜진 provider의 confirmed exhaustionRisk만 Middle 경고 대상으로 검출한다", () => {
@@ -306,6 +302,15 @@ describe("사용량 표시 규칙", () => {
     };
     expect(
       otherProvidersWithExhaustionRisk(view, provisionalPace, "codex"),
+    ).toEqual([]);
+    expect(
+      hiddenProvidersWithExhaustionRisk(view, confirmedPace, ["codex"]),
+    ).toEqual(["antigravity"]);
+    expect(
+      hiddenProvidersWithExhaustionRisk(view, confirmedPace, [
+        "codex",
+        "antigravity",
+      ]),
     ).toEqual([]);
   });
 
