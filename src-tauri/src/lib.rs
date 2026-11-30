@@ -1,18 +1,22 @@
-mod codex;
 mod pace;
+mod provider;
 mod settings;
+mod statusline;
 mod usage;
+mod usage_service;
 
-use codex::{inspect_cli, CliInfo, UsageService};
 use pace::{PaceService, PaceViewState};
+use provider::CliInfo;
 use serde::{Deserialize, Serialize};
 use settings::{
-    validate_overlay_opacity, EditableSettings, Language, LargePlanVisualization,
+    effective_display_providers, validate_overlay_opacity, EditableSettings, Language,
     OverlayAppearanceSettings, OverlaySize, SettingsStore, StoredPosition,
 };
+use statusline::{StatusLineManager, StatusLineProfileView};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::menu::{
     CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
     SubmenuBuilder,
@@ -23,14 +27,38 @@ use tauri::{
     WebviewWindow, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{Builder as AutostartBuilder, ManagerExt};
-use usage::{is_luna_reserve, is_luna_reserve_active, UsageViewState, UsageWindow};
+use usage::{ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState};
+use usage_service::UsageService;
 
 struct AppState {
     usage: UsageService,
     pace: PaceService,
     settings: SettingsStore,
+    statusline: StatusLineManager,
     appearance_preview: Mutex<OverlayAppearancePreviewController>,
+    /// Until this instant, overlay resizes keep the top edge in place. Set when the
+    /// user changes the display set from inside the overlay (header chips, context
+    /// menu) so the header they just clicked does not jump away from the pointer.
+    top_anchor_until: Mutex<Option<Instant>>,
     exiting: AtomicBool,
+}
+
+const TOP_ANCHOR_WINDOW: Duration = Duration::from_secs(2);
+
+impl AppState {
+    fn arm_top_anchor(&self) {
+        if let Ok(mut deadline) = self.top_anchor_until.lock() {
+            *deadline = Some(Instant::now() + TOP_ANCHOR_WINDOW);
+        }
+    }
+
+    fn top_anchor_active(&self) -> bool {
+        self.top_anchor_until
+            .lock()
+            .ok()
+            .and_then(|deadline| *deadline)
+            .is_some_and(|deadline| Instant::now() <= deadline)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -45,14 +73,12 @@ enum OverlayAppearancePhase {
 #[serde(rename_all = "camelCase")]
 struct OverlayAppearance {
     overlay_opacity: u8,
-    large_plan_visualization: LargePlanVisualization,
 }
 
 impl From<OverlayAppearanceSettings> for OverlayAppearance {
     fn from(settings: OverlayAppearanceSettings) -> Self {
         Self {
             overlay_opacity: settings.overlay_opacity,
-            large_plan_visualization: settings.large_plan_visualization,
         }
     }
 }
@@ -67,10 +93,25 @@ struct OverlayAppearanceUpdate {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ProviderDiscoveryInfo {
+    provider: ProviderId,
+    initial_scan_completed: bool,
+    detected: bool,
+    compatible: bool,
+    version: Option<String>,
+    detected_path: Option<String>,
+    connection: ConnectionState,
+    issue_code: Option<UsageIssueCode>,
+    error_message: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SettingsSession {
     session_id: u64,
     settings: EditableSettings,
     launch_at_login: bool,
+    provider_discovery: Vec<ProviderDiscoveryInfo>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -139,25 +180,6 @@ impl OverlayAppearancePreviewController {
         };
         active.latest_language_revision = revision;
         true
-    }
-
-    fn commit_visualization(
-        &mut self,
-        persisted_appearance: OverlayAppearance,
-    ) -> OverlayAppearanceUpdate {
-        let (appearance, phase) = if let Some(active) = self.active.as_mut() {
-            active.appearance.large_plan_visualization =
-                persisted_appearance.large_plan_visualization;
-            if active.has_preview {
-                (active.appearance, OverlayAppearancePhase::Preview)
-            } else {
-                active.appearance = persisted_appearance;
-                (persisted_appearance, OverlayAppearancePhase::Committed)
-            }
-        } else {
-            (persisted_appearance, OverlayAppearancePhase::Committed)
-        };
-        self.next_update(appearance, phase)
     }
 
     fn cancel(
@@ -263,15 +285,86 @@ impl SizeMenuItems {
     }
 }
 
+struct ProviderMenuItems {
+    submenu: Submenu<Wry>,
+    codex: CheckMenuItem<Wry>,
+    claude_code: CheckMenuItem<Wry>,
+    antigravity: CheckMenuItem<Wry>,
+    empty: MenuItem<Wry>,
+    attached_enabled: Mutex<Option<Vec<ProviderId>>>,
+}
+
+impl ProviderMenuItems {
+    fn item(&self, provider: ProviderId) -> &CheckMenuItem<Wry> {
+        match provider {
+            ProviderId::Codex => &self.codex,
+            ProviderId::ClaudeCode => &self.claude_code,
+            ProviderId::Antigravity => &self.antigravity,
+        }
+    }
+
+    fn sync(&self, enabled: &[ProviderId], saved: &[ProviderId]) -> tauri::Result<()> {
+        let effective = effective_display_providers(saved, enabled);
+        for provider in ProviderId::REGISTERED {
+            let item = self.item(provider);
+            let visible = effective.contains(&provider);
+            item.set_checked(visible)?;
+            // The last visible provider cannot be hidden: grey it out instead of
+            // letting a click silently bounce back.
+            item.set_enabled(!(visible && effective.len() == 1))?;
+        }
+
+        let mut attached = self
+            .attached_enabled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if attached.as_deref() == Some(enabled) {
+            return Ok(());
+        }
+
+        for item in self.submenu.items()? {
+            let _ = self.submenu.remove(&item);
+        }
+        if enabled.is_empty() {
+            self.submenu.append(&self.empty)?;
+        } else {
+            for &provider in enabled {
+                match provider {
+                    ProviderId::Codex => self.submenu.append(&self.codex)?,
+                    ProviderId::ClaudeCode => self.submenu.append(&self.claude_code)?,
+                    ProviderId::Antigravity => self.submenu.append(&self.antigravity)?,
+                }
+            }
+        }
+        *attached = Some(enabled.to_vec());
+        Ok(())
+    }
+
+    fn sync_language(&self, language: Language) -> tauri::Result<()> {
+        self.submenu
+            .set_text(menu_text(language, "표시 대상", "Show on overlay"))?;
+        self.empty.set_text(menu_text(
+            language,
+            "연결된 서비스 없음",
+            "No connected services",
+        ))?;
+        Ok(())
+    }
+}
+
 struct OverlayMenus {
     context: Menu<Wry>,
     tray_sizes: SizeMenuItems,
     context_sizes: SizeMenuItems,
+    tray_providers: ProviderMenuItems,
+    context_providers: ProviderMenuItems,
     tray_toggle: MenuItem<Wry>,
     tray_refresh: MenuItem<Wry>,
+    tray_pace_detail: MenuItem<Wry>,
     tray_settings: MenuItem<Wry>,
     tray_quit: MenuItem<Wry>,
     context_refresh: MenuItem<Wry>,
+    context_pace_detail: MenuItem<Wry>,
     context_settings: MenuItem<Wry>,
     context_hide: MenuItem<Wry>,
     context_quit: MenuItem<Wry>,
@@ -302,19 +395,30 @@ impl OverlayMenus {
         self.context_sizes.sync(selected)
     }
 
+    fn sync_providers(&self, enabled: &[ProviderId], saved: &[ProviderId]) -> tauri::Result<()> {
+        self.tray_providers.sync(enabled, saved)?;
+        self.context_providers.sync(enabled, saved)
+    }
+
     fn sync_language(&self, language: Language) -> tauri::Result<()> {
         self.tray_sizes.sync_language(language)?;
         self.context_sizes.sync_language(language)?;
+        self.tray_providers.sync_language(language)?;
+        self.context_providers.sync_language(language)?;
         self.tray_toggle
             .set_text(menu_text(language, "표시/숨기기", "Show/Hide"))?;
         self.tray_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
+        self.tray_pace_detail
+            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.tray_settings
             .set_text(menu_text(language, "설정", "Settings"))?;
         self.tray_quit
             .set_text(menu_text(language, "종료", "Quit"))?;
         self.context_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
+        self.context_pace_detail
+            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.context_settings
             .set_text(menu_text(language, "설정…", "Settings…"))?;
         self.context_hide
@@ -325,6 +429,36 @@ impl OverlayMenus {
     }
 }
 
+pub(crate) fn sync_provider_menus(app: &tauri::AppHandle, usage: &UsageViewState) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Some(menus) = app.try_state::<OverlayMenus>() else {
+        return;
+    };
+    let enabled = enabled_providers_from_usage(usage);
+    let _ = menus.sync_providers(&enabled, &state.settings.display_providers());
+}
+
+fn enabled_providers_from_settings(settings: &SettingsStore) -> Vec<ProviderId> {
+    ProviderId::REGISTERED
+        .into_iter()
+        .filter(|&provider| settings.provider(provider).enabled)
+        .collect()
+}
+
+fn enabled_providers_from_usage(usage: &UsageViewState) -> Vec<ProviderId> {
+    ProviderId::REGISTERED
+        .into_iter()
+        .filter(|&provider| {
+            usage
+                .provider(provider)
+                .map(|entry| entry.enabled)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
 fn menu_text(language: Language, korean: &'static str, english: &'static str) -> &'static str {
     match language {
         Language::Ko => korean,
@@ -333,7 +467,7 @@ fn menu_text(language: Language, korean: &'static str, english: &'static str) ->
 }
 
 #[tauri::command]
-fn get_usage_state(state: State<'_, AppState>) -> UsageViewState {
+fn get_usage_view(state: State<'_, AppState>) -> UsageViewState {
     state.usage.state()
 }
 
@@ -358,37 +492,202 @@ fn show_pace_settings(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn show_pace_detail(app: tauri::AppHandle) {
+    show_pace_detail_window(&app);
+}
+
+#[tauri::command]
 fn refresh_usage(state: State<'_, AppState>) {
     state.usage.refresh();
 }
 
 #[tauri::command]
-fn set_codex_executable(path: String, state: State<'_, AppState>) -> Result<CliInfo, String> {
-    let explicit_path = PathBuf::from(path);
-    let cli = inspect_cli(Some(explicit_path.clone()))?;
-    state.settings.set_codex_executable(Some(explicit_path))?;
-    state.usage.executable_changed();
-    Ok(cli)
+fn get_display_providers(state: State<'_, AppState>) -> Vec<ProviderId> {
+    state.settings.display_providers()
+}
+
+/// Shows or hides one provider. Called by the Large header chips; the resize that
+/// follows keeps the overlay's top edge fixed under the pointer.
+#[tauri::command]
+fn set_display_provider_visible(
+    provider: ProviderId,
+    visible: bool,
+    app: tauri::AppHandle,
+) -> Result<Vec<ProviderId>, String> {
+    apply_display_provider_toggle(&app, provider, visible, true)
+}
+
+fn apply_display_provider_toggle(
+    app: &tauri::AppHandle,
+    provider: ProviderId,
+    visible: bool,
+    anchor_top: bool,
+) -> Result<Vec<ProviderId>, String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "앱 상태를 찾을 수 없습니다.".to_string())?;
+    let result = state
+        .settings
+        .set_display_provider_visible(provider, visible);
+    let saved = state.settings.display_providers();
+    if let Some(menus) = app.try_state::<OverlayMenus>() {
+        // Always resync: a rejected toggle must restore the native check mark.
+        let enabled = enabled_providers_from_settings(&state.settings);
+        let _ = menus.sync_providers(&enabled, &saved);
+    }
+    let saved = result?;
+    if anchor_top {
+        state.arm_top_anchor();
+    }
+    state.usage.set_display_providers(saved.clone());
+    let _ = app.emit("ui://display-providers-changed", saved.clone());
+    Ok(saved)
 }
 
 #[tauri::command]
-fn get_codex_executable_preference(state: State<'_, AppState>) -> Option<String> {
+fn get_provider_executable_preference(
+    provider: ProviderId,
+    state: State<'_, AppState>,
+) -> Option<String> {
     state
         .settings
-        .codex_executable()
+        .provider_executable(provider)
         .map(|path| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
-fn clear_codex_executable(state: State<'_, AppState>) -> Result<(), String> {
-    state.settings.set_codex_executable(None)?;
-    state.usage.executable_changed();
+fn inspect_provider_cli(
+    provider: ProviderId,
+    path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<CliInfo, String> {
+    let explicit = path
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    state.usage.inspect_cli(provider, explicit)
+}
+
+#[tauri::command]
+fn set_provider_enabled(
+    provider: ProviderId,
+    enabled: bool,
+    state: State<'_, AppState>,
+    menus: State<'_, OverlayMenus>,
+) -> Result<(), String> {
+    state.settings.set_provider_enabled(provider, enabled)?;
+    let enabled_list = enabled_providers_from_settings(&state.settings);
+    let _ = menus.sync_providers(&enabled_list, &state.settings.display_providers());
+    state.usage.config_changed(provider);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_provider_oauth_consent(
+    provider: ProviderId,
+    consented: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .settings
+        .set_provider_oauth_consent(provider, consented)?;
+    state.usage.config_changed(provider);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_claude_statusline_state(state: State<'_, AppState>) -> Vec<StatusLineProfileView> {
+    state.statusline.list_profiles()
+}
+
+#[tauri::command]
+fn connect_claude_statusline(
+    settings_path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StatusLineProfileView>, String> {
+    let trimmed = settings_path.trim();
+    if trimmed.is_empty() {
+        return Err("대상 settings.json 경로가 비어 있습니다.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    state.statusline.connect_profile(&path)?;
+    Ok(state.statusline.list_profiles())
+}
+
+#[tauri::command]
+fn disconnect_claude_statusline(
+    settings_path: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StatusLineProfileView>, String> {
+    let trimmed = settings_path.trim();
+    if trimmed.is_empty() {
+        return Err("대상 settings.json 경로가 비어 있습니다.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    state.statusline.disconnect_profile(&path)?;
+    Ok(state.statusline.list_profiles())
+}
+
+#[tauri::command]
+fn set_provider_executable(
+    provider: ProviderId,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<CliInfo, String> {
+    let explicit_path = PathBuf::from(path);
+    let cli = state
+        .usage
+        .inspect_cli(provider, Some(explicit_path.clone()))?;
+    state
+        .settings
+        .set_provider_executable(provider, Some(explicit_path))?;
+    state.usage.config_changed(provider);
+    Ok(cli)
+}
+
+#[tauri::command]
+fn clear_provider_executable(
+    provider: ProviderId,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.settings.set_provider_executable(provider, None)?;
+    state.usage.config_changed(provider);
     Ok(())
 }
 
 #[tauri::command]
 fn get_overlay_size(state: State<'_, AppState>) -> OverlaySize {
     state.settings.overlay_size()
+}
+
+fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
+    let usage = state.usage.state();
+    ProviderId::REGISTERED
+        .into_iter()
+        .map(|provider| {
+            let saved = state.settings.provider(provider);
+            let live = usage.provider(provider);
+            let explicit = saved.executable_path.as_deref().map(PathBuf::from);
+            let probe = state.usage.inspect_cli(provider, explicit);
+            let (detected, compatible, version, detected_path) = match probe {
+                Ok(cli) => (true, true, Some(cli.version), Some(cli.path)),
+                Err(_) => (false, false, None, None),
+            };
+            ProviderDiscoveryInfo {
+                provider,
+                initial_scan_completed: saved.initial_scan_completed,
+                detected,
+                compatible,
+                version,
+                detected_path,
+                connection: live
+                    .map(|entry| entry.connection)
+                    .unwrap_or(ConnectionState::Disabled),
+                issue_code: live.and_then(|entry| entry.issue_code),
+                error_message: live.and_then(|entry| entry.error_message.clone()),
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -398,6 +697,7 @@ fn begin_settings_session(
 ) -> Result<SettingsSession, String> {
     let settings = state.settings.editable_settings();
     let launch_at_login = launch_at_login_state(&app)?;
+    let provider_discovery = collect_provider_discovery(&state);
     let persisted_appearance = OverlayAppearance::from(state.settings.overlay_appearance());
     let (session_id, reverted) = state
         .appearance_preview
@@ -412,6 +712,7 @@ fn begin_settings_session(
         session_id,
         settings,
         launch_at_login,
+        provider_discovery,
     })
 }
 
@@ -504,27 +805,6 @@ fn preview_language(
 }
 
 #[tauri::command]
-fn set_large_plan_visualization(
-    large_plan_visualization: LargePlanVisualization,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<OverlayAppearanceUpdate, String> {
-    let mut preview = state
-        .appearance_preview
-        .lock()
-        .map_err(|_| "오버레이 미리보기 상태를 잠글 수 없습니다.".to_string())?;
-    let persisted_appearance = OverlayAppearance::from(
-        state
-            .settings
-            .set_large_plan_visualization(large_plan_visualization)?,
-    );
-    let update = preview.commit_visualization(persisted_appearance);
-    drop(preview);
-    emit_appearance_update(&app, update);
-    Ok(update)
-}
-
-#[tauri::command]
 fn save_editable_settings(
     session_id: u64,
     settings: EditableSettings,
@@ -543,6 +823,30 @@ fn save_editable_settings(
     settings.validate()?;
     let previous_pace_settings = state.settings.pace_settings();
     let previous_language = state.settings.language();
+    let previous_providers: Vec<(ProviderId, settings::ProviderSettings)> = ProviderId::REGISTERED
+        .into_iter()
+        .map(|provider| (provider, state.settings.provider(provider)))
+        .collect();
+
+    for draft in &settings.providers {
+        let normalized_path = draft
+            .executable_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let previous_path = previous_providers
+            .iter()
+            .find(|(id, _)| *id == draft.provider)
+            .and_then(|(_, saved)| saved.executable_path.as_deref());
+        if let Some(path) = normalized_path {
+            if previous_path != Some(path) {
+                state
+                    .usage
+                    .inspect_cli(draft.provider, Some(PathBuf::from(path)))?;
+            }
+        }
+    }
+
     let previous_launch_at_login = launch_at_login_state(&app)?;
     let launch_at_login_changed =
         update_launch_at_login(&app, previous_launch_at_login, launch_at_login)?;
@@ -589,9 +893,27 @@ fn save_editable_settings(
         .commit_and_restart(session_id, saved_appearance)
         .ok_or_else(|| "설정 세션이 만료되었습니다. 설정 창을 다시 열어주세요.".to_string())?;
     drop(preview);
+
+    let mut changed_notification_providers = Vec::new();
+    let mut providers_changed = false;
+    for (provider, previous) in previous_providers {
+        let current = state.settings.provider(provider);
+        if previous.enabled != current.enabled
+            || previous.executable_path != current.executable_path
+            || previous.oauth_consent != current.oauth_consent
+        {
+            providers_changed = true;
+            state.usage.config_changed(provider);
+        }
+        if previous.notifications_enabled != current.notifications_enabled {
+            changed_notification_providers.push(provider);
+        }
+    }
+
     state.pace.settings_changed(
         &previous_pace_settings,
         &saved.pace_settings,
+        &changed_notification_providers,
         &state.usage.state(),
     );
     emit_appearance_update(&app, update);
@@ -600,11 +922,19 @@ fn save_editable_settings(
             .sync_language(saved.language)
             .map_err(|error| error.to_string())?;
     }
+    if providers_changed {
+        let enabled = enabled_providers_from_settings(&state.settings);
+        let saved_display = state.settings.display_providers();
+        let _ = menus.sync_providers(&enabled, &saved_display);
+        let _ = app.emit("ui://display-providers-changed", saved_display);
+    }
     emit_language_update(&app, saved.language);
+    let provider_discovery = collect_provider_discovery(&state);
     Ok(SettingsSession {
         session_id: next_session_id,
         settings: saved,
         launch_at_login: applied_launch_at_login,
+        provider_discovery,
     })
 }
 
@@ -650,6 +980,7 @@ fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdat
 
 fn emit_language_update(app: &tauri::AppHandle, language: Language) {
     let _ = app.emit_to("main", "ui://language-changed", language);
+    let _ = app.emit_to("pace-detail", "ui://language-changed", language);
 }
 
 #[tauri::command]
@@ -673,7 +1004,7 @@ fn set_overlay_layout(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let usage = state.usage.state();
-    resize_overlay_window(&window, size, &usage.windows)
+    resize_overlay_window(&window, size, &usage.layout, state.top_anchor_active())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -697,44 +1028,107 @@ pub fn run() {
                 settings.clone(),
                 config_dir.join("pace-history.json"),
             );
-            let usage = UsageService::start(app.handle().clone(), settings.clone(), pace.clone());
+            let statusline_app = app.handle().clone();
+            let statusline =
+                StatusLineManager::new(config_dir.clone()).with_on_change(move |manager| {
+                    let settings_visible = statusline_app
+                        .get_webview_window("settings")
+                        .and_then(|window| window.is_visible().ok())
+                        .unwrap_or(false);
+                    if settings_visible {
+                        let _ = statusline_app.emit_to(
+                            "settings",
+                            "statusline://updated",
+                            manager.list_profiles(),
+                        );
+                    }
+                });
+            let statusline_startup = statusline.clone();
+            std::thread::Builder::new()
+                .name("statusline-startup-sync".to_string())
+                .spawn(move || statusline_startup.startup_sync_and_repair())
+                .ok();
+            let usage = UsageService::start(
+                app.handle().clone(),
+                settings.clone(),
+                pace.clone(),
+                statusline.clone(),
+                config_dir,
+            );
+            let initial_usage = usage.state();
             app.manage(AppState {
                 usage,
                 pace,
                 settings: settings.clone(),
+                statusline,
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
+                top_anchor_until: Mutex::new(None),
                 exiting: AtomicBool::new(false),
             });
 
-            let menus = setup_menus(app, settings.overlay_size(), settings.language())?;
+            let enabled_providers = enabled_providers_from_usage(&initial_usage);
+            let menus = setup_menus(
+                app,
+                settings.overlay_size(),
+                &enabled_providers,
+                &settings.display_providers(),
+                settings.language(),
+            )?;
             app.manage(menus);
             if let Some(window) = app.get_webview_window("main") {
-                let (width, height) = overlay_dimensions(settings.overlay_size(), &[]);
+                let max_work_area_height =
+                    window.current_monitor().ok().flatten().map(|monitor| {
+                        monitor.work_area().size.height as f64 / monitor.scale_factor()
+                    });
+                let (width, height) = overlay_dimensions(
+                    settings.overlay_size(),
+                    &initial_usage.layout,
+                    max_work_area_height,
+                );
                 window.set_size(LogicalSize::new(width, height))?;
                 position_window(&window, &settings);
                 install_window_handlers(&window);
                 window.show()?;
+                let _ = app.emit_to("main", "ui://overlay-size-changed", settings.overlay_size());
+                let _ = app.emit_to(
+                    "main",
+                    "ui://display-providers-changed",
+                    settings.display_providers(),
+                );
+                let _ = app.emit_to("main", "ui://language-changed", settings.language());
+                let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
             }
             if let Some(window) = app.get_webview_window("settings") {
                 install_settings_window_handlers(&window);
             }
+            if let Some(window) = app.get_webview_window("pace-detail") {
+                install_hide_on_close_handler(&window);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_usage_state,
+            get_usage_view,
             get_pace_state,
             get_language,
             clear_pace_history,
             show_pace_settings,
+            show_pace_detail,
             refresh_usage,
-            set_codex_executable,
-            get_codex_executable_preference,
-            clear_codex_executable,
+            get_display_providers,
+            set_display_provider_visible,
+            get_provider_executable_preference,
+            inspect_provider_cli,
+            set_provider_enabled,
+            set_provider_oauth_consent,
+            get_claude_statusline_state,
+            connect_claude_statusline,
+            disconnect_claude_statusline,
+            set_provider_executable,
+            clear_provider_executable,
             get_overlay_size,
             begin_settings_session,
             preview_overlay_opacity,
             preview_language,
-            set_large_plan_visualization,
             save_editable_settings,
             cancel_settings_session,
             get_effective_overlay_appearance,
@@ -743,6 +1137,67 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPacer");
+}
+
+fn build_provider_submenu(
+    app: &tauri::App,
+    prefix: &str,
+    enabled: &[ProviderId],
+    saved: &[ProviderId],
+    language: Language,
+) -> tauri::Result<(Submenu<Wry>, ProviderMenuItems)> {
+    let effective = effective_display_providers(saved, enabled);
+    let lone = effective.len() == 1;
+    let build_item = |provider: ProviderId| {
+        let visible = effective.contains(&provider);
+        CheckMenuItemBuilder::with_id(
+            format!("{prefix}-provider-{}", provider.as_str()),
+            provider.display_name(),
+        )
+        .checked(visible)
+        .enabled(!(visible && lone))
+        .build(app)
+    };
+    let codex = build_item(ProviderId::Codex)?;
+    let claude_code = build_item(ProviderId::ClaudeCode)?;
+    let antigravity = build_item(ProviderId::Antigravity)?;
+    let empty = MenuItemBuilder::with_id(
+        format!("{prefix}-provider-empty"),
+        menu_text(language, "연결된 서비스 없음", "No connected services"),
+    )
+    .enabled(false)
+    .build(app)?;
+
+    let mut builder = SubmenuBuilder::new(app, menu_text(language, "표시 대상", "Show on overlay"));
+    if enabled.is_empty() {
+        builder = builder.item(&empty);
+    } else {
+        for &provider in enabled {
+            match provider {
+                ProviderId::Codex => {
+                    builder = builder.item(&codex);
+                }
+                ProviderId::ClaudeCode => {
+                    builder = builder.item(&claude_code);
+                }
+                ProviderId::Antigravity => {
+                    builder = builder.item(&antigravity);
+                }
+            }
+        }
+    }
+    let submenu = builder.build()?;
+    Ok((
+        submenu.clone(),
+        ProviderMenuItems {
+            submenu,
+            codex,
+            claude_code,
+            antigravity,
+            empty,
+            attached_enabled: Mutex::new(Some(enabled.to_vec())),
+        },
+    ))
 }
 
 fn build_size_submenu(
@@ -787,9 +1242,13 @@ fn build_size_submenu(
 fn setup_menus(
     app: &mut tauri::App,
     selected: OverlaySize,
+    enabled_providers: &[ProviderId],
+    display_providers: &[ProviderId],
     language: Language,
 ) -> tauri::Result<OverlayMenus> {
     let (tray_size_menu, tray_sizes) = build_size_submenu(app, "tray", selected, language)?;
+    let (tray_provider_menu, tray_providers) =
+        build_provider_submenu(app, "tray", enabled_providers, display_providers, language)?;
     let tray_toggle = MenuItemBuilder::with_id(
         "tray-toggle",
         menu_text(language, "표시/숨기기", "Show/Hide"),
@@ -798,6 +1257,11 @@ fn setup_menus(
     let tray_refresh =
         MenuItemBuilder::with_id("tray-refresh", menu_text(language, "새로고침", "Refresh"))
             .build(app)?;
+    let tray_pace_detail = MenuItemBuilder::with_id(
+        "tray-pace-detail",
+        menu_text(language, "페이스 상세…", "Pace details…"),
+    )
+    .build(app)?;
     let tray_pace_settings = MenuItemBuilder::with_id(
         "tray-pace-settings",
         menu_text(language, "설정", "Settings"),
@@ -810,6 +1274,8 @@ fn setup_menus(
             &tray_toggle,
             &tray_refresh,
             &tray_size_menu,
+            &tray_provider_menu,
+            &tray_pace_detail,
             &tray_pace_settings,
             &tray_quit,
         ])
@@ -817,9 +1283,21 @@ fn setup_menus(
 
     let (context_size_menu, context_sizes) =
         build_size_submenu(app, "context", selected, language)?;
+    let (context_provider_menu, context_providers) = build_provider_submenu(
+        app,
+        "context",
+        enabled_providers,
+        display_providers,
+        language,
+    )?;
     let context_refresh = MenuItemBuilder::with_id(
         "context-refresh",
         menu_text(language, "새로고침", "Refresh"),
+    )
+    .build(app)?;
+    let context_pace_detail = MenuItemBuilder::with_id(
+        "context-pace-detail",
+        menu_text(language, "페이스 상세…", "Pace details…"),
     )
     .build(app)?;
     let context_pace_settings = MenuItemBuilder::with_id(
@@ -838,9 +1316,14 @@ fn setup_menus(
     )
     .build(app)?;
     let context = MenuBuilder::new(app)
-        .item(&context_size_menu)
+        .items(&[&context_size_menu, &context_provider_menu])
         .separator()
-        .items(&[&context_refresh, &context_pace_settings, &context_hide])
+        .items(&[
+            &context_refresh,
+            &context_pace_detail,
+            &context_pace_settings,
+            &context_hide,
+        ])
         .separator()
         .item(&context_quit)
         .build()?;
@@ -857,11 +1340,15 @@ fn setup_menus(
         context,
         tray_sizes,
         context_sizes,
+        tray_providers,
+        context_providers,
         tray_toggle,
         tray_refresh,
+        tray_pace_detail,
         tray_settings: tray_pace_settings,
         tray_quit,
         context_refresh,
+        context_pace_detail,
         context_settings: context_pace_settings,
         context_hide,
         context_quit,
@@ -873,6 +1360,10 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
         select_overlay_size(app, size);
         return;
     }
+    if let Some((provider, from_overlay)) = display_provider_from_menu_id(id) {
+        toggle_display_provider_from_menu(app, provider, from_overlay);
+        return;
+    }
 
     match id {
         "tray-toggle" => toggle_main_window(app),
@@ -882,6 +1373,7 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
             }
         }
         id if is_pace_settings_menu_id(id) => show_settings_window(app),
+        id if is_pace_detail_menu_id(id) => show_pace_detail_window(app),
         "context-hide" => {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
@@ -896,6 +1388,10 @@ fn is_pace_settings_menu_id(id: &str) -> bool {
     matches!(id, "tray-pace-settings" | "context-pace-settings")
 }
 
+fn is_pace_detail_menu_id(id: &str) -> bool {
+    matches!(id, "tray-pace-detail" | "context-pace-detail")
+}
+
 fn overlay_size_from_menu_id(id: &str) -> Option<OverlaySize> {
     match id {
         "tray-size-small" | "context-size-small" => Some(OverlaySize::Small),
@@ -903,6 +1399,35 @@ fn overlay_size_from_menu_id(id: &str) -> Option<OverlaySize> {
         "tray-size-large" | "context-size-large" => Some(OverlaySize::Large),
         _ => None,
     }
+}
+
+/// Maps a display-set menu id to its provider and whether it came from the overlay's
+/// own context menu (which, like the header chips, keeps the top edge anchored).
+fn display_provider_from_menu_id(id: &str) -> Option<(ProviderId, bool)> {
+    let (prefix, provider) = id.split_once("-provider-")?;
+    let from_overlay = match prefix {
+        "tray" => false,
+        "context" => true,
+        _ => return None,
+    };
+    let provider = ProviderId::REGISTERED
+        .into_iter()
+        .find(|candidate| candidate.as_str() == provider)?;
+    Some((provider, from_overlay))
+}
+
+fn toggle_display_provider_from_menu(
+    app: &tauri::AppHandle,
+    provider: ProviderId,
+    from_overlay: bool,
+) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let enabled = enabled_providers_from_settings(&state.settings);
+    let visible_now = effective_display_providers(&state.settings.display_providers(), &enabled)
+        .contains(&provider);
+    let _ = apply_display_provider_toggle(app, provider, !visible_now, from_overlay);
 }
 
 fn quit_app(app: &tauri::AppHandle) {
@@ -914,65 +1439,53 @@ fn quit_app(app: &tauri::AppHandle) {
 }
 
 fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
-    let windows = if let Some(state) = app.try_state::<AppState>() {
-        let windows = state.usage.state().windows;
+    let layout = if let Some(state) = app.try_state::<AppState>() {
         let _ = state.settings.set_overlay_size(size);
-        windows
+        Some(state.usage.state().layout)
     } else {
-        Vec::new()
+        None
     };
     if let Some(menus) = app.try_state::<OverlayMenus>() {
         let _ = menus.sync(size);
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = resize_overlay_window(&window, size, &windows);
+    if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
+        let _ = resize_overlay_window(&window, size, &layout, false);
     }
     let _ = app.emit("ui://overlay-size-changed", size);
 }
 
-fn overlay_dimensions(size: OverlaySize, windows: &[UsageWindow]) -> (f64, f64) {
-    if size != OverlaySize::Large {
-        return size.base_dimensions();
-    }
-
-    if windows.is_empty() {
-        return (360.0, 240.0);
-    }
-    let reserve_active = is_luna_reserve_active(windows);
-    let row_height = windows.iter().fold(0.0_f64, |height, window| {
-        height
-            + if is_luna_reserve(window) {
-                if reserve_active {
-                    56.0
-                } else {
-                    48.0
-                }
-            } else if reserve_active && window.remaining_percent == 0 {
-                44.0
-            } else if reserve_active {
-                0.0
-            } else if window
-                .window_duration_mins
-                .and_then(|minutes| minutes.checked_mul(60))
-                .is_some_and(|seconds| seconds > 0 && seconds < 24 * 60 * 60)
-            {
-                80.0
-            } else {
-                176.0
-            }
-    });
-    (360.0, (16.0 + 48.0 + row_height).min(520.0))
+fn overlay_dimensions(
+    size: OverlaySize,
+    layout: &OverlayLayoutProjection,
+    max_work_area_height: Option<f64>,
+) -> (f64, f64) {
+    let (width, height) = match size {
+        OverlaySize::Small => (layout.small.width, layout.small.height),
+        OverlaySize::Middle => (layout.middle.width, layout.middle.height),
+        OverlaySize::Large => (layout.large.width, layout.large.height),
+    };
+    let bounded_height = match max_work_area_height {
+        Some(work_height) if work_height.is_finite() && work_height > 0.0 => {
+            height.min(work_height)
+        }
+        _ => height,
+    };
+    (width, bounded_height)
 }
 
 fn resize_overlay_window(
     window: &WebviewWindow,
     size: OverlaySize,
-    windows: &[UsageWindow],
+    layout: &OverlayLayoutProjection,
+    anchor_top: bool,
 ) -> Result<(), String> {
     let old_position = window.outer_position().ok();
     let old_size = window.outer_size().ok();
     let monitor = window.current_monitor().ok().flatten();
-    let (width, height) = overlay_dimensions(size, windows);
+    let max_work_area_height = monitor
+        .as_ref()
+        .map(|monitor| monitor.work_area().size.height as f64 / monitor.scale_factor());
+    let (width, height) = overlay_dimensions(size, layout, max_work_area_height);
 
     window
         .set_size(LogicalSize::new(width, height))
@@ -981,13 +1494,23 @@ fn resize_overlay_window(
     if let (Some(position), Some(old_size), Some(monitor), Ok(new_size)) =
         (old_position, old_size, monitor, window.outer_size())
     {
-        let adjusted = anchored_position(
-            monitor.work_area().position,
-            monitor.work_area().size,
-            position,
-            old_size,
-            new_size,
-        );
+        let adjusted = if anchor_top {
+            top_anchored_position(
+                monitor.work_area().position,
+                monitor.work_area().size,
+                position,
+                old_size,
+                new_size,
+            )
+        } else {
+            anchored_position(
+                monitor.work_area().position,
+                monitor.work_area().size,
+                position,
+                old_size,
+                new_size,
+            )
+        };
         window
             .set_position(adjusted)
             .map_err(|error| error.to_string())?;
@@ -1018,6 +1541,31 @@ fn anchored_position(
             old_size.height,
             new_size.height,
         ),
+    )
+}
+
+/// Keeps the top edge (and the nearest horizontal edge) fixed while the height
+/// changes, then clamps into the work area so a growing board near the bottom of
+/// the screen moves up only as far as it must.
+fn top_anchored_position(
+    work_position: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+    window_position: PhysicalPosition<i32>,
+    old_size: PhysicalSize<u32>,
+    new_size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    let work_top = i64::from(work_position.y);
+    let max_top =
+        (work_top + i64::from(work_size.height) - i64::from(new_size.height)).max(work_top);
+    PhysicalPosition::new(
+        anchored_axis(
+            work_position.x,
+            work_size.width,
+            window_position.x,
+            old_size.width,
+            new_size.width,
+        ),
+        i64::from(window_position.y).clamp(work_top, max_top) as i32,
     )
 }
 
@@ -1069,6 +1617,23 @@ fn install_window_handlers(window: &WebviewWindow) {
             }
         }
         _ => {}
+    });
+}
+
+fn install_hide_on_close_handler(window: &WebviewWindow) {
+    let handle = window.app_handle().clone();
+    let window_for_event = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            let should_exit = handle
+                .try_state::<AppState>()
+                .map(|state| state.exiting.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if !should_exit {
+                api.prevent_close();
+                let _ = window_for_event.hide();
+            }
+        }
     });
 }
 
@@ -1156,6 +1721,23 @@ fn should_persist_window_position(is_minimized: bool) -> bool {
     !is_minimized
 }
 
+fn show_pace_detail_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("pace-detail") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = window.emit_to(
+                "pace-detail",
+                "ui://language-changed",
+                state.settings.language(),
+            );
+            let _ = window.emit_to("pace-detail", "usage://view-changed", state.usage.state());
+            let _ = window.emit_to("pace-detail", "pace://state-changed", state.pace.state());
+        }
+    }
+}
+
 fn show_settings_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
         let was_visible = window.is_visible().unwrap_or(false);
@@ -1171,49 +1753,73 @@ fn show_settings_window(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        anchored_position, apply_launch_at_login_change, is_pace_settings_menu_id,
-        overlay_dimensions, overlay_size_from_menu_id, should_hide_main_window,
-        should_persist_window_position, validated_overlay_menu_position, OverlayAppearance,
+        anchored_position, apply_launch_at_login_change, display_provider_from_menu_id,
+        is_pace_detail_menu_id, is_pace_settings_menu_id, overlay_dimensions,
+        overlay_size_from_menu_id, should_hide_main_window, should_persist_window_position,
+        top_anchored_position, validated_overlay_menu_position, OverlayAppearance,
         OverlayAppearancePhase, OverlayAppearancePreviewController, OverlayMenuPosition,
     };
-    use crate::settings::{LargePlanVisualization, OverlaySize};
-    use crate::usage::{UsageWindow, UsageWindowKind};
+    use crate::settings::OverlaySize;
+    use crate::usage::{
+        project_overlay_layout, ConnectionState, Freshness, OverlayLayoutProjection, ProviderId,
+        ProviderUsageState, ScopeKind, UsageWindow, UsageWindowRole,
+    };
     use tauri::{PhysicalPosition, PhysicalSize};
 
-    fn appearance(
-        overlay_opacity: u8,
-        large_plan_visualization: LargePlanVisualization,
-    ) -> OverlayAppearance {
-        OverlayAppearance {
-            overlay_opacity,
-            large_plan_visualization,
-        }
+    fn appearance(overlay_opacity: u8) -> OverlayAppearance {
+        OverlayAppearance { overlay_opacity }
     }
 
     fn usage_window(id: &str, duration_minutes: i64) -> UsageWindow {
         UsageWindow {
-            id: id.to_string(),
-            bucket_id: "codex".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::Regular,
-            used_percent: 0,
-            remaining_percent: 100,
+            id: format!("codex/{id}"),
+            provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(0.0),
+            remaining_percent: Some(100.0),
             window_duration_mins: Some(duration_minutes),
-            resets_at: None,
+            resets_at: Some(2_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_000_000),
         }
     }
 
     fn reserve_window(id: &str, duration_minutes: i64) -> UsageWindow {
         UsageWindow {
-            id: id.to_string(),
-            bucket_id: "gpt-reserve".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::LunaReserve,
-            used_percent: 0,
-            remaining_percent: 100,
+            id: format!("codex/{id}"),
+            provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
+            scope_label: Some("gpt-reserve".to_string()),
+            role: UsageWindowRole::FallbackReserve,
+            used_percent: Some(0.0),
+            remaining_percent: Some(100.0),
             window_duration_mins: Some(duration_minutes),
-            resets_at: None,
+            resets_at: Some(2_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_000_000),
         }
+    }
+
+    fn codex_layout(windows: Vec<UsageWindow>, fallback_active: bool) -> OverlayLayoutProjection {
+        let providers = if windows.is_empty() {
+            vec![ProviderUsageState::disabled(ProviderId::Codex)]
+        } else {
+            vec![ProviderUsageState {
+                provider: ProviderId::Codex,
+                enabled: true,
+                connection: ConnectionState::Ready,
+                windows,
+                fallback_active,
+                extra_usage: None,
+                featured_window_id: None,
+                last_successful_at: Some(1_000_000),
+                issue_code: None,
+                error_message: None,
+            }]
+        };
+        project_overlay_layout(&providers, &ProviderId::REGISTERED)
     }
 
     #[test]
@@ -1277,57 +1883,72 @@ mod tests {
     }
 
     #[test]
+    fn main_window_minimum_never_clamps_the_smallest_overlay() {
+        // The OS enforces minWidth/minHeight, so they must not exceed Small N=1.
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = config["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|window| window["label"] == "main")
+            .unwrap();
+        let smallest = crate::usage::SMALL_PADDING
+            + crate::usage::SMALL_CELL_WIDTH
+            + crate::usage::SMALL_MENU_GUTTER;
+        assert!(main["minWidth"].as_f64().unwrap() <= smallest);
+        assert!(main["minHeight"].as_f64().unwrap() <= crate::usage::SMALL_HEIGHT);
+    }
+
+    #[test]
     fn collapsed_dimensions_follow_the_selected_information_density() {
-        let weekly = [usage_window("weekly", 7 * 24 * 60)];
+        let weekly = codex_layout(vec![usage_window("weekly", 7 * 24 * 60)], false);
         assert_eq!(
-            overlay_dimensions(OverlaySize::Small, &weekly),
-            (152.0, 56.0)
+            overlay_dimensions(OverlaySize::Small, &weekly, None),
+            (98.0, 56.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Middle, &weekly),
-            (280.0, 72.0)
+            overlay_dimensions(OverlaySize::Middle, &weekly, None),
+            (300.0, 72.0)
         );
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &weekly),
-            (360.0, 240.0)
+            overlay_dimensions(OverlaySize::Large, &weekly, None),
+            (360.0, 92.0)
         );
     }
 
     #[test]
-    fn large_layout_uses_short_and_detail_row_heights_and_bounds_its_height() {
+    fn large_layout_uses_uniform_lanes_and_bounds_its_height() {
         let short = usage_window("five-hours", 300);
         let weekly = usage_window("weekly", 7 * 24 * 60);
-        assert_eq!(
-            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&short)),
-            (360.0, 144.0)
-        );
-        assert_eq!(
-            overlay_dimensions(OverlaySize::Large, std::slice::from_ref(&weekly)),
-            (360.0, 240.0)
-        );
-        assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[short.clone(), weekly.clone()]),
-            (360.0, 320.0)
-        );
-        assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[weekly.clone(), weekly]),
-            (360.0, 416.0)
-        );
+        for windows in [vec![short.clone()], vec![weekly.clone()]] {
+            assert_eq!(
+                overlay_dimensions(OverlaySize::Large, &codex_layout(windows, false), None),
+                (360.0, 92.0)
+            );
+        }
         assert_eq!(
             overlay_dimensions(
                 OverlaySize::Large,
-                &[
-                    short.clone(),
-                    short.clone(),
-                    short.clone(),
-                    short.clone(),
-                    short.clone(),
-                    short,
-                ],
+                &codex_layout(vec![short.clone(), weekly.clone()], false),
+                None
             ),
+            (360.0, 136.0)
+        );
+        let twelve_short = codex_layout(vec![short; 12], false);
+        assert_eq!(
+            overlay_dimensions(OverlaySize::Large, &twelve_short, None),
             (360.0, 520.0)
         );
-        assert_eq!(overlay_dimensions(OverlaySize::Large, &[]), (360.0, 240.0));
+        // Monitor work area height caps Large height below 520px when smaller.
+        assert_eq!(
+            overlay_dimensions(OverlaySize::Large, &twelve_short, Some(380.0)),
+            (360.0, 380.0)
+        );
+        assert_eq!(
+            overlay_dimensions(OverlaySize::Large, &codex_layout(vec![], false), None),
+            (360.0, 240.0)
+        );
     }
 
     #[test]
@@ -1335,23 +1956,31 @@ mod tests {
         let regular = usage_window("weekly", 7 * 24 * 60);
         let reserve = reserve_window("gpt-reserve:primary", 7 * 24 * 60);
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[regular.clone(), reserve.clone()]),
-            (360.0, 288.0)
+            overlay_dimensions(
+                OverlaySize::Large,
+                &codex_layout(vec![regular.clone(), reserve.clone()], false),
+                None
+            ),
+            (360.0, 112.0)
         );
 
         let exhausted = UsageWindow {
-            used_percent: 100,
-            remaining_percent: 0,
+            used_percent: Some(100.0),
+            remaining_percent: Some(0.0),
             ..regular
         };
         assert_eq!(
-            overlay_dimensions(OverlaySize::Large, &[exhausted, reserve]),
-            (360.0, 164.0)
+            overlay_dimensions(
+                OverlaySize::Large,
+                &codex_layout(vec![exhausted, reserve], true),
+                None
+            ),
+            (360.0, 112.0)
         );
     }
 
     #[test]
-    fn tray_and_context_menu_ids_select_the_same_sizes() {
+    fn tray_and_context_menu_ids_select_the_same_sizes_and_providers() {
         assert_eq!(
             overlay_size_from_menu_id("tray-size-small"),
             Some(OverlaySize::Small)
@@ -1365,6 +1994,26 @@ mod tests {
             Some(OverlaySize::Large)
         );
         assert_eq!(overlay_size_from_menu_id("context-refresh"), None);
+
+        assert_eq!(
+            display_provider_from_menu_id("tray-provider-codex"),
+            Some((ProviderId::Codex, false))
+        );
+        assert_eq!(
+            display_provider_from_menu_id("tray-provider-claude_code"),
+            Some((ProviderId::ClaudeCode, false))
+        );
+        assert_eq!(
+            display_provider_from_menu_id("context-provider-claude_code"),
+            Some((ProviderId::ClaudeCode, true))
+        );
+        assert_eq!(
+            display_provider_from_menu_id("context-provider-antigravity"),
+            Some((ProviderId::Antigravity, true))
+        );
+        assert_eq!(display_provider_from_menu_id("tray-provider-auto"), None);
+        assert_eq!(display_provider_from_menu_id("tray-provider-empty"), None);
+        assert_eq!(display_provider_from_menu_id("other-provider-codex"), None);
     }
 
     #[test]
@@ -1372,6 +2021,9 @@ mod tests {
         assert!(is_pace_settings_menu_id("tray-pace-settings"));
         assert!(is_pace_settings_menu_id("context-pace-settings"));
         assert!(!is_pace_settings_menu_id("tray-refresh"));
+        assert!(is_pace_detail_menu_id("tray-pace-detail"));
+        assert!(is_pace_detail_menu_id("context-pace-detail"));
+        assert!(!is_pace_detail_menu_id("tray-pace-settings"));
     }
 
     #[test]
@@ -1399,15 +2051,12 @@ mod tests {
 
     #[test]
     fn appearance_preview_rejects_stale_sessions_and_revisions() {
-        let persisted = appearance(100, LargePlanVisualization::Deviation);
+        let persisted = appearance(100);
         let mut controller = OverlayAppearancePreviewController::default();
         let (first_session, _) = controller.begin(persisted);
         let first = controller.preview(first_session, 1, 70).unwrap();
         assert_eq!(first.phase, OverlayAppearancePhase::Preview);
-        assert_eq!(
-            first.appearance,
-            appearance(70, LargePlanVisualization::Deviation)
-        );
+        assert_eq!(first.appearance, appearance(70));
         assert!(controller.preview(first_session, 1, 60).is_none());
 
         let (second_session, reverted) = controller.begin(persisted);
@@ -1420,7 +2069,7 @@ mod tests {
 
     #[test]
     fn language_preview_rejects_stale_sessions_and_revisions() {
-        let persisted = appearance(100, LargePlanVisualization::Deviation);
+        let persisted = appearance(100);
         let mut controller = OverlayAppearancePreviewController::default();
         let (first_session, _) = controller.begin(persisted);
 
@@ -1434,8 +2083,8 @@ mod tests {
 
     #[test]
     fn appearance_preview_commit_restarts_with_a_new_session() {
-        let persisted = appearance(100, LargePlanVisualization::Deviation);
-        let saved = appearance(65, LargePlanVisualization::WeeklyAllocation);
+        let persisted = appearance(100);
+        let saved = appearance(65);
         let mut controller = OverlayAppearancePreviewController::default();
         let (session, _) = controller.begin(persisted);
         let preview = controller.preview(session, 1, 65).unwrap();
@@ -1451,8 +2100,8 @@ mod tests {
 
     #[test]
     fn appearance_preview_cancel_restores_the_persisted_value() {
-        let persisted = appearance(100, LargePlanVisualization::Deviation);
-        let preview = appearance(40, LargePlanVisualization::Deviation);
+        let persisted = appearance(100);
+        let preview = appearance(40);
         let mut controller = OverlayAppearancePreviewController::default();
         let (session, _) = controller.begin(persisted);
         controller.preview(session, 1, 40).unwrap();
@@ -1469,26 +2118,6 @@ mod tests {
         assert_eq!(reverted.appearance, persisted);
         assert_eq!(reverted.phase, OverlayAppearancePhase::Reverted);
         assert_eq!(controller.effective(persisted).appearance, persisted);
-    }
-
-    #[test]
-    fn visualization_commit_merges_with_an_active_opacity_preview() {
-        let persisted = appearance(100, LargePlanVisualization::Deviation);
-        let selected = appearance(100, LargePlanVisualization::WeeklyAllocation);
-        let mut controller = OverlayAppearancePreviewController::default();
-        let (session, _) = controller.begin(persisted);
-        controller.preview(session, 1, 65).unwrap();
-
-        let update = controller.commit_visualization(selected);
-
-        assert_eq!(update.phase, OverlayAppearancePhase::Preview);
-        assert_eq!(
-            update.appearance,
-            appearance(65, LargePlanVisualization::WeeklyAllocation)
-        );
-        let reverted = controller.cancel(session, selected).unwrap();
-        assert_eq!(reverted.phase, OverlayAppearancePhase::Reverted);
-        assert_eq!(reverted.appearance, selected);
     }
 
     #[test]
@@ -1513,6 +2142,42 @@ mod tests {
             PhysicalSize::new(240, 240),
         );
         assert_eq!(bottom_left, PhysicalPosition::new(16, 824));
+    }
+
+    #[test]
+    fn in_overlay_resize_keeps_the_top_edge_and_clamps_into_the_work_area() {
+        let work_position = PhysicalPosition::new(0, 0);
+        let work_size = PhysicalSize::new(1920, 1080);
+
+        // Near the bottom the nearest-edge rule would move the header; top anchoring
+        // keeps it while there is room.
+        let grown = top_anchored_position(
+            work_position,
+            work_size,
+            PhysicalPosition::new(1544, 700),
+            PhysicalSize::new(360, 200),
+            PhysicalSize::new(360, 340),
+        );
+        assert_eq!(grown, PhysicalPosition::new(1544, 700));
+
+        // Without room, it moves up only as far as needed.
+        let clamped = top_anchored_position(
+            work_position,
+            work_size,
+            PhysicalPosition::new(1544, 900),
+            PhysicalSize::new(360, 160),
+            PhysicalSize::new(360, 300),
+        );
+        assert_eq!(clamped, PhysicalPosition::new(1544, 780));
+
+        let shrunk = top_anchored_position(
+            work_position,
+            work_size,
+            PhysicalPosition::new(16, 900),
+            PhysicalSize::new(360, 180),
+            PhysicalSize::new(360, 96),
+        );
+        assert_eq!(shrunk, PhysicalPosition::new(16, 900));
     }
 
     #[test]

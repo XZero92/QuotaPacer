@@ -1,13 +1,18 @@
-use crate::settings::{Language, PaceSettings, SettingsStore};
-use crate::usage::{is_luna_reserve, ConnectionState, UsageViewState, UsageWindow};
+use crate::settings::{write_file_atomically, Language, PaceSettings, SettingsStore};
+use crate::usage::{
+    namespaced_window_id, ConnectionState, Freshness, ProviderId, ProviderUsageState, ScopeKind,
+    UsageViewState, UsageWindow, UsageWindowRole,
+};
 use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
+
+const PACE_HISTORY_SCHEMA_VERSION: u32 = 2;
 
 const SAMPLE_INTERVAL_SECONDS: i64 = 5 * 60;
 const HISTORY_RETENTION_SECONDS: i64 = 25 * 60 * 60;
@@ -91,6 +96,15 @@ pub struct PaceWindowView {
     pub planned_used_percent: Option<f64>,
     pub plan_delta_percent_points: Option<f64>,
     pub plan_breakdown: Option<PacePlanBreakdownView>,
+    /// Remaining percent expected at reset if the current pace holds (0 when the
+    /// window is projected to run out first). Drives the solid "safe" part of the
+    /// unified pace gauge.
+    pub projected_remaining_at_reset: Option<f64>,
+    /// Cumulative plan at the end of the current 24h segment minus current usage.
+    /// Positive: headroom left in this segment. Negative: borrowed from later segments.
+    pub current_segment_remaining_percent: Option<f64>,
+    /// Unix timestamp at which the current 24h plan segment ends.
+    pub current_segment_ends_at: Option<i64>,
     pub status: PaceStatus,
 }
 
@@ -98,7 +112,7 @@ pub struct PaceWindowView {
 #[serde(rename_all = "camelCase")]
 pub struct PaceViewState {
     pub windows: Vec<PaceWindowView>,
-    pub updated_at: Option<i64>,
+    pub updated_at_by_provider: HashMap<ProviderId, i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -107,7 +121,7 @@ struct PaceSample {
     window_id: String,
     resets_at: i64,
     recorded_at: i64,
-    used_percent: i32,
+    used_percent: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -119,13 +133,78 @@ struct AlertRecord {
     exhaustion_notified: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaceHistoryFile {
+    schema_version: u32,
+    samples: Vec<PaceSample>,
+    alerts: Vec<AlertRecord>,
+}
+
+impl Default for PaceHistoryFile {
+    fn default() -> Self {
+        Self {
+            schema_version: PACE_HISTORY_SCHEMA_VERSION,
+            samples: Vec::new(),
+            alerts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPaceHistoryFile {
+    schema_version: Option<u32>,
     #[serde(default)]
     samples: Vec<PaceSample>,
     #[serde(default)]
     alerts: Vec<AlertRecord>,
+}
+
+fn parse_and_migrate_history(contents: &str) -> Result<(PaceHistoryFile, bool), serde_json::Error> {
+    let raw: RawPaceHistoryFile = serde_json::from_str(contents)?;
+    let version = raw.schema_version.unwrap_or(1);
+    let mut samples = raw.samples;
+    let mut alerts = raw.alerts;
+    let migrated = if version < PACE_HISTORY_SCHEMA_VERSION {
+        for sample in &mut samples {
+            sample.window_id = namespaced_window_id(ProviderId::Codex, &sample.window_id);
+        }
+        for alert in &mut alerts {
+            alert.window_id = namespaced_window_id(ProviderId::Codex, &alert.window_id);
+        }
+        true
+    } else {
+        false
+    };
+    Ok((
+        PaceHistoryFile {
+            schema_version: PACE_HISTORY_SCHEMA_VERSION,
+            samples,
+            alerts,
+        },
+        migrated,
+    ))
+}
+
+fn load_and_migrate_history(path: &Path) -> PaceHistoryFile {
+    let Some((history, migrated)) = fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| parse_and_migrate_history(&contents).ok())
+    else {
+        return PaceHistoryFile::default();
+    };
+    if migrated {
+        let _ = save_history_to_path(path, &history);
+    }
+    history
+}
+
+fn save_history_to_path(path: &Path, history: &PaceHistoryFile) -> Result<(), String> {
+    let contents = serde_json::to_string_pretty(history)
+        .map_err(|error| format!("페이스 이력을 직렬화할 수 없습니다: {error}"))?;
+    write_file_atomically(path, contents.as_bytes())
+        .map_err(|error| format!("페이스 이력을 저장할 수 없습니다: {error}"))
 }
 
 #[derive(Clone, Debug)]
@@ -157,10 +236,7 @@ struct NotificationRequest {
 
 impl PaceService {
     pub fn new(app: AppHandle, settings: SettingsStore, history_path: PathBuf) -> PaceService {
-        let history = fs::read_to_string(&history_path)
-            .ok()
-            .and_then(|contents| serde_json::from_str(&contents).ok())
-            .unwrap_or_default();
+        let history = load_and_migrate_history(&history_path);
         PaceService {
             runtime: Arc::new(Mutex::new(PaceRuntime {
                 history,
@@ -179,15 +255,21 @@ impl PaceService {
             .unwrap_or_default()
     }
 
-    pub fn process(&self, usage: &UsageViewState) {
-        if !matches!(
-            usage.connection,
-            ConnectionState::Ready | ConnectionState::NoLimits
-        ) {
+    pub fn process_provider(&self, usage: &UsageViewState, provider_id: ProviderId) {
+        let Some(provider) = usage.provider(provider_id) else {
+            return;
+        };
+        if !provider.enabled
+            || !matches!(
+                provider.connection,
+                ConnectionState::Ready | ConnectionState::NoLimits
+            )
+        {
             return;
         }
         let settings = self.settings.pace_settings();
-        let Some(as_of) = usage.fetched_at else {
+        let notifications_enabled = self.settings.provider(provider_id).notifications_enabled;
+        let Some(as_of) = provider.last_successful_at else {
             return;
         };
 
@@ -197,13 +279,13 @@ impl PaceService {
             };
             let mut history_changed = prune_history(&mut runtime.history, as_of);
             history_changed |= coalesce_alert_records(&mut runtime.history);
-            history_changed |= record_samples(&mut runtime.history, usage, as_of);
+            history_changed |= record_provider_samples(&mut runtime.history, provider, as_of);
             let view = calculate_state(usage, &settings, &runtime.history.samples);
             let notifications = advance_alerts_with_language(
                 &mut runtime,
-                usage,
+                provider,
                 &view,
-                settings.os_notifications_enabled,
+                notifications_enabled,
                 self.settings.language(),
             );
             runtime.view = view.clone();
@@ -234,10 +316,16 @@ impl PaceService {
         &self,
         previous: &PaceSettings,
         next: &PaceSettings,
+        changed_notification_providers: &[ProviderId],
         usage: &UsageViewState,
     ) {
         if let Ok(mut runtime) = self.runtime.lock() {
-            reset_confirmations_for_settings_change(&mut runtime, previous, next);
+            reset_confirmations_for_settings_change(
+                &mut runtime,
+                previous,
+                next,
+                changed_notification_providers,
+            );
         }
         self.recompute_with_settings(usage, next);
     }
@@ -269,14 +357,7 @@ impl PaceService {
     }
 
     fn save_history(&self, history: &PaceHistoryFile) -> Result<(), String> {
-        if let Some(parent) = self.history_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("페이스 이력 폴더를 만들 수 없습니다: {error}"))?;
-        }
-        let contents = serde_json::to_string_pretty(history)
-            .map_err(|error| format!("페이스 이력을 직렬화할 수 없습니다: {error}"))?;
-        fs::write(&self.history_path, contents)
-            .map_err(|error| format!("페이스 이력을 저장할 수 없습니다: {error}"))
+        save_history_to_path(&self.history_path, history)
     }
 }
 
@@ -284,14 +365,23 @@ fn reset_confirmations_for_settings_change(
     runtime: &mut PaceRuntime,
     previous: &PaceSettings,
     next: &PaceSettings,
+    changed_notification_providers: &[ProviderId],
 ) {
-    if previous.os_notifications_enabled != next.os_notifications_enabled {
-        runtime.alert_confirmations.clear();
-    } else if previous.weekday_weights != next.weekday_weights {
+    if previous.weekday_weights != next.weekday_weights {
         for confirmation in runtime.alert_confirmations.values_mut() {
             confirmation.plan_pending_since = None;
         }
     }
+    for &provider in changed_notification_providers {
+        clear_provider_confirmations(runtime, provider);
+    }
+}
+
+fn clear_provider_confirmations(runtime: &mut PaceRuntime, provider: ProviderId) {
+    let prefix = format!("{}/", provider.as_str());
+    runtime
+        .alert_confirmations
+        .retain(|window_id, _| !window_id.starts_with(&prefix));
 }
 
 fn prune_history(history: &mut PaceHistoryFile, as_of: i64) -> bool {
@@ -337,25 +427,46 @@ fn coalesce_alert_records(history: &mut PaceHistoryFile) -> bool {
     history.alerts.len() != before
 }
 
-fn record_samples(history: &mut PaceHistoryFile, usage: &UsageViewState, as_of: i64) -> bool {
+fn is_fallback_reserve(window: &UsageWindow) -> bool {
+    window.role == UsageWindowRole::FallbackReserve
+}
+
+fn valid_used_percent(value: Option<f64>) -> Option<f64> {
+    value.filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
+}
+
+fn record_provider_samples(
+    history: &mut PaceHistoryFile,
+    provider: &ProviderUsageState,
+    as_of: i64,
+) -> bool {
     let mut changed = false;
-    for window in &usage.windows {
-        if is_luna_reserve(window) {
+    for window in &provider.windows {
+        if is_fallback_reserve(window) || window.freshness == Freshness::Stale {
             continue;
         }
+        let Some(used_percent) = valid_used_percent(window.used_percent) else {
+            continue;
+        };
         let Some(resets_at) = window.resets_at else {
             continue;
         };
-        let last_recorded = history
+        let recorded_at = window.observed_at.unwrap_or(as_of);
+        let last_sample = history
             .samples
             .iter()
             .filter(|sample| {
                 same_window_generation(&sample.window_id, sample.resets_at, &window.id, resets_at)
             })
-            .map(|sample| sample.recorded_at)
-            .max();
-        if last_recorded
-            .map(|recorded_at| as_of - recorded_at < SAMPLE_INTERVAL_SECONDS)
+            .max_by_key(|sample| sample.recorded_at);
+        if window.freshness == Freshness::SessionReported
+            && last_sample
+                .is_some_and(|previous| (used_percent - previous.used_percent).abs() <= 1e-6)
+        {
+            continue;
+        }
+        if last_sample
+            .map(|previous| recorded_at - previous.recorded_at < SAMPLE_INTERVAL_SECONDS)
             .unwrap_or(false)
         {
             continue;
@@ -363,8 +474,8 @@ fn record_samples(history: &mut PaceHistoryFile, usage: &UsageViewState, as_of: 
         history.samples.push(PaceSample {
             window_id: window.id.clone(),
             resets_at,
-            recorded_at: as_of,
-            used_percent: window.used_percent,
+            recorded_at,
+            used_percent,
         });
         changed = true;
     }
@@ -376,23 +487,31 @@ fn calculate_state(
     settings: &PaceSettings,
     samples: &[PaceSample],
 ) -> PaceViewState {
-    let as_of = match usage.connection {
-        ConnectionState::Stale => usage.last_successful_at,
-        _ => usage.fetched_at.or(usage.last_successful_at),
-    };
-    let windows = as_of
-        .map(|as_of| {
-            usage
-                .windows
-                .iter()
-                .filter(|window| !is_luna_reserve(window))
-                .map(|window| calculate_window(window, as_of, settings, samples, None))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut windows = Vec::new();
+    let mut updated_at_by_provider = HashMap::new();
+    for provider in usage.providers.iter().filter(|provider| provider.enabled) {
+        let Some(as_of) = provider.last_successful_at else {
+            continue;
+        };
+        updated_at_by_provider.insert(provider.provider, as_of);
+        for window in provider
+            .windows
+            .iter()
+            .filter(|window| !is_fallback_reserve(window))
+        {
+            let window_as_of = window.observed_at.unwrap_or(as_of);
+            windows.push(calculate_window(
+                window,
+                window_as_of,
+                settings,
+                samples,
+                None,
+            ));
+        }
+    }
     PaceViewState {
         windows,
-        updated_at: as_of,
+        updated_at_by_provider,
     }
 }
 
@@ -403,11 +522,20 @@ fn calculate_window(
     samples: &[PaceSample],
     start_weekday_override: Option<usize>,
 ) -> PaceWindowView {
-    let used_percent = f64::from(window.used_percent.clamp(0, 100));
+    let Some(used_percent) = valid_used_percent(window.used_percent) else {
+        return PaceWindowView {
+            window_id: window.id.clone(),
+            ..PaceWindowView::default()
+        };
+    };
     let short_window = is_short_window(window);
     let plan = planned_used_percent(window, as_of, settings, start_weekday_override);
     let plan_breakdown = weekly_plan_breakdown(window, as_of, settings, start_weekday_override);
-    let forecast = if short_window {
+    // §7: statusLine-only (SessionReported) windows cannot distinguish re-sent payloads from
+    // idle periods, so confirmed exhaustion forecasts are withheld.
+    let forecast = if window.freshness == Freshness::SessionReported {
+        Forecast::default()
+    } else if short_window {
         short_window_forecast(window, as_of, used_percent, samples).unwrap_or_default()
     } else {
         recent_forecast(window, as_of, used_percent, samples)
@@ -439,6 +567,12 @@ fn calculate_window(
         PaceStatus::Unavailable
     };
 
+    let projected_remaining_at_reset = projected_remaining_at_reset(
+        used_percent,
+        forecast.projected_exhaustion_at,
+        forecast.projected_end_percent,
+    );
+    let current_segment = current_plan_segment(window, as_of, plan_breakdown.as_ref());
     PaceWindowView {
         window_id: window.id.clone(),
         forecast_basis: forecast.basis,
@@ -450,8 +584,55 @@ fn calculate_window(
         planned_used_percent: plan,
         plan_delta_percent_points: plan_delta,
         plan_breakdown,
+        projected_remaining_at_reset,
+        current_segment_remaining_percent: current_segment
+            .map(|(cumulative_plan, _)| cumulative_plan - used_percent),
+        current_segment_ends_at: current_segment.map(|(_, ends_at)| ends_at),
         status,
     }
+}
+
+fn projected_remaining_at_reset(
+    used_percent: f64,
+    projected_exhaustion_at: Option<i64>,
+    projected_end_percent: Option<f64>,
+) -> Option<f64> {
+    let current_remaining = (100.0 - used_percent).clamp(0.0, 100.0);
+    if projected_exhaustion_at.is_some() {
+        return Some(0.0);
+    }
+    projected_end_percent
+        .filter(|percent| percent.is_finite())
+        .map(|percent| (100.0 - percent).clamp(0.0, current_remaining))
+}
+
+/// Returns `(cumulative plan % at the segment end, segment end timestamp)` for the
+/// reset-aligned 24h segment containing `as_of`. Weekly windows use the weekday
+/// allocation; other windows of a day or longer use an even (linear) plan.
+fn current_plan_segment(
+    window: &UsageWindow,
+    as_of: i64,
+    breakdown: Option<&PacePlanBreakdownView>,
+) -> Option<(f64, i64)> {
+    let duration_seconds = window.window_duration_mins?.checked_mul(60)?;
+    if duration_seconds < DAY_SECONDS {
+        return None;
+    }
+    let resets_at = window.resets_at?;
+    let starts_at = resets_at - duration_seconds;
+    if as_of < starts_at || as_of >= resets_at {
+        return None;
+    }
+    if let Some(segment) =
+        breakdown.and_then(|breakdown| breakdown.segments.get(breakdown.current_segment_index))
+    {
+        return Some((segment.cumulative_percent, segment.ends_at.min(resets_at)));
+    }
+    let index = (as_of - starts_at) / DAY_SECONDS;
+    let ends_at = (starts_at + (index + 1) * DAY_SECONDS).min(resets_at);
+    let cumulative =
+        ((ends_at - starts_at) as f64 / duration_seconds as f64 * 100.0).clamp(0.0, 100.0);
+    Some((cumulative, ends_at))
 }
 
 #[derive(Default)]
@@ -557,7 +738,10 @@ fn short_forecast_at_confidence(
     if observed_seconds <= 0 {
         return None;
     }
-    let used_delta = used_percent - f64::from(baseline.used_percent);
+    if !baseline.used_percent.is_finite() {
+        return None;
+    }
+    let used_delta = used_percent - baseline.used_percent;
     if used_delta < 0.0 {
         return None;
     }
@@ -602,11 +786,12 @@ fn recent_forecast(
                 && sample.recorded_at >= cutoff
                 && sample.recorded_at < as_of
                 && as_of - sample.recorded_at >= MIN_RECENT_OBSERVATION_SECONDS
-                && sample.used_percent <= window.used_percent
+                && sample.used_percent.is_finite()
+                && sample.used_percent <= used_percent
         })
         .min_by_key(|sample| sample.recorded_at)?;
     let observed_seconds = as_of - sample.recorded_at;
-    let used_delta = used_percent - f64::from(sample.used_percent);
+    let used_delta = used_percent - sample.used_percent;
     Some(project_forecast(
         ForecastBasis::Recent,
         ForecastConfidence::Confirmed,
@@ -825,28 +1010,64 @@ fn local_weekday_index(timestamp: i64) -> usize {
         .unwrap_or(0)
 }
 
+struct PendingProviderAlert {
+    window_id: String,
+    label: String,
+    notify_plan: bool,
+    notify_exhaustion: bool,
+    plan_delta: Option<f64>,
+    projected_exhaustion_at: Option<i64>,
+    summary_body: String,
+}
+
+impl PendingProviderAlert {
+    fn severity_rank(&self) -> u8 {
+        match (self.notify_exhaustion, self.notify_plan) {
+            (true, true) => 3,
+            (true, false) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        }
+    }
+}
+
+fn alert_window_label(window: &UsageWindow, language: Language) -> String {
+    let duration = window_duration_label(window.window_duration_mins, language);
+    if matches!(window.scope, ScopeKind::ModelGroup | ScopeKind::Model) {
+        if let Some(group) = window
+            .scope_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            return format!("{group} {duration}");
+        }
+    }
+    duration
+}
+
 fn advance_alerts_with_language(
     runtime: &mut PaceRuntime,
-    usage: &UsageViewState,
+    provider: &ProviderUsageState,
     view: &PaceViewState,
     notifications_enabled: bool,
     language: Language,
 ) -> Vec<NotificationRequest> {
-    if usage.connection == ConnectionState::Stale {
+    if !provider.enabled || provider.connection == ConnectionState::Stale {
         return Vec::new();
     }
     if !notifications_enabled {
-        runtime.alert_confirmations.clear();
+        clear_provider_confirmations(runtime, provider.provider);
         return Vec::new();
     }
-    let Some(observed_at) = usage.fetched_at else {
+    let Some(observed_at) = provider.last_successful_at else {
         return Vec::new();
     };
-    let mut notifications = Vec::new();
-    for window in usage
+    let mut pending = Vec::new();
+    for window in provider
         .windows
         .iter()
-        .filter(|window| !is_luna_reserve(window))
+        .filter(|window| !is_fallback_reserve(window) && window.freshness == Freshness::Confirmed)
     {
         let Some(pace) = view.windows.iter().find(|pace| pace.window_id == window.id) else {
             continue;
@@ -909,23 +1130,6 @@ fn advance_alerts_with_language(
             continue;
         }
 
-        let label = window_duration_label(window.window_duration_mins, language);
-        let title = if notify_plan && notify_exhaustion {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 계획·소진 경고"),
-                Language::En => format!("QuotaPacer · {label} plan and exhaustion alert"),
-            }
-        } else if notify_exhaustion {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 초기화 전 소진 예상"),
-                Language::En => format!("QuotaPacer · {label} limit may run out before reset"),
-            }
-        } else {
-            match language {
-                Language::Ko => format!("QuotaPacer · {label} 사용 계획 초과"),
-                Language::En => format!("QuotaPacer · {label} usage is ahead of plan"),
-            }
-        };
         let mut parts = Vec::new();
         if notify_plan {
             if let Some(delta) = pace.plan_delta_percent_points {
@@ -947,12 +1151,105 @@ fn advance_alerts_with_language(
             }
             alert.exhaustion_notified = true;
         }
-        notifications.push(NotificationRequest {
-            title,
-            body: parts.join(" · "),
+        pending.push(PendingProviderAlert {
+            window_id: window.id.clone(),
+            label: alert_window_label(window, language),
+            notify_plan,
+            notify_exhaustion,
+            plan_delta: pace.plan_delta_percent_points,
+            projected_exhaustion_at: pace.projected_exhaustion_at,
+            summary_body: parts.join(" · "),
         });
     }
-    notifications
+
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    let provider_name = provider.provider.display_name();
+    if pending.len() == 1 {
+        let single = &pending[0];
+        let title = if single.notify_plan && single.notify_exhaustion {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 계획·소진 경고",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} plan and exhaustion alert",
+                    single.label
+                ),
+            }
+        } else if single.notify_exhaustion {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 초기화 전 소진 예상",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} limit may run out before reset",
+                    single.label
+                ),
+            }
+        } else {
+            match language {
+                Language::Ko => format!(
+                    "QuotaPacer · {provider_name} {} 사용 계획 초과",
+                    single.label
+                ),
+                Language::En => format!(
+                    "QuotaPacer · {provider_name} {} usage is ahead of plan",
+                    single.label
+                ),
+            }
+        };
+        return vec![NotificationRequest {
+            title,
+            body: single.summary_body.clone(),
+        }];
+    }
+
+    pending.sort_by(|left, right| {
+        right
+            .severity_rank()
+            .cmp(&left.severity_rank())
+            .then_with(
+                || match (left.projected_exhaustion_at, right.projected_exhaustion_at) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            )
+            .then_with(|| {
+                right
+                    .plan_delta
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&left.plan_delta.unwrap_or(f64::NEG_INFINITY))
+            })
+            .then_with(|| left.window_id.cmp(&right.window_id))
+    });
+
+    let primary = &pending[0];
+    let other_count = pending.len() - 1;
+    let title = match language {
+        Language::Ko => format!("QuotaPacer · {provider_name} {}개 한도 경고", pending.len()),
+        Language::En => format!(
+            "QuotaPacer · {provider_name} {} limit alerts",
+            pending.len()
+        ),
+    };
+    let body = match language {
+        Language::Ko => format!(
+            "{}: {} 외 {other_count}개",
+            primary.label, primary.summary_body
+        ),
+        Language::En => format!(
+            "{}: {} and {other_count} more",
+            primary.label, primary.summary_body
+        ),
+    };
+    vec![NotificationRequest { title, body }]
 }
 
 #[cfg(test)]
@@ -962,7 +1259,13 @@ fn advance_alerts(
     view: &PaceViewState,
     notifications_enabled: bool,
 ) -> Vec<NotificationRequest> {
-    advance_alerts_with_language(runtime, usage, view, notifications_enabled, Language::Ko)
+    advance_alerts_with_language(
+        runtime,
+        &usage.providers[0],
+        view,
+        notifications_enabled,
+        Language::Ko,
+    )
 }
 
 fn confirm_alert_candidate(
@@ -1062,43 +1365,73 @@ fn window_duration_label(duration_minutes: Option<i64>, language: Language) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::UsageWindowKind;
+    use crate::usage::project_overlay_layout;
 
     fn weekly_window(used_percent: i32, resets_at: i64) -> UsageWindow {
         UsageWindow {
-            id: "codex:weekly".to_string(),
-            bucket_id: "codex".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::Regular,
-            used_percent,
-            remaining_percent: 100 - used_percent,
+            id: "codex/codex:weekly".to_string(),
+            provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(f64::from(used_percent)),
+            remaining_percent: Some(f64::from(100 - used_percent)),
             window_duration_mins: Some(WEEK_MINUTES),
             resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: None,
         }
     }
 
-    fn usage(window: UsageWindow, as_of: i64) -> UsageViewState {
-        UsageViewState {
+    fn usage(mut window: UsageWindow, as_of: i64) -> UsageViewState {
+        window.observed_at = Some(as_of);
+        let featured_id = window.id.clone();
+        let providers = vec![ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
             connection: ConnectionState::Ready,
             windows: vec![window],
-            luna_reserve_active: false,
-            featured_window_id: Some("codex:weekly".to_string()),
-            fetched_at: Some(as_of),
+            fallback_active: false,
+            extra_usage: None,
+            featured_window_id: Some(featured_id),
             last_successful_at: Some(as_of),
+            issue_code: None,
             error_message: None,
+        }];
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
+        UsageViewState {
+            revision: 1,
+            providers,
+            layout,
         }
+    }
+
+    fn set_observed_at(usage: &mut UsageViewState, as_of: i64) {
+        if let Some(provider) = usage.providers.first_mut() {
+            provider.last_successful_at = Some(as_of);
+            for window in &mut provider.windows {
+                window.observed_at = Some(as_of);
+            }
+        }
+    }
+
+    fn record_samples(history: &mut PaceHistoryFile, usage: &UsageViewState, as_of: i64) -> bool {
+        record_provider_samples(history, &usage.providers[0], as_of)
     }
 
     fn short_window(duration_minutes: i64, used_percent: i32, resets_at: i64) -> UsageWindow {
         UsageWindow {
-            id: format!("codex:{duration_minutes}m"),
-            bucket_id: "codex".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::Regular,
-            used_percent,
-            remaining_percent: 100 - used_percent,
+            id: format!("codex/codex:{duration_minutes}m"),
+            provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(f64::from(used_percent)),
+            remaining_percent: Some(f64::from(100 - used_percent)),
             window_duration_mins: Some(duration_minutes),
             resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: None,
         }
     }
 
@@ -1107,31 +1440,46 @@ mod tests {
             window_id: window.id.clone(),
             resets_at: window.resets_at.unwrap(),
             recorded_at,
-            used_percent,
+            used_percent: f64::from(used_percent),
         }
     }
 
     #[test]
     fn luna_reserve_is_excluded_from_pace_history_and_view() {
-        let regular = weekly_window(20, WEEK_MINUTES);
+        let regular = UsageWindow {
+            observed_at: Some(60),
+            ..weekly_window(20, WEEK_MINUTES)
+        };
         let reserve = UsageWindow {
-            id: "gpt-reserve:primary".to_string(),
-            bucket_id: "gpt-reserve".to_string(),
-            bucket_label: None,
-            kind: UsageWindowKind::LunaReserve,
-            used_percent: 10,
-            remaining_percent: 90,
+            id: "codex/gpt-reserve:primary".to_string(),
+            provider: ProviderId::Codex,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::FallbackReserve,
+            used_percent: Some(10.0),
+            remaining_percent: Some(90.0),
             window_duration_mins: Some(WEEK_MINUTES),
             resets_at: Some(WEEK_MINUTES),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(60),
         };
-        let usage = UsageViewState {
+        let providers = vec![ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
             connection: ConnectionState::Ready,
             windows: vec![regular.clone(), reserve],
-            luna_reserve_active: false,
+            fallback_active: false,
+            extra_usage: None,
             featured_window_id: Some(regular.id.clone()),
-            fetched_at: Some(60),
             last_successful_at: Some(60),
+            issue_code: None,
             error_message: None,
+        }];
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
+        let usage = UsageViewState {
+            revision: 1,
+            providers,
+            layout,
         };
         let mut history = PaceHistoryFile::default();
 
@@ -1140,7 +1488,7 @@ mod tests {
         assert_eq!(history.samples[0].window_id, regular.id);
         let view = calculate_state(&usage, &PaceSettings::default(), &history.samples);
         assert_eq!(view.windows.len(), 1);
-        assert_eq!(view.windows[0].window_id, "codex:weekly");
+        assert_eq!(view.windows[0].window_id, "codex/codex:weekly");
     }
 
     #[test]
@@ -1305,13 +1653,13 @@ mod tests {
                 window_id: window.id.clone(),
                 resets_at,
                 recorded_at: as_of - MIN_RECENT_OBSERVATION_SECONDS,
-                used_percent: 40,
+                used_percent: 40.0,
             },
             PaceSample {
                 window_id: window.id.clone(),
                 resets_at: resets_at - WINDOW_RESET_TOLERANCE_SECONDS - 1,
                 recorded_at: as_of - RECENT_LOOKBACK_SECONDS,
-                used_percent: 1,
+                used_percent: 1.0,
             },
         ];
         let pace = calculate_window(&window, as_of, &PaceSettings::default(), &samples, Some(0));
@@ -1330,7 +1678,7 @@ mod tests {
             window_id: window.id.clone(),
             resets_at,
             recorded_at: as_of - MIN_RECENT_OBSERVATION_SECONDS + 1,
-            used_percent: 5,
+            used_percent: 5.0,
         }];
 
         let pace = calculate_window(&window, as_of, &PaceSettings::default(), &samples, Some(0));
@@ -1347,13 +1695,13 @@ mod tests {
                 window_id: window.id.clone(),
                 resets_at,
                 recorded_at: as_of - RECENT_LOOKBACK_SECONDS - 1,
-                used_percent: 1,
+                used_percent: 1.0,
             },
             PaceSample {
                 window_id: window.id.clone(),
                 resets_at,
                 recorded_at: as_of - MIN_RECENT_OBSERVATION_SECONDS,
-                used_percent: 20,
+                used_percent: 20.0,
             },
         ];
 
@@ -1381,7 +1729,7 @@ mod tests {
         let usage = usage(window, as_of);
         let view = PaceViewState {
             windows: vec![pace],
-            updated_at: Some(as_of),
+            ..PaceViewState::default()
         };
         let mut runtime = PaceRuntime::default();
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
@@ -1410,7 +1758,7 @@ mod tests {
         let provisional_usage = usage(window.clone(), provisional_as_of);
         let provisional_view = PaceViewState {
             windows: vec![provisional.clone()],
-            updated_at: Some(provisional_as_of),
+            ..PaceViewState::default()
         };
         let mut runtime = PaceRuntime::default();
         assert!(
@@ -1562,7 +1910,10 @@ mod tests {
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
 
         let mut confirmed_usage = usage.clone();
-        confirmed_usage.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut confirmed_usage,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         let notifications = advance_alerts(&mut runtime, &confirmed_usage, &view, true);
         assert_eq!(notifications.len(), 1);
         assert!(runtime.history.alerts[0].exhaustion_notified);
@@ -1573,18 +1924,19 @@ mod tests {
     fn history_pruning_keeps_only_the_last_twenty_five_hours() {
         let as_of = 30 * DAY_SECONDS;
         let mut history = PaceHistoryFile {
+            schema_version: PACE_HISTORY_SCHEMA_VERSION,
             samples: vec![
                 PaceSample {
                     window_id: "old".to_string(),
                     resets_at: as_of,
                     recorded_at: as_of - HISTORY_RETENTION_SECONDS - 1,
-                    used_percent: 1,
+                    used_percent: 1.0,
                 },
                 PaceSample {
                     window_id: "current".to_string(),
                     resets_at: as_of,
                     recorded_at: as_of - HISTORY_RETENTION_SECONDS,
-                    used_percent: 2,
+                    used_percent: 2.0,
                 },
             ],
             alerts: vec![],
@@ -1602,6 +1954,7 @@ mod tests {
         assert!(!same_window_generation("weekly", 1_000, "other", 1_000));
 
         let mut history = PaceHistoryFile {
+            schema_version: PACE_HISTORY_SCHEMA_VERSION,
             samples: vec![],
             alerts: vec![
                 AlertRecord {
@@ -1637,11 +1990,12 @@ mod tests {
         let as_of = 4 * DAY_SECONDS;
         let window = weekly_window(30, resets_at);
         let mut history = PaceHistoryFile {
+            schema_version: PACE_HISTORY_SCHEMA_VERSION,
             samples: vec![PaceSample {
                 window_id: window.id.clone(),
                 resets_at: resets_at - WINDOW_RESET_TOLERANCE_SECONDS,
                 recorded_at: as_of - MIN_RECENT_OBSERVATION_SECONDS,
-                used_percent: 20,
+                used_percent: 20.0,
             }],
             alerts: vec![],
         };
@@ -1705,7 +2059,10 @@ mod tests {
         assert!(view.windows[0].projected_end_percent.is_none());
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         let mut confirmed_usage = usage.clone();
-        confirmed_usage.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut confirmed_usage,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         let notifications = advance_alerts(&mut runtime, &confirmed_usage, &view, true);
         assert_eq!(notifications.len(), 1);
         assert!(notifications[0].title.contains("사용 계획 초과"));
@@ -1738,7 +2095,7 @@ mod tests {
             window_id: window.id.clone(),
             resets_at,
             recorded_at: as_of - MIN_RECENT_OBSERVATION_SECONDS,
-            used_percent: 10,
+            used_percent: 10.0,
         }];
 
         let pace = calculate_window(&window, as_of, &PaceSettings::default(), &samples, Some(0));
@@ -1804,6 +2161,87 @@ mod tests {
     }
 
     #[test]
+    fn current_segment_reports_headroom_or_borrowing_against_the_segment_end() {
+        let resets_at = 7 * DAY_SECONDS;
+        // Day 3 (index 2) midway: the segment ends at 3 days with 42.9% planned.
+        let as_of = 2 * DAY_SECONDS + DAY_SECONDS / 2;
+        let under = calculate_window(
+            &weekly_window(30, resets_at),
+            as_of,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert_eq!(under.current_segment_ends_at, Some(3 * DAY_SECONDS));
+        assert!((under.current_segment_remaining_percent.unwrap() - 12.9).abs() < 0.001);
+
+        let over = calculate_window(
+            &weekly_window(46, resets_at),
+            as_of,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert!((over.current_segment_remaining_percent.unwrap() + 3.1).abs() < 0.001);
+
+        // A one-day window has a single segment that ends at reset with a 100% plan.
+        let daily = UsageWindow {
+            window_duration_mins: Some(24 * 60),
+            ..weekly_window(40, DAY_SECONDS)
+        };
+        let daily_pace =
+            calculate_window(&daily, DAY_SECONDS / 4, &PaceSettings::default(), &[], None);
+        assert_eq!(daily_pace.current_segment_ends_at, Some(DAY_SECONDS));
+        assert!((daily_pace.current_segment_remaining_percent.unwrap() - 60.0).abs() < 0.001);
+
+        let short_window = UsageWindow {
+            window_duration_mins: Some(300),
+            ..weekly_window(10, 300 * 60)
+        };
+        let short = calculate_window(&short_window, 60, &PaceSettings::default(), &[], None);
+        assert_eq!(short.current_segment_remaining_percent, None);
+        assert_eq!(short.current_segment_ends_at, None);
+    }
+
+    #[test]
+    fn projected_remaining_at_reset_is_zero_on_early_exhaustion_and_clamped_otherwise() {
+        assert_eq!(
+            projected_remaining_at_reset(40.0, Some(1_000), Some(130.0)),
+            Some(0.0)
+        );
+        assert_eq!(
+            projected_remaining_at_reset(40.0, None, Some(70.0)),
+            Some(30.0)
+        );
+        // Never above what is left right now.
+        assert_eq!(
+            projected_remaining_at_reset(40.0, None, Some(20.0)),
+            Some(60.0)
+        );
+        assert_eq!(projected_remaining_at_reset(40.0, None, None), None);
+
+        let resets_at = 7 * DAY_SECONDS;
+        let window = weekly_window(50, resets_at);
+        // Half the window elapsed at 50% used: period average lands exactly at 100%.
+        let pace = calculate_window(
+            &window,
+            resets_at / 2,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert_eq!(pace.projected_remaining_at_reset, Some(0.0));
+        let calm = calculate_window(
+            &weekly_window(20, resets_at),
+            resets_at / 2,
+            &PaceSettings::default(),
+            &[],
+            Some(0),
+        );
+        assert!((calm.projected_remaining_at_reset.unwrap() - 60.0).abs() < 0.001);
+    }
+
+    #[test]
     fn weekday_weights_normalize_to_exact_tenths() {
         assert_eq!(
             normalized_weekday_allocations(&[5; 7]),
@@ -1829,7 +2267,6 @@ mod tests {
         let window = weekly_window(0, resets_at);
         let settings = PaceSettings {
             weekday_weights: [1, 1, 2, 1, 2, 2, 1],
-            os_notifications_enabled: false,
         };
 
         let first = planned_used_percent(&window, 0, &settings, Some(2)).unwrap();
@@ -1847,7 +2284,6 @@ mod tests {
         let window = weekly_window(20, resets_at);
         let settings = PaceSettings {
             weekday_weights: [2, 0, 2, 2, 2, 1, 1],
-            os_notifications_enabled: false,
         };
 
         let start = planned_used_percent(&window, DAY_SECONDS, &settings, Some(0)).unwrap();
@@ -1890,10 +2326,16 @@ mod tests {
 
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         let mut too_soon = usage.clone();
-        too_soon.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS - 1);
+        set_observed_at(
+            &mut too_soon,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS - 1,
+        );
         assert!(advance_alerts(&mut runtime, &too_soon, &view, true).is_empty());
         let mut confirmed_usage = usage.clone();
-        confirmed_usage.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut confirmed_usage,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         assert_eq!(
             advance_alerts(&mut runtime, &confirmed_usage, &view, true).len(),
             1
@@ -1917,12 +2359,12 @@ mod tests {
 
         assert!(advance_alerts(&mut runtime, &usage, &risk_view, true).is_empty());
         let mut safe_usage = usage.clone();
-        safe_usage.fetched_at = Some(as_of + 30);
+        set_observed_at(&mut safe_usage, as_of + 30);
         assert!(advance_alerts(&mut runtime, &safe_usage, &safe_view, true).is_empty());
         let mut risk_again = usage.clone();
-        risk_again.fetched_at = Some(as_of + 60);
+        set_observed_at(&mut risk_again, as_of + 60);
         assert!(advance_alerts(&mut runtime, &risk_again, &risk_view, true).is_empty());
-        risk_again.fetched_at = Some(as_of + 120);
+        set_observed_at(&mut risk_again, as_of + 120);
         assert_eq!(
             advance_alerts(&mut runtime, &risk_again, &risk_view, true).len(),
             1
@@ -1939,10 +2381,17 @@ mod tests {
 
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         let mut new_generation = usage.clone();
-        new_generation.windows[0].resets_at = Some(resets_at + WINDOW_RESET_TOLERANCE_SECONDS + 1);
-        new_generation.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        new_generation.providers[0].windows[0].resets_at =
+            Some(resets_at + WINDOW_RESET_TOLERANCE_SECONDS + 1);
+        set_observed_at(
+            &mut new_generation,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         assert!(advance_alerts(&mut runtime, &new_generation, &view, true).is_empty());
-        new_generation.fetched_at = Some(as_of + 2 * ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut new_generation,
+            as_of + 2 * ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         assert_eq!(
             advance_alerts(&mut runtime, &new_generation, &view, true).len(),
             1
@@ -1951,34 +2400,44 @@ mod tests {
 
     #[test]
     fn notification_toggle_and_plan_changes_reset_only_the_intended_pending_state() {
-        let previous = PaceSettings {
-            os_notifications_enabled: true,
-            ..PaceSettings::default()
-        };
+        let previous = PaceSettings::default();
         let mut runtime = PaceRuntime::default();
         runtime.alert_confirmations.insert(
-            "codex:weekly".to_string(),
+            "codex/codex:weekly".to_string(),
             AlertConfirmationState {
                 representative_resets_at: 1_000,
                 plan_pending_since: Some(100),
                 exhaustion_pending_since: Some(100),
             },
         );
+        runtime.alert_confirmations.insert(
+            "antigravity/gemini-weekly".to_string(),
+            AlertConfirmationState {
+                representative_resets_at: 1_000,
+                plan_pending_since: Some(120),
+                exhaustion_pending_since: Some(120),
+            },
+        );
         let mut changed_plan = previous.clone();
         changed_plan.weekday_weights[0] = 6;
-        reset_confirmations_for_settings_change(&mut runtime, &previous, &changed_plan);
-        let confirmation = &runtime.alert_confirmations["codex:weekly"];
-        assert_eq!(confirmation.plan_pending_since, None);
-        assert_eq!(confirmation.exhaustion_pending_since, Some(100));
+        reset_confirmations_for_settings_change(&mut runtime, &previous, &changed_plan, &[]);
+        let codex_confirmation = &runtime.alert_confirmations["codex/codex:weekly"];
+        assert_eq!(codex_confirmation.plan_pending_since, None);
+        assert_eq!(codex_confirmation.exhaustion_pending_since, Some(100));
 
-        let mut notifications_disabled = changed_plan.clone();
-        notifications_disabled.os_notifications_enabled = false;
+        // Toggling Codex notifications clears only Codex pending state, preserving Antigravity.
         reset_confirmations_for_settings_change(
             &mut runtime,
             &changed_plan,
-            &notifications_disabled,
+            &changed_plan,
+            &[ProviderId::Codex],
         );
-        assert!(runtime.alert_confirmations.is_empty());
+        assert!(!runtime
+            .alert_confirmations
+            .contains_key("codex/codex:weekly"));
+        assert!(runtime
+            .alert_confirmations
+            .contains_key("antigravity/gemini-weekly"));
     }
 
     #[test]
@@ -1996,7 +2455,10 @@ mod tests {
         assert_eq!(view.windows[0].status, PaceStatus::ExhaustionRisk);
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         let mut later_usage = usage.clone();
-        later_usage.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut later_usage,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         assert!(advance_alerts(&mut runtime, &later_usage, &view, true).is_empty());
         assert!(!runtime.history.alerts[0].exhaustion_notified);
     }
@@ -2014,16 +2476,25 @@ mod tests {
 
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         let mut later_usage = usage.clone();
-        later_usage.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut later_usage,
+            as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         let plan = advance_alerts(&mut runtime, &later_usage, &view, true);
         assert_eq!(plan.len(), 1);
         assert!(plan[0].title.contains("사용 계획 초과"));
 
         view.windows[0].status = PaceStatus::ExhaustionRisk;
         view.windows[0].projected_exhaustion_at = Some(resets_at - 60);
-        later_usage.fetched_at = Some(as_of + 2 * ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut later_usage,
+            as_of + 2 * ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         assert!(advance_alerts(&mut runtime, &later_usage, &view, true).is_empty());
-        later_usage.fetched_at = Some(as_of + 3 * ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        set_observed_at(
+            &mut later_usage,
+            as_of + 3 * ALERT_CONFIRMATION_INTERVAL_SECONDS,
+        );
         let exhaustion = advance_alerts(&mut runtime, &later_usage, &view, true);
         assert_eq!(exhaustion.len(), 1);
         assert!(exhaustion[0].title.contains("초기화 전 소진 예상"));
@@ -2059,14 +2530,23 @@ mod tests {
         view.windows[0].projected_exhaustion_at = None;
         let mut runtime = PaceRuntime::default();
 
-        assert!(
-            advance_alerts_with_language(&mut runtime, &usage, &view, true, Language::En,)
-                .is_empty()
-        );
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &usage.providers[0],
+            &view,
+            true,
+            Language::En,
+        )
+        .is_empty());
         let mut confirmed = usage.clone();
-        confirmed.fetched_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
-        let notifications =
-            advance_alerts_with_language(&mut runtime, &confirmed, &view, true, Language::En);
+        set_observed_at(&mut confirmed, as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let notifications = advance_alerts_with_language(
+            &mut runtime,
+            &confirmed.providers[0],
+            &view,
+            true,
+            Language::En,
+        );
 
         assert_eq!(notifications.len(), 1);
         assert!(notifications[0].title.contains("usage is ahead of plan"));
@@ -2078,12 +2558,489 @@ mod tests {
         let resets_at = 7 * DAY_SECONDS;
         let as_of = 3 * DAY_SECONDS;
         let mut usage = usage(weekly_window(60, resets_at), as_of);
-        usage.connection = ConnectionState::Stale;
+        usage.providers[0].connection = ConnectionState::Stale;
         let view = calculate_state(&usage, &PaceSettings::default(), &[]);
         let mut runtime = PaceRuntime::default();
 
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
         assert!(runtime.alert_confirmations.is_empty());
+    }
+
+    #[test]
+    fn v1_history_without_version_migrates_to_v2_and_preserves_alert_dedupe() {
+        let path = unique_history_test_path("v1-unversioned");
+        let v1_json = r#"{
+            "samples": [
+                {
+                    "windowId": "codex:primary",
+                    "resetsAt": 2000000,
+                    "recordedAt": 1990000,
+                    "usedPercent": 42
+                }
+            ],
+            "alerts": [
+                {
+                    "windowId": "codex:primary",
+                    "resetsAt": 2000000,
+                    "planNotified": true,
+                    "exhaustionNotified": false
+                }
+            ]
+        }"#;
+        fs::write(&path, v1_json).unwrap();
+
+        let migrated = load_and_migrate_history(&path);
+        assert_eq!(migrated.schema_version, PACE_HISTORY_SCHEMA_VERSION);
+        assert_eq!(migrated.samples.len(), 1);
+        assert_eq!(migrated.samples[0].window_id, "codex/codex:primary");
+        assert_eq!(migrated.samples[0].used_percent, 42.0);
+        assert_eq!(migrated.alerts.len(), 1);
+        assert_eq!(migrated.alerts[0].window_id, "codex/codex:primary");
+        assert!(migrated.alerts[0].plan_notified);
+        assert!(!migrated.alerts[0].exhaustion_notified);
+
+        let persisted: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(persisted["schemaVersion"], PACE_HISTORY_SCHEMA_VERSION);
+        assert_eq!(persisted["samples"][0]["windowId"], "codex/codex:primary");
+        assert_eq!(persisted["alerts"][0]["windowId"], "codex/codex:primary");
+
+        // Reloading the saved v2 file must be idempotent without double-prefixing.
+        let reloaded = load_and_migrate_history(&path);
+        assert_eq!(reloaded, migrated);
+        assert_eq!(reloaded.samples[0].window_id, "codex/codex:primary");
+        assert_eq!(reloaded.alerts[0].window_id, "codex/codex:primary");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn v1_history_with_explicit_version_one_migrates_once() {
+        let v1_json = r#"{
+            "schemaVersion": 1,
+            "samples": [
+                {
+                    "windowId": "codex:secondary",
+                    "resetsAt": 3000000,
+                    "recordedAt": 2990000,
+                    "usedPercent": 15
+                }
+            ],
+            "alerts": [
+                {
+                    "windowId": "codex:secondary",
+                    "resetsAt": 3000000,
+                    "planNotified": false,
+                    "exhaustionNotified": true
+                }
+            ]
+        }"#;
+
+        let (history, migrated) = parse_and_migrate_history(v1_json).unwrap();
+        assert!(migrated);
+        assert_eq!(history.schema_version, PACE_HISTORY_SCHEMA_VERSION);
+        assert_eq!(history.samples[0].window_id, "codex/codex:secondary");
+        assert_eq!(history.samples[0].used_percent, 15.0);
+        assert_eq!(history.alerts[0].window_id, "codex/codex:secondary");
+        assert!(history.alerts[0].exhaustion_notified);
+    }
+
+    #[test]
+    fn v2_history_relies_on_explicit_version_and_preserves_fractional_f64_samples() {
+        let v2_json = r#"{
+            "schemaVersion": 2,
+            "samples": [
+                {
+                    "windowId": "antigravity/gemini-5h",
+                    "resetsAt": 4000000,
+                    "recordedAt": 3990000,
+                    "usedPercent": 22.4
+                }
+            ],
+            "alerts": [
+                {
+                    "windowId": "claude_code/five_hour",
+                    "resetsAt": 4000000,
+                    "planNotified": true,
+                    "exhaustionNotified": true
+                }
+            ]
+        }"#;
+
+        let (history, migrated) = parse_and_migrate_history(v2_json).unwrap();
+        assert!(!migrated);
+        assert_eq!(history.schema_version, PACE_HISTORY_SCHEMA_VERSION);
+        assert_eq!(history.samples[0].window_id, "antigravity/gemini-5h");
+        assert_eq!(history.samples[0].used_percent, 22.4);
+        assert_eq!(history.alerts[0].window_id, "claude_code/five_hour");
+    }
+
+    #[test]
+    fn per_provider_notifications_work_independently_and_bundle_same_provider_alerts() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let codex_window = UsageWindow {
+            observed_at: Some(as_of),
+            ..weekly_window(60, resets_at)
+        };
+        let agy_gemini = UsageWindow {
+            id: "antigravity/gemini-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Gemini Models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(80.0),
+            remaining_percent: Some(20.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_third_party = UsageWindow {
+            id: "antigravity/3p-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Claude and GPT models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(60.0),
+            remaining_percent: Some(40.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let codex_provider = ProviderUsageState {
+            provider: ProviderId::Codex,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![codex_window.clone()],
+            fallback_active: false,
+            extra_usage: None,
+            featured_window_id: Some(codex_window.id),
+            last_successful_at: Some(as_of),
+            issue_code: None,
+            error_message: None,
+        };
+        let agy_provider = ProviderUsageState {
+            provider: ProviderId::Antigravity,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![agy_gemini.clone(), agy_third_party],
+            fallback_active: false,
+            extra_usage: None,
+            featured_window_id: Some(agy_gemini.id.clone()),
+            last_successful_at: Some(as_of),
+            issue_code: None,
+            error_message: None,
+        };
+        let providers = vec![codex_provider.clone(), agy_provider.clone()];
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
+        let usage = UsageViewState {
+            revision: 1,
+            providers,
+            layout,
+        };
+        let mut runtime = PaceRuntime::default();
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &agy_provider,
+            as_of
+        ));
+        assert_eq!(runtime.history.samples[0].window_id, agy_gemini.id);
+
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        assert_eq!(
+            view.updated_at_by_provider.get(&ProviderId::Antigravity),
+            Some(&as_of)
+        );
+
+        // Start Codex pending confirmation at t = as_of.
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &codex_provider,
+            &view,
+            true,
+            Language::Ko,
+        )
+        .is_empty());
+
+        // Antigravity disabled notifications clear only Antigravity confirmations, not Codex.
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            false,
+            Language::Ko,
+        )
+        .is_empty());
+
+        // Enable Antigravity notifications: first check starts 60s confirmation for both groups.
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            true,
+            Language::Ko,
+        )
+        .is_empty());
+
+        // After 60s, both Antigravity windows confirm simultaneously and bundle into 1 notification.
+        let mut agy_later = agy_provider.clone();
+        agy_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let agy_notifications =
+            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko);
+        assert_eq!(agy_notifications.len(), 1);
+        assert_eq!(
+            agy_notifications[0].title,
+            "QuotaPacer · Antigravity 2개 한도 경고"
+        );
+        assert!(agy_notifications[0].body.contains("Gemini Models 주간"));
+        assert!(agy_notifications[0].body.contains("외 1개"));
+
+        // Dedupe prevents re-sending either bundled Antigravity window.
+        assert!(
+            advance_alerts_with_language(&mut runtime, &agy_later, &view, true, Language::Ko)
+                .is_empty()
+        );
+
+        // Codex still confirms and notifies cleanly after 60s with provider name in title.
+        let mut codex_later = codex_provider;
+        codex_later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let codex_notifications =
+            advance_alerts_with_language(&mut runtime, &codex_later, &view, true, Language::Ko);
+        assert_eq!(codex_notifications.len(), 1);
+        assert!(codex_notifications[0].title.contains("Codex"));
+    }
+
+    #[test]
+    fn english_same_provider_alert_bundling_uses_english_format() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let agy_a = UsageWindow {
+            id: "antigravity/gemini-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Gemini Models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_b = UsageWindow {
+            id: "antigravity/3p-weekly".to_string(),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Claude and GPT models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(60.0),
+            remaining_percent: Some(40.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        let agy_provider = ProviderUsageState {
+            provider: ProviderId::Antigravity,
+            enabled: true,
+            connection: ConnectionState::Ready,
+            windows: vec![agy_a.clone(), agy_b],
+            fallback_active: false,
+            extra_usage: None,
+            featured_window_id: Some(agy_a.id),
+            last_successful_at: Some(as_of),
+            issue_code: None,
+            error_message: None,
+        };
+        let providers = vec![agy_provider.clone()];
+        let layout = project_overlay_layout(&providers, &ProviderId::REGISTERED);
+        let usage = UsageViewState {
+            revision: 1,
+            providers,
+            layout,
+        };
+        let view = calculate_state(&usage, &PaceSettings::default(), &[]);
+        let mut runtime = PaceRuntime::default();
+
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &agy_provider,
+            &view,
+            true,
+            Language::En,
+        )
+        .is_empty());
+        let mut later = agy_provider;
+        later.last_successful_at = Some(as_of + ALERT_CONFIRMATION_INTERVAL_SECONDS);
+        let notifications =
+            advance_alerts_with_language(&mut runtime, &later, &view, true, Language::En);
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(
+            notifications[0].title,
+            "QuotaPacer · Antigravity 2 limit alerts"
+        );
+        assert!(notifications[0].body.contains("Gemini Models weekly"));
+        assert!(notifications[0].body.contains("and 1 more"));
+    }
+
+    #[test]
+    fn claude_model_scoped_window_includes_model_label_and_spend_managed_records_nothing() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let opus_weekly = UsageWindow {
+            id: "claude_code/weekly:opus".to_string(),
+            provider: ProviderId::ClaudeCode,
+            scope: ScopeKind::Model,
+            scope_label: Some("Opus".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(as_of),
+        };
+        assert_eq!(alert_window_label(&opus_weekly, Language::Ko), "Opus 주간");
+        assert_eq!(
+            alert_window_label(&opus_weekly, Language::En),
+            "Opus weekly"
+        );
+
+        let spend_managed = ProviderUsageState::successful(
+            ProviderId::ClaudeCode,
+            Vec::new(),
+            false,
+            Some(crate::usage::ExtraUsageStatus::SpendManaged),
+            None,
+            as_of,
+            None,
+            None,
+        );
+        let layout = project_overlay_layout(
+            std::slice::from_ref(&spend_managed),
+            &ProviderId::REGISTERED,
+        );
+        let usage = UsageViewState {
+            revision: 1,
+            providers: vec![spend_managed.clone()],
+            layout,
+        };
+        let mut runtime = PaceRuntime::default();
+        assert!(!record_provider_samples(
+            &mut runtime.history,
+            &spend_managed,
+            as_of
+        ));
+        assert!(runtime.history.samples.is_empty());
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        assert!(view.windows.is_empty());
+        assert!(advance_alerts_with_language(
+            &mut runtime,
+            &spend_managed,
+            &view,
+            true,
+            Language::Ko
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn session_reported_windows_withhold_confirmed_forecasts_alerts_and_unchanged_samples() {
+        let resets_at = 7 * DAY_SECONDS;
+        let as_of = 3 * DAY_SECONDS;
+        let live_window = UsageWindow {
+            id: "claude_code/seven_day".to_string(),
+            provider: ProviderId::ClaudeCode,
+            scope: ScopeKind::Account,
+            scope_label: None,
+            role: UsageWindowRole::Regular,
+            used_percent: Some(85.0),
+            remaining_percent: Some(15.0),
+            window_duration_mins: Some(WEEK_MINUTES),
+            resets_at: Some(resets_at),
+            freshness: Freshness::SessionReported,
+            observed_at: Some(as_of),
+        };
+        let provider = ProviderUsageState::successful(
+            ProviderId::ClaudeCode,
+            vec![live_window.clone()],
+            false,
+            None,
+            Some(live_window.id.clone()),
+            as_of,
+            Some(crate::usage::UsageIssueCode::OAuthConsentRequired),
+            None,
+        );
+        let usage = UsageViewState {
+            revision: 1,
+            providers: vec![provider.clone()],
+            layout: project_overlay_layout(
+                std::slice::from_ref(&provider),
+                &ProviderId::REGISTERED,
+            ),
+        };
+        let mut runtime = PaceRuntime::default();
+
+        // First observation records sample.
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &provider,
+            as_of
+        ));
+        assert_eq!(runtime.history.samples.len(), 1);
+
+        // Re-sending the exact same percentage later (>5 min) must NOT record a duplicate sample.
+        let mut same_later = provider.clone();
+        same_later.last_successful_at = Some(as_of + 600);
+        same_later.windows[0].observed_at = Some(as_of + 600);
+        assert!(!record_provider_samples(
+            &mut runtime.history,
+            &same_later,
+            as_of + 600
+        ));
+        assert_eq!(runtime.history.samples.len(), 1);
+
+        // Changed percentage records a new sample.
+        let mut changed_later = same_later.clone();
+        changed_later.windows[0].used_percent = Some(88.0);
+        changed_later.windows[0].remaining_percent = Some(12.0);
+        assert!(record_provider_samples(
+            &mut runtime.history,
+            &changed_later,
+            as_of + 600
+        ));
+        assert_eq!(runtime.history.samples.len(), 2);
+
+        // Confirmed exhaustion forecast and OS notifications are withheld in SessionReported mode.
+        let view = calculate_state(&usage, &PaceSettings::default(), &runtime.history.samples);
+        assert_eq!(view.windows.len(), 1);
+        assert_eq!(
+            view.windows[0].forecast_confidence,
+            ForecastConfidence::Unavailable
+        );
+        assert_ne!(view.windows[0].status, PaceStatus::ExhaustionRisk);
+        assert!(
+            advance_alerts_with_language(&mut runtime, &provider, &view, true, Language::Ko)
+                .is_empty()
+        );
+        assert!(
+            advance_alerts_with_language(&mut runtime, &same_later, &view, true, Language::Ko)
+                .is_empty()
+        );
+    }
+
+    fn unique_history_test_path(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "quota-pacer-pace-{label}-{}-{}.json",
+            std::process::id(),
+            nonce
+        ))
     }
 }

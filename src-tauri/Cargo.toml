@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "bridge-protocol", "bridge"]
+resolver = "2"
+
 [package]
 name = "quota-pacer"
 version = "0.1.0"
@@ -21,10 +25,26 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tauri-plugin-dialog = "2.7.2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2.4.3"
 which = "8.0.5"
 chrono = "0.4"
 tauri-plugin-autostart = "2"
+ureq = "3"
+quotapacer-bridge-protocol = { path = "bridge-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

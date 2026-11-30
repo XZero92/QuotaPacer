@@ -6,12 +6,17 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { EditableSettings } from "./types";
+import type {
+  EditableSettings,
+  ProviderDiscoveryInfo,
+  StatusLineProfileView,
+} from "./types";
 import SettingsApp, { normalizeWeekdayWeights } from "./SettingsApp";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   hide: vi.fn(),
+  open: vi.fn(),
   isPermissionGranted: vi.fn(),
   requestPermission: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
@@ -30,6 +35,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ hide: mocks.hide }),
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: mocks.isPermissionGranted,
   requestPermission: mocks.requestPermission,
@@ -38,11 +44,69 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 const savedSettings: EditableSettings = {
   paceSettings: {
     weekdayWeights: [5, 5, 5, 5, 5, 5, 5],
-    osNotificationsEnabled: false,
   },
+  providers: [
+    {
+      provider: "codex",
+      enabled: true,
+      executablePath: null,
+      notificationsEnabled: false,
+      oauthConsent: false,
+    },
+    {
+      provider: "claude_code",
+      enabled: false,
+      executablePath: null,
+      notificationsEnabled: false,
+      oauthConsent: false,
+    },
+    {
+      provider: "antigravity",
+      enabled: false,
+      executablePath: null,
+      notificationsEnabled: false,
+      oauthConsent: false,
+    },
+  ],
   overlayOpacity: 100,
   language: "ko",
 };
+
+const defaultDiscovery: ProviderDiscoveryInfo[] = [
+  {
+    provider: "codex",
+    initialScanCompleted: true,
+    detected: true,
+    compatible: true,
+    version: "codex-cli 0.144.6",
+    detectedPath: "C:\\tools\\codex.cmd",
+    connection: "ready",
+    issueCode: null,
+    errorMessage: null,
+  },
+  {
+    provider: "claude_code",
+    initialScanCompleted: true,
+    detected: false,
+    compatible: false,
+    version: null,
+    detectedPath: null,
+    connection: "disabled",
+    issueCode: null,
+    errorMessage: null,
+  },
+  {
+    provider: "antigravity",
+    initialScanCompleted: true,
+    detected: false,
+    compatible: false,
+    version: null,
+    detectedPath: null,
+    connection: "disabled",
+    issueCode: null,
+    errorMessage: null,
+  },
+];
 
 async function renderLoadedSettings() {
   render(<SettingsApp />);
@@ -72,6 +136,7 @@ describe("설정 창", () => {
   beforeEach(() => {
     mocks.invoke.mockReset();
     mocks.hide.mockReset();
+    mocks.open.mockReset();
     mocks.isPermissionGranted.mockReset();
     mocks.requestPermission.mockReset();
     mocks.listeners.clear();
@@ -92,6 +157,7 @@ describe("설정 창", () => {
             sessionId: mocks.sessionId,
             settings: savedSettings,
             launchAtLogin: false,
+            providerDiscovery: defaultDiscovery,
           });
         }
         if (command === "save_editable_settings") {
@@ -100,6 +166,7 @@ describe("설정 창", () => {
             sessionId: mocks.sessionId,
             settings: args?.settings,
             launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: defaultDiscovery,
           });
         }
         return Promise.resolve();
@@ -277,11 +344,11 @@ describe("설정 창", () => {
     expect(screen.queryByTestId("opacity-tooltip")).not.toBeInTheDocument();
   });
 
-  it("강도, 알림 활성화와 투명도를 전역 저장으로 한 번에 확정한다", async () => {
+  it("강도, provider별 알림 활성화와 투명도를 전역 저장으로 한 번에 확정한다", async () => {
     mocks.requestPermission.mockResolvedValue("granted");
     const slider = await renderLoadedSettings();
 
-    fireEvent.click(screen.getByLabelText("OS 경고 알림 사용"));
+    fireEvent.click(screen.getByLabelText("Codex OS 경고 알림"));
     await waitFor(() => expect(mocks.requestPermission).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "평일 중심" }));
     fireEvent.change(slider, { target: { value: "65" } });
@@ -293,9 +360,14 @@ describe("설정 창", () => {
         settings: expect.objectContaining({
           overlayOpacity: 65,
           paceSettings: expect.objectContaining({
-            osNotificationsEnabled: true,
             weekdayWeights: [8, 8, 8, 8, 8, 5, 5],
           }),
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              provider: "codex",
+              notificationsEnabled: true,
+            }),
+          ]),
         }),
         launchAtLogin: false,
       }),
@@ -341,12 +413,12 @@ describe("설정 창", () => {
   it("알림 권한 거부 시 인라인 경고를 유지한다고 안내한다", async () => {
     mocks.requestPermission.mockResolvedValue("denied");
     await renderLoadedSettings();
-    fireEvent.click(screen.getByLabelText("OS 경고 알림 사용"));
+    fireEvent.click(screen.getByLabelText("Codex OS 경고 알림"));
 
     expect(
       await screen.findByText(/인라인 경고는 계속 표시됩니다/),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("OS 경고 알림 사용")).not.toBeChecked();
+    expect(screen.getByLabelText("Codex OS 경고 알림")).not.toBeChecked();
   });
 
   it("미저장 닫기에서 계속 편집하거나 변경사항을 폐기할 수 있다", async () => {
@@ -461,16 +533,16 @@ describe("설정 창", () => {
   it("권한 허용 후 변경사항을 폐기하면 앱 알림 값만 복원한다", async () => {
     mocks.requestPermission.mockResolvedValue("granted");
     await renderLoadedSettings();
-    fireEvent.click(screen.getByLabelText("OS 경고 알림 사용"));
+    fireEvent.click(screen.getByLabelText("Codex OS 경고 알림"));
     await waitFor(() =>
-      expect(screen.getByLabelText("OS 경고 알림 사용")).toBeChecked(),
+      expect(screen.getByLabelText("Codex OS 경고 알림")).toBeChecked(),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "설정 닫기" }));
     fireEvent.click(screen.getByRole("button", { name: "변경사항 폐기" }));
 
     await waitFor(() =>
-      expect(screen.getByLabelText("OS 경고 알림 사용")).not.toBeChecked(),
+      expect(screen.getByLabelText("Codex OS 경고 알림")).not.toBeChecked(),
     );
     expect(screen.getByText(/허용됨/)).toBeInTheDocument();
   });
@@ -620,5 +692,570 @@ describe("설정 창", () => {
     fireEvent.keyDown(englishCombobox, { key: "ArrowDown" });
     fireEvent.scroll(document.querySelector(".settings-content") as Element);
     expect(englishCombobox).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("서비스 연결 섹션은 QuotaPacer 브랜드와 등록된 서비스만 표시하고 발견됨·켜기 힌트를 자동 활성화하지 않는다", async () => {
+    const discoveryWithAgyDetected: ProviderDiscoveryInfo[] = [
+      defaultDiscovery[0],
+      {
+        provider: "antigravity",
+        initialScanCompleted: true,
+        detected: true,
+        compatible: true,
+        version: "1.5.19",
+        detectedPath: "C:\\tools\\agy.exe",
+        connection: "disabled",
+        issueCode: null,
+        errorMessage: null,
+      },
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: savedSettings,
+            launchAtLogin: false,
+            providerDiscovery: discoveryWithAgyDetected,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: discoveryWithAgyDetected,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    await renderLoadedSettings();
+
+    expect(screen.getByText("QuotaPacer")).toBeInTheDocument();
+    expect(screen.queryByText("Codex Pace")).not.toBeInTheDocument();
+    expect(screen.getByText("Codex")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("탐지됨 · codex-cli 0.144.6")).toBeInTheDocument();
+
+    // Antigravity was detected after initial scan, stays disabled until user clicks hint/switch.
+    const agyToggle = screen.getByLabelText("Antigravity 사용");
+    expect(agyToggle).not.toBeChecked();
+    const hintButton = screen.getByRole("button", { name: "발견됨 · 켜기" });
+    fireEvent.click(hintButton);
+
+    expect(agyToggle).toBeChecked();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_provider_enabled",
+      expect.anything(),
+    );
+  });
+
+  it("서비스 실행 파일 선택과 자동 탐지 복귀, 알림 끄기는 저장 전까지 초안으로만 유지된다", async () => {
+    const initialWithNotifications: EditableSettings = {
+      ...savedSettings,
+      providers: [
+        {
+          provider: "codex",
+          enabled: true,
+          executablePath: null,
+          notificationsEnabled: true,
+        },
+        {
+          provider: "antigravity",
+          enabled: true,
+          executablePath: "C:\\custom\\agy.exe",
+          notificationsEnabled: false,
+        },
+      ],
+    };
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: initialWithNotifications,
+            launchAtLogin: false,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        if (command === "inspect_provider_cli") {
+          return Promise.resolve({
+            path: args?.path,
+            version: "codex-cli 0.150.0",
+            meetsRecommendedVersion: true,
+            appServerSupported: true,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    mocks.open.mockResolvedValue("C:\\custom\\codex.cmd");
+    await renderLoadedSettings();
+
+    // Turning OFF notifications must not request OS permission.
+    fireEvent.click(screen.getByLabelText("Codex OS 경고 알림"));
+    expect(mocks.requestPermission).not.toHaveBeenCalled();
+
+    // Choosing Codex executable inspects in draft without saving immediately.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Codex 실행 파일 선택" }),
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("inspect_provider_cli", {
+        provider: "codex",
+        path: "C:\\custom\\codex.cmd",
+      }),
+    );
+    expect(
+      await screen.findByText("C:\\custom\\codex.cmd"),
+    ).toBeInTheDocument();
+
+    // Resetting Antigravity executable to auto-detect updates draft only.
+    const agyCard = screen
+      .getByRole("heading", { name: "Antigravity" })
+      .closest(".provider-card") as HTMLElement;
+    fireEvent.click(
+      within(agyCard).getByRole("button", { name: "자동 탐지로 되돌리기" }),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_provider_executable",
+      expect.anything(),
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "clear_provider_executable",
+      expect.anything(),
+    );
+
+    // Save commits all provider changes atomically.
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("save_editable_settings", {
+        sessionId: 1,
+        settings: expect.objectContaining({
+          providers: [
+            {
+              provider: "codex",
+              enabled: true,
+              executablePath: "C:\\custom\\codex.cmd",
+              notificationsEnabled: false,
+              oauthConsent: false,
+            },
+            {
+              provider: "claude_code",
+              enabled: false,
+              executablePath: null,
+              notificationsEnabled: false,
+              oauthConsent: false,
+            },
+            {
+              provider: "antigravity",
+              enabled: true,
+              executablePath: null,
+              notificationsEnabled: false,
+              oauthConsent: false,
+            },
+          ],
+        }),
+        launchAtLogin: false,
+      }),
+    );
+  });
+
+  it("Claude Code OAuth 동의는 한/영 안내 문구와 함께 초안·저장·폐기 흐름으로 동작한다", async () => {
+    const claudeEnabledNoConsent: EditableSettings = {
+      ...savedSettings,
+      providers: [
+        {
+          provider: "codex",
+          enabled: true,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+        {
+          provider: "claude_code",
+          enabled: true,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+        {
+          provider: "antigravity",
+          enabled: false,
+          executablePath: null,
+          notificationsEnabled: false,
+          oauthConsent: false,
+        },
+      ],
+    };
+    const discoveryWithClaude: ProviderDiscoveryInfo[] = [
+      defaultDiscovery[0],
+      {
+        provider: "claude_code",
+        initialScanCompleted: true,
+        detected: true,
+        compatible: true,
+        version: "2.1.332 (Claude Code)",
+        detectedPath: "C:\\Users\\test\\.local\\bin\\claude.exe",
+        connection: "consent_required",
+        issueCode: "oauthConsentRequired",
+        errorMessage: null,
+      },
+      defaultDiscovery[2],
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: claudeEnabledNoConsent,
+            launchAtLogin: false,
+            providerDiscovery: discoveryWithClaude,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: discoveryWithClaude,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(within(claudeCard).getByText("동의 필요")).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(
+        "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+      ),
+    ).toBeInTheDocument();
+
+    const consentToggle = within(claudeCard).getByLabelText(
+      "Claude Code 사용량 조회 동의",
+    );
+    expect(consentToggle).not.toBeChecked();
+
+    // Toggling consent only updates draft; it never calls set_provider_oauth_consent directly.
+    fireEvent.click(consentToggle);
+    expect(consentToggle).toBeChecked();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_provider_oauth_consent",
+      expect.anything(),
+    );
+
+    // Switching language to English shows exact English consent description.
+    fireEvent.click(screen.getByRole("combobox", { name: "표시 언어" }));
+    fireEvent.click(screen.getByRole("option", { name: "English" }));
+    expect(
+      within(claudeCard).getByText(
+        "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
+      ),
+    ).toBeInTheDocument();
+
+    // Saving commits oauthConsent: true atomically.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("save_editable_settings", {
+        sessionId: 1,
+        settings: expect.objectContaining({
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              provider: "claude_code",
+              enabled: true,
+              oauthConsent: true,
+            }),
+          ]),
+        }),
+        launchAtLogin: false,
+      }),
+    );
+  });
+
+  it("Claude statusLine 영역은 상태별 안내·원래 명령을 표시하고 확인 후 즉시 연결·해제한다", async () => {
+    const externalProfile: StatusLineProfileView = {
+      profileId: "c:/users/test/.claude/settings.json",
+      settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+      configDir: "C:\\Users\\test\\.claude",
+      status: "external",
+      blockedReason: null,
+      decodedOriginalCommand:
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      currentCommand: "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+    };
+    const connectedProfile: StatusLineProfileView = {
+      ...externalProfile,
+      status: "connected",
+      currentCommand:
+        "C:/Users/TEST/AppData/Local/QuotaPacer/bin/quotapacer-bridge.exe statusline --chain bm9kZQ",
+      lastReceivedAt: 1_764_385_200,
+    };
+    let currentProfiles = [externalProfile];
+
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: savedSettings,
+            launchAtLogin: false,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        if (command === "get_claude_statusline_state") {
+          return Promise.resolve(currentProfiles);
+        }
+        if (command === "connect_claude_statusline") {
+          currentProfiles = [connectedProfile];
+          return Promise.resolve(currentProfiles);
+        }
+        if (command === "disconnect_claude_statusline") {
+          return Promise.reject("해제 실패 테스트");
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: defaultDiscovery,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(within(claudeCard).getByText("외부 명령 있음")).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      ),
+    ).toBeInTheDocument();
+
+    // Clicking connect opens a confirmation dialog disclosing ~/.claude/settings.json & backup.
+    fireEvent.click(
+      within(claudeCard).getByRole("button", { name: "statusLine 연결" }),
+    );
+    const confirmDialog = screen.getByRole("alertdialog", {
+      name: "Claude statusLine을 연결할까요?",
+    });
+    expect(confirmDialog).toHaveTextContent("~/.claude/settings.json");
+    expect(confirmDialog).toHaveTextContent("백업");
+
+    // Confirm executes immediately without touching the draft Save button.
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "확인하고 실행" }),
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("connect_claude_statusline", {
+        settingsPath: externalProfile.settingsPath,
+      }),
+    );
+    expect(await within(claudeCard).findByText("연결됨")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
+
+    // Disconnect failure displays feedback inline.
+    fireEvent.click(within(claudeCard).getByRole("button", { name: "해제" }));
+    const disconnectDialog = screen.getByRole("alertdialog", {
+      name: "statusLine 연결을 해제할까요?",
+    });
+    fireEvent.click(
+      within(disconnectDialog).getByRole("button", { name: "해제" }),
+    );
+    expect(
+      await within(claudeCard).findByText("해제 실패 테스트"),
+    ).toBeInTheDocument();
+  });
+
+  it("Claude statusLine 차단·핑퐁 displaced·nested 안내를 표시한다", async () => {
+    const profiles: StatusLineProfileView[] = [
+      {
+        profileId: "p1",
+        settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+        configDir: "C:\\Users\\test\\.claude",
+        status: "displaced",
+        blockedReason: null,
+        decodedOriginalCommand: "orig-cmd",
+        currentCommand: "other-tool-cmd",
+        pingPongDetected: true,
+        lastReceivedAt: null,
+      },
+      {
+        profileId: "p2",
+        settingsPath: "C:\\Users\\test\\.claude-work\\settings.json",
+        configDir: "C:\\Users\\test\\.claude-work",
+        status: "blocked",
+        blockedReason: "allowManagedHooksOnly",
+        decodedOriginalCommand: null,
+        currentCommand: null,
+        pingPongDetected: false,
+        lastReceivedAt: null,
+      },
+    ];
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve(profiles);
+      }
+      return Promise.resolve();
+    });
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText(
+        /24시간 이내에 다른 도구가 statusLine을 다시 변경/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByText(/allowManagedHooksOnly/),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).getByRole("button", { name: "다시 연결" }),
+    ).toBeInTheDocument();
+  });
+
+  it("설정 창을 연 상태에서 statusLine 수신 이벤트가 오면 마지막 수신 시각이 즉시 갱신된다", async () => {
+    const initialProfile: StatusLineProfileView = {
+      profileId: "c:/users/test/.claude/settings.json",
+      settingsPath: "C:\\Users\\test\\.claude\\settings.json",
+      configDir: "C:\\Users\\test\\.claude",
+      status: "connected",
+      blockedReason: null,
+      decodedOriginalCommand:
+        "node C:\\Users\\test\\.orca\\claude-statusline.js",
+      currentCommand:
+        "C:/Users/TEST/AppData/Local/QuotaPacer/bin/quotapacer-bridge.exe statusline --chain bm9kZQ",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+    };
+    const receivedAt = 1_764_385_200;
+    const updatedProfile: StatusLineProfileView = {
+      ...initialProfile,
+      lastReceivedAt: receivedAt,
+    };
+
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve([initialProfile]);
+      }
+      return Promise.resolve();
+    });
+
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText("마지막 수신: 수신 기록 없음"),
+    ).toBeInTheDocument();
+
+    mocks.listeners.get("statusline://updated")?.({
+      payload: [updatedProfile],
+    });
+
+    const expectedTimestamp = new Intl.DateTimeFormat("ko-KR", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(receivedAt * 1_000));
+
+    expect(
+      await within(claudeCard).findByText(`마지막 수신: ${expectedTimestamp}`),
+    ).toBeInTheDocument();
+    expect(
+      within(claudeCard).queryByText("마지막 수신: 수신 기록 없음"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("statusLine IPC 보안 검증 실패 시 한국어·영어 안내 문구를 표시한다", async () => {
+    const profileWithIpcIssue: StatusLineProfileView = {
+      profileId: "p-ipc",
+      settingsPath: "/home/test/.claude/settings.json",
+      configDir: "/home/test/.claude",
+      status: "connected",
+      blockedReason: null,
+      decodedOriginalCommand: "node status.js",
+      currentCommand:
+        "/home/test/.local/share/QuotaPacer/bin/quotapacer-bridge statusline --chain bm9kZQ",
+      pingPongDetected: false,
+      lastReceivedAt: null,
+      ipcIssue: "socketDirWrongOwner",
+    };
+
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+        });
+      }
+      if (command === "get_claude_statusline_state") {
+        return Promise.resolve([profileWithIpcIssue]);
+      }
+      return Promise.resolve();
+    });
+
+    await renderLoadedSettings();
+
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(claudeCard).getByText(
+        /소유자가 현재 사용자와 달라 보안을 위해 실시간 수신을 비활성화/,
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "표시 언어" }));
+    fireEvent.click(screen.getByRole("option", { name: "English" }));
+    expect(
+      within(claudeCard).getByText(
+        /socket directory is not owned by the current user/,
+      ),
+    ).toBeInTheDocument();
   });
 });

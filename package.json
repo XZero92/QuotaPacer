@@ -11,6 +11,8 @@
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
+    "prepare:bridge": "node scripts/prepare-bridge.mjs",
+    "prepare:bridge:release": "node scripts/prepare-bridge.mjs --release",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

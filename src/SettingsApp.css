@@ -797,6 +797,240 @@ input {
   font-size: 12px;
 }
 
+.services-heading {
+  margin-bottom: 12px;
+}
+
+.provider-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.provider-card {
+  display: flex;
+  padding: 12px;
+  flex-direction: column;
+  gap: 10px;
+  background: rgb(255 255 255 / 3%);
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 10px;
+}
+
+.provider-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.provider-card-title {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.provider-card-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.provider-badge {
+  display: inline-flex;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+}
+
+.provider-badge.tone-ok {
+  color: #72e6ad;
+  background: rgb(114 230 173 / 12%);
+}
+
+.provider-badge.tone-warn {
+  color: #f4b95f;
+  background: rgb(244 185 95 / 12%);
+}
+
+.provider-badge.tone-error {
+  color: #ff6b72;
+  background: rgb(255 107 114 / 12%);
+}
+
+.provider-badge.tone-muted {
+  color: #9da5af;
+  background: rgb(255 255 255 / 7%);
+}
+
+.provider-detected-hint {
+  padding: 2px 8px;
+  color: #72e6ad;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  background: rgb(114 230 173 / 12%);
+  border: 1px solid rgb(114 230 173 / 35%);
+  border-radius: 999px;
+}
+
+.provider-detected-hint:hover:not(:disabled) {
+  background: rgb(114 230 173 / 20%);
+}
+
+.provider-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(255 255 255 / 6%);
+}
+
+.provider-path-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.provider-consent-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-consent-help {
+  margin: 0;
+  color: #9da5af;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.provider-statusline-section {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.statusline-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.statusline-profile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.statusline-profile-title {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.statusline-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.statusline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: #9da5af;
+  font-size: 11px;
+}
+
+.statusline-path {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusline-command-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.statusline-command-label {
+  flex: 0 0 auto;
+  color: #9da5af;
+  font-size: 11px;
+}
+
+.statusline-command-code {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 2px 6px;
+  overflow: hidden;
+  color: #d5dbe2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgb(0 0 0 / 26%);
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 5px;
+}
+
+.statusline-guidance {
+  margin: 0;
+  color: #f4b95f;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.statusline-feedback {
+  margin: 0;
+  color: #aeb5be;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.provider-row-label {
+  color: #aeb5be;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.provider-path-value {
+  overflow: hidden;
+  color: #d5dbe2;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-path-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.compact-button {
+  padding: 5px 9px;
+  font-size: 11px;
+}
+
 .confirm-backdrop {
   position: fixed;
   z-index: 20;

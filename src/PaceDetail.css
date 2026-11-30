@@ -1,0 +1,789 @@
+/* ==================================================================
+   Pace details window — a calm, scrollable report of every window
+   ================================================================== */
+
+html.pace-detail-view,
+html.pace-detail-view body,
+html.pace-detail-view #root {
+  overflow: auto;
+  background: #0f1115;
+  color-scheme: dark;
+}
+
+.pace-detail {
+  color-scheme: dark;
+}
+
+/* Dark scrollbar: Windows otherwise draws a bright default one. */
+html.pace-detail-view,
+html.pace-detail-view *,
+.detail-scroll,
+.detail-scroll * {
+  scrollbar-color: #3a404b transparent;
+  scrollbar-width: thin;
+}
+
+html.pace-detail-view ::-webkit-scrollbar,
+.detail-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+html.pace-detail-view ::-webkit-scrollbar-track,
+.detail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html.pace-detail-view ::-webkit-scrollbar-thumb,
+.detail-scroll::-webkit-scrollbar-thumb {
+  background: #343a45;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
+
+html.pace-detail-view ::-webkit-scrollbar-thumb:hover,
+.detail-scroll::-webkit-scrollbar-thumb:hover {
+  background: #4a515e;
+  background-clip: padding-box;
+}
+
+/* Service filter */
+
+.detail-filter {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-start;
+  background: rgb(255 255 255 / 3%);
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+}
+
+.detail-filter-tab {
+  display: inline-flex;
+  height: 30px;
+  padding: 0 12px;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 680;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+
+.detail-filter-tab .provider-icon {
+  color: var(--icon-off);
+}
+
+.detail-filter-tab small {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.detail-filter-tab:hover {
+  color: var(--text-1);
+  background: rgb(255 255 255 / 6%);
+}
+
+.detail-filter-tab.is-active {
+  color: var(--text-1);
+  background: rgb(255 255 255 / 10%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
+}
+
+.detail-filter-tab.is-active .provider-icon {
+  color: var(--icon-on);
+}
+
+.detail-filter-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.pace-detail {
+  display: flex;
+  max-width: 760px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 22px 24px 32px;
+  flex-direction: column;
+  gap: 18px;
+  color: var(--text-1);
+  background: #0f1115;
+  user-select: text;
+}
+
+.pace-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pace-detail-header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 780;
+  letter-spacing: -0.02em;
+}
+
+.pace-detail-header p {
+  margin: 5px 0 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.pace-detail-header .primary-button {
+  height: 32px;
+  padding: 0 14px;
+  flex: 0 0 auto;
+  font-size: 12.5px;
+}
+
+.gauge-legend {
+  display: flex;
+  margin: 0;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+}
+
+.gauge-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 18px;
+  height: 8px;
+  border-radius: 3px;
+}
+
+.swatch-safe {
+  background: var(--safe);
+}
+
+.swatch-hatch {
+  background:
+    repeating-linear-gradient(-45deg, var(--safe) 0 2px, transparent 2px 5px),
+    var(--safe-soft);
+}
+
+.swatch-borrow {
+  background: color-mix(in srgb, var(--borrow-2) 34%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--borrow-2) 50%, transparent);
+}
+
+.swatch-plan {
+  width: 2px;
+  height: 14px;
+  margin: 0 8px;
+  background: var(--plan);
+  border-radius: 1px;
+}
+
+/* Provider sections */
+
+.detail-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-provider-head {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  display: flex;
+  padding: 8px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #0f1115;
+  box-shadow: 0 8px 10px -6px #0f1115;
+}
+
+.detail-provider-head h2 {
+  display: inline-flex;
+  margin: 0;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 760;
+}
+
+.detail-provider-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-freshness {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.detail-freshness.is-stale {
+  color: var(--warn);
+}
+
+.detail-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-card {
+  display: flex;
+  padding: 14px 16px 16px;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+
+.detail-card.status-exhaustionRisk {
+  border-color: rgb(255 107 110 / 32%);
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.detail-card.status-planExceeded,
+.detail-card.status-earlyRisk {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.detail-card-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.detail-card-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-card-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 720;
+}
+
+.detail-card-title .verdict {
+  font-size: 12.5px;
+}
+
+.detail-card-value {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.detail-card-value strong {
+  font-size: 26px;
+  font-weight: 780;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.detail-card-value span {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.detail-card-reset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.detail-badge {
+  padding: 1px 6px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 5px;
+}
+
+.detail-stats {
+  display: grid;
+  gap: 1px;
+  overflow: hidden;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--hairline);
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+}
+
+.detail-stat {
+  display: flex;
+  min-width: 0;
+  padding: 9px 11px;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--surface-2);
+}
+
+.detail-stat-label {
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.detail-stat-value {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 740;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-stat-detail {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-stat.tone-ok .detail-stat-value {
+  color: var(--safe);
+}
+
+.detail-stat.tone-warn .detail-stat-value {
+  color: var(--warn);
+}
+
+.detail-stat.tone-danger .detail-stat-value {
+  color: var(--danger);
+}
+
+.detail-stat.tone-muted .detail-stat-value {
+  color: var(--text-3);
+}
+
+/* Run-out before reset: now → runs out → reset, in a highlighted box. */
+.timeline-risk {
+  display: flex;
+  padding: 12px 14px 4px;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--danger-soft);
+  border: 1px solid rgb(255 107 110 / 30%);
+  border-radius: 10px;
+}
+
+.timeline-risk.tone-warn {
+  background: var(--warn-soft);
+  border-color: rgb(242 193 78 / 28%);
+}
+
+.timeline-milestones {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  list-style: none;
+}
+
+.timeline-milestones li {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.timeline-milestones li + li {
+  padding-left: 12px;
+  border-left: 1px solid rgb(255 255 255 / 10%);
+}
+
+.timeline-milestones span {
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.timeline-milestones strong {
+  font-size: 14px;
+  font-weight: 740;
+}
+
+.timeline-milestones small {
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.timeline-milestones .is-exhaustion strong,
+.timeline-milestones .is-exhaustion span {
+  color: var(--danger);
+}
+
+.timeline-risk.tone-warn .timeline-milestones .is-exhaustion strong,
+.timeline-risk.tone-warn .timeline-milestones .is-exhaustion span {
+  color: var(--warn);
+}
+
+.detail-subhead {
+  display: flex;
+  margin-bottom: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 680;
+}
+
+.allocation,
+.forecast {
+  padding-top: 10px;
+  border-top: 1px dashed var(--hairline-strong);
+}
+
+.allocation-range {
+  color: var(--text-3);
+  font-weight: 560;
+}
+
+.allocation-days {
+  display: flex;
+  margin-bottom: 5px;
+}
+
+.allocation-day {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.allocation-day b {
+  font-weight: 650;
+}
+
+.allocation-day small {
+  font-size: 9.5px;
+  opacity: 0.8;
+}
+
+.allocation-day.is-current {
+  color: var(--text-1);
+}
+
+.allocation-day.is-current b {
+  padding: 0 5px;
+  background: rgb(255 255 255 / 9%);
+  border-radius: 4px;
+}
+
+.allocation-track {
+  position: relative;
+  height: 16px;
+  background: var(--track);
+  border-radius: 5px;
+}
+
+.allocation-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.allocation-segment.is-past {
+  background: rgb(255 255 255 / 3%);
+}
+
+.allocation-segment.is-current {
+  background: rgb(255 255 255 / 8%);
+}
+
+.allocation-used {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  background: var(--text-2);
+  border-radius: 3px 0 0 3px;
+  opacity: 0.75;
+}
+
+.allocation-overrun {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+}
+
+.allocation-overrun.stage-borrow1 {
+  background: var(--borrow-1);
+}
+
+.allocation-overrun.stage-borrow2 {
+  background: var(--borrow-2);
+}
+
+.allocation-overrun.stage-borrow3 {
+  background: var(--borrow-3);
+}
+
+.allocation-boundary {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgb(15 17 21 / 90%);
+}
+
+.allocation-plan {
+  position: absolute;
+  z-index: 2;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--plan);
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px rgb(15 17 21 / 85%);
+}
+
+.allocation-scale {
+  display: flex;
+  margin-top: 6px;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.allocation-verdict {
+  color: var(--text-2);
+  font-weight: 650;
+}
+
+.allocation-verdict.stage-reserve {
+  color: var(--safe);
+}
+
+.allocation-verdict.stage-borrow1 {
+  color: var(--borrow-1);
+}
+
+.allocation-verdict.stage-borrow2 {
+  color: var(--borrow-2);
+}
+
+.allocation-verdict.stage-borrow3 {
+  color: var(--borrow-3);
+}
+
+/* Forecast */
+
+.confidence {
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 999px;
+}
+
+.confidence-confirmed {
+  color: var(--safe);
+  background: rgb(95 224 166 / 12%);
+}
+
+.confidence-provisional {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.confidence-collecting,
+.confidence-unavailable {
+  color: var(--text-2);
+  background: rgb(255 255 255 / 6%);
+}
+
+.forecast-facts {
+  display: grid;
+  margin: 0 0 12px;
+  gap: 6px 18px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.forecast-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.forecast-facts dt {
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.forecast-facts dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.timeline {
+  --runway: var(--safe);
+}
+
+.timeline.tone-danger {
+  --runway: var(--danger);
+}
+
+.timeline.tone-warn {
+  --runway: var(--warn);
+}
+
+.timeline-track {
+  position: relative;
+  height: 6px;
+  background: var(--track);
+  border-radius: 3px;
+}
+
+.timeline-elapsed {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgb(255 255 255 / 18%);
+  border-radius: 3px 0 0 3px;
+}
+
+.timeline-runway {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--runway) 0 2px,
+    transparent 2px 5px
+  );
+  opacity: 0.8;
+}
+
+.timeline-now,
+.timeline-exhaustion {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+}
+
+.timeline-now {
+  background: var(--plan);
+  box-shadow: 0 0 0 2px #0f1115;
+}
+
+.timeline-exhaustion {
+  background: var(--runway);
+  box-shadow:
+    0 0 0 2px #0f1115,
+    0 0 8px var(--runway);
+}
+
+.timeline-labels {
+  position: relative;
+  display: flex;
+  height: 16px;
+  margin-top: 6px;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.timeline-now-label,
+.timeline-exhaustion-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.timeline-now-label {
+  color: var(--text-1);
+  font-weight: 650;
+}
+
+.timeline-exhaustion-label {
+  top: -26px;
+  color: var(--runway);
+  font-weight: 700;
+}
+
+.timeline:has(.timeline-exhaustion-label) {
+  margin-top: 14px;
+}
+
+/* Inside the risk box the milestones already name the run-out time. */
+.timeline-risk .timeline-exhaustion-label {
+  display: none;
+}
+
+.timeline-risk .timeline:has(.timeline-exhaustion-label) {
+  margin-top: 0;
+}
+
+/* Misc */
+
+.detail-status,
+.detail-empty {
+  display: flex;
+  padding: 16px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+
+.detail-status p,
+.detail-empty p {
+  margin: 0 0 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.detail-untouched {
+  margin: 0;
+  padding: 9px 12px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  border: 1px dashed var(--hairline-strong);
+  border-radius: 9px;
+}

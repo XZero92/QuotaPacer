@@ -9,13 +9,30 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   isPermissionGranted,
   requestPermission,
 } from "@tauri-apps/plugin-notification";
-import type { EditableSettings, PaceSettings, SettingsSession } from "./types";
-import { DEFAULT_OVERLAY_OPACITY, MIN_OVERLAY_OPACITY } from "./types";
-import { DEFAULT_LANGUAGE, text } from "./i18n";
+import {
+  DEFAULT_OVERLAY_OPACITY,
+  MIN_OVERLAY_OPACITY,
+  REGISTERED_PROVIDERS,
+  type BlockedReason,
+  type CliInfo,
+  type EditableProviderSettings,
+  type EditableSettings,
+  type Language,
+  type PaceSettings,
+  type ProviderDiscoveryInfo,
+  type ProviderId,
+  type SettingsSession,
+  type StatusLineIpcIssue,
+  type StatusLineProfileView,
+  type StatusLineStatus,
+} from "./types";
+import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
+import { providerDisplayName } from "./usage";
 import "./SettingsApp.css";
 
 const KOREAN_DAY_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
@@ -47,10 +64,19 @@ const WEEKDAY_WEIGHT_PRESETS = {
 
 const DEFAULT_PACE_SETTINGS: PaceSettings = {
   weekdayWeights: DEFAULT_WEEKDAY_WEIGHTS,
-  osNotificationsEnabled: false,
 };
+const DEFAULT_PROVIDERS: EditableProviderSettings[] = REGISTERED_PROVIDERS.map(
+  (provider) => ({
+    provider,
+    enabled: false,
+    executablePath: null,
+    notificationsEnabled: false,
+    oauthConsent: false,
+  }),
+);
 const DEFAULT_EDITABLE_SETTINGS: EditableSettings = {
   paceSettings: DEFAULT_PACE_SETTINGS,
+  providers: DEFAULT_PROVIDERS,
   overlayOpacity: DEFAULT_OVERLAY_OPACITY,
   language: DEFAULT_LANGUAGE,
 };
@@ -65,18 +91,320 @@ const LANGUAGE_OPTIONS: ReadonlyArray<{
 
 type PermissionStatus = "checking" | "granted" | "denied";
 
+function normalizeProviders(
+  providers: EditableProviderSettings[] | undefined,
+): EditableProviderSettings[] {
+  const byId = new Map(
+    (providers ?? []).map((entry) => [entry.provider, entry]),
+  );
+  return REGISTERED_PROVIDERS.map((provider) => {
+    const existing = byId.get(provider);
+    return {
+      provider,
+      enabled: existing?.enabled ?? false,
+      executablePath: existing?.executablePath ?? null,
+      notificationsEnabled: existing?.notificationsEnabled ?? false,
+      oauthConsent: existing?.oauthConsent ?? false,
+    };
+  });
+}
+
 function settingsEqual(left: EditableSettings, right: EditableSettings) {
+  const leftProviders = normalizeProviders(left.providers);
+  const rightProviders = normalizeProviders(right.providers);
   return (
     left.overlayOpacity === right.overlayOpacity &&
     left.language === right.language &&
-    left.paceSettings.osNotificationsEnabled ===
-      right.paceSettings.osNotificationsEnabled &&
     left.paceSettings.weekdayWeights.length ===
       right.paceSettings.weekdayWeights.length &&
     left.paceSettings.weekdayWeights.every((value, index) =>
       Object.is(value, right.paceSettings.weekdayWeights[index]),
-    )
+    ) &&
+    leftProviders.every((entry, index) => {
+      const other = rightProviders[index];
+      return (
+        entry.provider === other.provider &&
+        entry.enabled === other.enabled &&
+        entry.executablePath === other.executablePath &&
+        entry.notificationsEnabled === other.notificationsEnabled &&
+        (entry.oauthConsent ?? false) === (other.oauthConsent ?? false)
+      );
+    })
   );
+}
+
+function providerStatusBadge(
+  draft: EditableProviderSettings,
+  persisted: EditableProviderSettings | undefined,
+  discovery: ProviderDiscoveryInfo | undefined,
+  inspectedVersion: string | null | undefined,
+  language: Language,
+): { label: string; tone: "ok" | "warn" | "error" | "muted" } {
+  const version = inspectedVersion ?? discovery?.version ?? null;
+  const versionSuffix = version ? ` · ${version}` : "";
+
+  if (!draft.enabled) {
+    return {
+      label: text(language, "꺼짐", "Off"),
+      tone: "muted",
+    };
+  }
+
+  if (draft.provider === "claude_code" && !draft.oauthConsent) {
+    return {
+      label: text(language, "동의 필요", "Consent required"),
+      tone: "warn",
+    };
+  }
+
+  const unchangedEnabled =
+    persisted?.enabled === true &&
+    persisted.executablePath === draft.executablePath &&
+    (persisted.oauthConsent ?? false) === (draft.oauthConsent ?? false);
+  if (unchangedEnabled && discovery) {
+    switch (discovery.connection) {
+      case "consent_required":
+        return {
+          label: text(language, "동의 필요", "Consent required"),
+          tone: "warn",
+        };
+      case "ready":
+      case "no_limits":
+        return {
+          label: `${text(language, "탐지됨", "Detected")}${versionSuffix}`,
+          tone: "ok",
+        };
+      case "stale":
+        return {
+          label: text(language, "업데이트 지연", "Update delayed"),
+          tone: "warn",
+        };
+      case "login_required":
+        return {
+          label: text(language, "로그인 필요", "Login required"),
+          tone: "warn",
+        };
+      case "unsupported_auth":
+        return {
+          label:
+            discovery.issueCode === "apiKeyAuthUnsupported"
+              ? text(language, "API 키 인증", "API key auth")
+              : text(language, "지원하지 않는 인증", "Unsupported auth"),
+          tone: "warn",
+        };
+      case "cli_unsupported":
+        return {
+          label: text(language, "미지원 버전", "Unsupported version"),
+          tone: "error",
+        };
+      case "cli_missing":
+        return {
+          label: text(language, "미설치", "Not installed"),
+          tone: "error",
+        };
+      case "error":
+        return {
+          label: text(language, "오류", "Error"),
+          tone: "error",
+        };
+      default:
+        break;
+    }
+  }
+
+  if (inspectedVersion) {
+    return {
+      label: `${text(language, "탐지됨", "Detected")} · ${inspectedVersion}`,
+      tone: "ok",
+    };
+  }
+  if (discovery?.detected && discovery.compatible) {
+    return {
+      label: `${text(language, "탐지됨", "Detected")}${versionSuffix}`,
+      tone: "ok",
+    };
+  }
+  if (discovery && !discovery.detected) {
+    return {
+      label: text(language, "미설치", "Not installed"),
+      tone: "error",
+    };
+  }
+  return {
+    label: text(language, "확인 중", "Checking"),
+    tone: "muted",
+  };
+}
+
+type StatusLineActionKind = "connect" | "reconnect" | "disconnect";
+
+interface PendingStatusLineAction {
+  action: StatusLineActionKind;
+  profile: StatusLineProfileView;
+}
+
+function statusLineBadge(
+  status: StatusLineStatus,
+  language: Language,
+): { label: string; tone: "ok" | "warn" | "error" | "muted" } {
+  switch (status) {
+    case "connected":
+      return { label: text(language, "연결됨", "Connected"), tone: "ok" };
+    case "connected-stale":
+      return {
+        label: text(language, "경로 갱신 필요", "Needs path update"),
+        tone: "warn",
+      };
+    case "nested":
+      return {
+        label: text(language, "중첩 연결됨", "Nested"),
+        tone: "ok",
+      };
+    case "external":
+      return {
+        label: text(language, "외부 명령 있음", "External command"),
+        tone: "muted",
+      };
+    case "displaced":
+      return {
+        label: text(language, "다른 도구가 변경함", "Changed by another tool"),
+        tone: "warn",
+      };
+    case "blocked":
+      return {
+        label: text(language, "정책·설정으로 차단됨", "Blocked by policy"),
+        tone: "error",
+      };
+    case "absent":
+    default:
+      return {
+        label: text(language, "미연결", "Not connected"),
+        tone: "muted",
+      };
+  }
+}
+
+function blockedReasonMessage(
+  reason: BlockedReason | null,
+  language: Language,
+) {
+  switch (reason) {
+    case "allowManagedHooksOnly":
+      return text(
+        language,
+        "관리자 정책(allowManagedHooksOnly)으로 사용자 statusLine이 비활성화되어 있습니다. OAuth 사용량 조회를 이용하거나 관리자에게 문의하세요.",
+        "User statusLine is disabled by managed policy (allowManagedHooksOnly). Use OAuth usage polling or contact your administrator.",
+      );
+    case "managedStatusLine":
+      return text(
+        language,
+        "관리자 정책에 managed statusLine이 설정되어 사용자 설정을 연결할 수 없습니다. OAuth 사용량 조회를 이용하세요.",
+        "A managed statusLine policy overrides user settings, so connecting is disabled. Use OAuth usage polling instead.",
+      );
+    case "disableAllHooks":
+      return text(
+        language,
+        "disableAllHooks 설정이 켜져 있어 statusLine이 실행되지 않습니다. Claude 설정에서 disableAllHooks를 끄면 연결할 수 있습니다.",
+        "statusLine does not run while disableAllHooks is enabled. Turn off disableAllHooks in Claude settings to connect.",
+      );
+    default:
+      return text(
+        language,
+        "정책 또는 설정으로 statusLine이 비활성화되어 있습니다.",
+        "statusLine is disabled by policy or configuration.",
+      );
+  }
+}
+
+function statusLineGuidance(
+  profile: StatusLineProfileView,
+  language: Language,
+): string | null {
+  switch (profile.status) {
+    case "blocked":
+      return blockedReasonMessage(profile.blockedReason, language);
+    case "displaced":
+      return profile.pingPongDetected
+        ? text(
+            language,
+            "24시간 이내에 다른 도구가 statusLine을 다시 변경했습니다. 충돌을 피하려면 다른 도구의 체이닝 기능을 사용하거나 OAuth만 사용하세요.",
+            "Another tool replaced statusLine again within 24 hours. To avoid conflicts, use that tool's chaining feature or OAuth-only mode.",
+          )
+        : text(
+            language,
+            "다른 도구가 statusLine을 변경했습니다. 자동 재연결하지 않으며, 원하면 [다시 연결]로 현재 외부 명령을 감쌀 수 있습니다.",
+            "Another tool changed statusLine. QuotaPacer will not auto-reconnect; click Reconnect if you want to wrap the current command.",
+          );
+    case "nested":
+      return text(
+        language,
+        "다른 도구가 QuotaPacer 브리지를 감싸고 있습니다. 연결된 상태로 간주하며 설정 파일을 수정하지 않습니다.",
+        "Another tool is wrapping QuotaPacer's bridge. It is treated as connected and the settings file will not be modified.",
+      );
+    default:
+      return null;
+  }
+}
+
+function ipcIssueMessage(
+  issue: StatusLineIpcIssue | null | undefined,
+  language: Language,
+): string | null {
+  switch (issue) {
+    case "socketDirSymlink":
+      return text(
+        language,
+        "statusLine 수신 폴더가 심볼릭 링크라 보안을 위해 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled for security because the socket directory is a symbolic link. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirNotDirectory":
+      return text(
+        language,
+        "statusLine 수신 폴더 경로에 일반 파일이 있어 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because a non-directory entry occupies the socket directory path. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirWrongOwner":
+      return text(
+        language,
+        "statusLine 수신 폴더의 소유자가 현재 사용자와 달라 보안을 위해 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled for security because the socket directory is not owned by the current user. Other features such as OAuth polling continue to work.",
+      );
+    case "socketDirInsecurePermissions":
+      return text(
+        language,
+        "statusLine 수신 폴더 권한이 0700(현재 사용자 전용)이 아니어서 실시간 수신을 비활성화했습니다. 폴더 권한을 확인하거나 OAuth 조회를 이용하세요.",
+        "Live statusLine receiving is disabled because the socket directory does not have 0700 (owner-only) permissions. Check directory permissions or use OAuth polling.",
+      );
+    case "socketPathNotOwnedSocket":
+      return text(
+        language,
+        "statusLine 소켓 경로에 현재 사용자 소유의 소켓이 아닌 파일이 있어 실시간 수신을 비활성화했습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because the socket path is occupied by a file that is not an owned Unix socket. Other features such as OAuth polling continue to work.",
+      );
+    case "serverStartFailed":
+      return text(
+        language,
+        "statusLine 실시간 수신 통로를 열지 못해 비활성화되었습니다. OAuth 조회 등 다른 기능은 계속 동작합니다.",
+        "Live statusLine receiving is disabled because the local IPC listener could not be started. Other features such as OAuth polling continue to work.",
+      );
+    default:
+      return null;
+  }
+}
+
+function formatStatusLineReceivedAt(
+  timestamp: number | null,
+  language: Language,
+) {
+  if (timestamp === null) {
+    return text(language, "수신 기록 없음", "No data received yet");
+  }
+  return new Intl.DateTimeFormat(locale(language), {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(timestamp * 1_000));
 }
 
 function weekdayWeightsValid(weights: number[]) {
@@ -133,6 +461,25 @@ function SettingsApp() {
   const [draftSettings, setDraftSettings] = useState(DEFAULT_EDITABLE_SETTINGS);
   const [persistedLaunchAtLogin, setPersistedLaunchAtLogin] = useState(false);
   const [draftLaunchAtLogin, setDraftLaunchAtLogin] = useState(false);
+  const [providerDiscovery, setProviderDiscovery] = useState<
+    ProviderDiscoveryInfo[]
+  >([]);
+  const [statusLineProfiles, setStatusLineProfiles] = useState<
+    StatusLineProfileView[]
+  >([]);
+  const [statusLineActionPending, setStatusLineActionPending] = useState<
+    string | null
+  >(null);
+  const [pendingStatusLineAction, setPendingStatusLineAction] =
+    useState<PendingStatusLineAction | null>(null);
+  const [statusLineFeedback, setStatusLineFeedback] = useState<string | null>(
+    null,
+  );
+  const [inspectedVersions, setInspectedVersions] = useState<
+    Partial<Record<ProviderId, string | null>>
+  >({});
+  const [inspectingProvider, setInspectingProvider] =
+    useState<ProviderId | null>(null);
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [permission, setPermission] = useState<PermissionStatus>("checking");
   const [message, setMessage] = useState("");
@@ -180,7 +527,8 @@ function SettingsApp() {
   const dirty =
     !settingsEqual(persistedSettings, draftSettings) ||
     persistedLaunchAtLogin !== draftLaunchAtLogin;
-  const formBusy = saving || requestingPermission;
+  const formBusy =
+    saving || requestingPermission || inspectingProvider !== null;
   const selectedLanguageIndex = Math.max(
     0,
     LANGUAGE_OPTIONS.findIndex((option) => option.value === language),
@@ -229,25 +577,31 @@ function SettingsApp() {
       cancelScheduledPreview();
       hideOpacityTooltip();
       const launchAtLogin = session.launchAtLogin ?? false;
+      const normalizedSessionSettings: EditableSettings = {
+        ...session.settings,
+        providers: normalizeProviders(session.settings.providers),
+      };
       const recovered = !weekdayWeightsValid(
-        session.settings.paceSettings.weekdayWeights,
+        normalizedSessionSettings.paceSettings.weekdayWeights,
       );
       const recoveredSettings = recovered
         ? {
-            ...session.settings,
+            ...normalizedSessionSettings,
             paceSettings: {
-              ...session.settings.paceSettings,
+              ...normalizedSessionSettings.paceSettings,
               weekdayWeights: [...DEFAULT_WEEKDAY_WEIGHTS],
             },
           }
-        : session.settings;
+        : normalizedSessionSettings;
       sessionIdRef.current = session.sessionId;
       previewRevisionRef.current = 0;
       languagePreviewRevisionRef.current = 0;
-      pendingOpacityRef.current = session.settings.overlayOpacity;
+      pendingOpacityRef.current = normalizedSessionSettings.overlayOpacity;
       setSessionId(session.sessionId);
-      setPersistedSettings(session.settings);
+      setPersistedSettings(normalizedSessionSettings);
       setDraftSettings(recoveredSettings);
+      setProviderDiscovery(session.providerDiscovery ?? []);
+      setInspectedVersions({});
       setPersistedLaunchAtLogin(launchAtLogin);
       setDraftLaunchAtLogin(launchAtLogin);
       setCloseDialogOpen(false);
@@ -289,7 +643,13 @@ function SettingsApp() {
       cancelScheduledPreview();
       try {
         const session = await invoke<SettingsSession>("begin_settings_session");
+        const profiles = await invoke<StatusLineProfileView[]>(
+          "get_claude_statusline_state",
+        ).catch(() => []);
         const recovered = applySession(session);
+        setStatusLineProfiles(Array.isArray(profiles) ? profiles : []);
+        setStatusLineFeedback(null);
+        setPendingStatusLineAction(null);
         setMessage(
           recovered
             ? text(
@@ -394,6 +754,7 @@ function SettingsApp() {
       setSessionId(null);
       setDraftSettings(persistedSettings);
       setDraftLaunchAtLogin(persistedLaunchAtLogin);
+      setInspectedVersions({});
       setCloseDialogOpen(false);
       setMessage("");
       await getCurrentWindow().hide();
@@ -473,11 +834,27 @@ function SettingsApp() {
   }, []);
 
   useEffect(() => {
+    const unlistenStatusLine = listen<StatusLineProfileView[]>(
+      "statusline://updated",
+      (event) => {
+        if (sessionIdRef.current !== null && Array.isArray(event.payload)) {
+          setStatusLineProfiles(event.payload);
+        }
+      },
+    );
+    return () => {
+      void unlistenStatusLine.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       if (languageListboxOpen) {
         closeLanguageListbox();
+      } else if (pendingStatusLineAction) {
+        setPendingStatusLineAction(null);
       } else if (closeDialogOpen) {
         setCloseDialogOpen(false);
       } else {
@@ -486,7 +863,12 @@ function SettingsApp() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeDialogOpen, languageListboxOpen, requestClose]);
+  }, [
+    closeDialogOpen,
+    languageListboxOpen,
+    pendingStatusLineAction,
+    requestClose,
+  ]);
 
   useEffect(() => {
     if (!pendingClose || formBusy) return;
@@ -560,14 +942,85 @@ function SettingsApp() {
     setMessage("");
   };
 
-  const toggleNotifications = async (enabled: boolean) => {
-    if (!enabled) {
-      setDraftSettings((current) => ({
+  const updateProviderDraft = (
+    provider: ProviderId,
+    updater: (entry: EditableProviderSettings) => EditableProviderSettings,
+  ) => {
+    setDraftSettings((current) => ({
+      ...current,
+      providers: normalizeProviders(current.providers).map((entry) =>
+        entry.provider === provider ? updater(entry) : entry,
+      ),
+    }));
+  };
+
+  const toggleProviderEnabled = (provider: ProviderId, enabled: boolean) => {
+    updateProviderDraft(provider, (entry) => ({ ...entry, enabled }));
+    setMessage("");
+  };
+
+  const toggleProviderOAuthConsent = (
+    provider: ProviderId,
+    oauthConsent: boolean,
+  ) => {
+    updateProviderDraft(provider, (entry) => ({ ...entry, oauthConsent }));
+    setMessage("");
+  };
+
+  const chooseProviderExecutable = async (provider: ProviderId) => {
+    const name = providerDisplayName(provider);
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      title: text(
+        language,
+        `${name} CLI 실행 파일 선택`,
+        `Choose the ${name} CLI executable`,
+      ),
+    });
+    if (typeof selected !== "string") return;
+    setInspectingProvider(provider);
+    setMessage("");
+    try {
+      const cli = await invoke<CliInfo>("inspect_provider_cli", {
+        provider,
+        path: selected,
+      });
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        executablePath: selected,
+      }));
+      setInspectedVersions((current) => ({
         ...current,
-        paceSettings: {
-          ...current.paceSettings,
-          osNotificationsEnabled: false,
-        },
+        [provider]: cli.version,
+      }));
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setInspectingProvider(null);
+    }
+  };
+
+  const clearProviderExecutableDraft = (provider: ProviderId) => {
+    updateProviderDraft(provider, (entry) => ({
+      ...entry,
+      executablePath: null,
+    }));
+    setInspectedVersions((current) => ({
+      ...current,
+      [provider]: undefined,
+    }));
+    setMessage("");
+  };
+
+  const toggleProviderNotifications = async (
+    provider: ProviderId,
+    enabled: boolean,
+  ) => {
+    if (!enabled) {
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        notificationsEnabled: false,
       }));
       setMessage("");
       return;
@@ -578,12 +1031,9 @@ function SettingsApp() {
       let granted = await isPermissionGranted();
       if (!granted) granted = (await requestPermission()) === "granted";
       setPermission(granted ? "granted" : "denied");
-      setDraftSettings((current) => ({
-        ...current,
-        paceSettings: {
-          ...current.paceSettings,
-          osNotificationsEnabled: granted,
-        },
+      updateProviderDraft(provider, (entry) => ({
+        ...entry,
+        notificationsEnabled: granted,
       }));
       if (!granted) {
         setMessage(
@@ -608,14 +1058,44 @@ function SettingsApp() {
     }
   };
 
+  const executeStatusLineAction = async () => {
+    const pending = pendingStatusLineAction;
+    if (!pending) return;
+    setPendingStatusLineAction(null);
+    setStatusLineActionPending(pending.profile.settingsPath);
+    setStatusLineFeedback(null);
+    try {
+      const command =
+        pending.action === "disconnect"
+          ? "disconnect_claude_statusline"
+          : "connect_claude_statusline";
+      const updated = await invoke<StatusLineProfileView[]>(command, {
+        settingsPath: pending.profile.settingsPath,
+      });
+      setStatusLineProfiles(Array.isArray(updated) ? updated : []);
+      setStatusLineFeedback(
+        pending.action === "disconnect"
+          ? text(
+              language,
+              "statusLine 연결을 해제하고 원래 설정을 복원했습니다.",
+              "Disconnected statusLine and restored the previous setting.",
+            )
+          : text(
+              language,
+              "statusLine을 연결했습니다.",
+              "Connected statusLine.",
+            ),
+      );
+    } catch (error) {
+      setStatusLineFeedback(String(error));
+    } finally {
+      setStatusLineActionPending(null);
+    }
+  };
+
   const save = async (closeAfterSave = false) => {
     const activeSessionId = sessionIdRef.current;
-    if (
-      activeSessionId === null ||
-      !weightsValid ||
-      saving ||
-      requestingPermission
-    ) {
+    if (activeSessionId === null || !weightsValid || formBusy) {
       return;
     }
     cancelScheduledPreview();
@@ -673,7 +1153,7 @@ function SettingsApp() {
     <main className="settings-page">
       <header data-tauri-drag-region>
         <div data-tauri-drag-region>
-          <p data-tauri-drag-region>Codex Pace</p>
+          <p data-tauri-drag-region>QuotaPacer</p>
           <h1 data-tauri-drag-region>{text(language, "설정", "Settings")}</h1>
         </div>
         <button
@@ -1059,39 +1539,378 @@ function SettingsApp() {
           </div>
         </section>
 
-        <section>
-          <div className="setting-row">
-            <div>
-              <h2>
-                {text(language, "OS 경고 알림", "OS warning notifications")}
-              </h2>
-              <p className="section-help">
-                {text(
-                  language,
-                  "계획 초과나 초기화 전 소진 위험을 창 세대별로 한 번 알립니다.",
-                  "Alerts once per limit window when usage exceeds the plan or may run out before reset.",
-                )}
-              </p>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                aria-label={text(
-                  language,
-                  "OS 경고 알림 사용",
-                  "Enable OS warning notifications",
-                )}
-                checked={paceSettings.osNotificationsEnabled}
-                disabled={formBusy}
-                onChange={(event) =>
-                  void toggleNotifications(event.target.checked)
-                }
-              />
-              <span />
-            </label>
+        <section
+          aria-label={text(language, "서비스 연결", "Connected services")}
+        >
+          <div className="services-heading">
+            <h2>{text(language, "서비스 연결", "Connected services")}</h2>
+            <p className="section-help">
+              {text(
+                language,
+                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
+                "Manage connected AI services, CLI paths, and per-service OS notifications.",
+              )}
+            </p>
+          </div>
+          <div className="provider-card-list">
+            {normalizeProviders(draftSettings.providers).map((draftEntry) => {
+              const provider = draftEntry.provider;
+              const name = providerDisplayName(provider);
+              const persistedEntry = normalizeProviders(
+                persistedSettings.providers,
+              ).find((item) => item.provider === provider);
+              const discovery = providerDiscovery.find(
+                (item) => item.provider === provider,
+              );
+              const badge = providerStatusBadge(
+                draftEntry,
+                persistedEntry,
+                discovery,
+                inspectedVersions[provider],
+                language,
+              );
+              const showDetectedHint =
+                !draftEntry.enabled &&
+                Boolean(discovery?.initialScanCompleted) &&
+                Boolean(discovery?.detected) &&
+                Boolean(discovery?.compatible);
+
+              return (
+                <div className="provider-card" key={provider}>
+                  <div className="provider-card-header">
+                    <div className="provider-card-title">
+                      <h3>{name}</h3>
+                      <span className={`provider-badge tone-${badge.tone}`}>
+                        {badge.label}
+                      </span>
+                      {showDetectedHint && (
+                        <button
+                          type="button"
+                          className="provider-detected-hint"
+                          disabled={formBusy || sessionId === null}
+                          onClick={() => toggleProviderEnabled(provider, true)}
+                        >
+                          {text(
+                            language,
+                            "발견됨 · 켜기",
+                            "Detected · Turn on",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label={text(
+                          language,
+                          `${name} 사용`,
+                          `Enable ${name}`,
+                        )}
+                        checked={draftEntry.enabled}
+                        disabled={formBusy || sessionId === null}
+                        onChange={(event) =>
+                          toggleProviderEnabled(provider, event.target.checked)
+                        }
+                      />
+                      <span />
+                    </label>
+                  </div>
+
+                  <div className="provider-card-row">
+                    <div className="provider-path-copy">
+                      <span className="provider-row-label">
+                        {text(language, "실행 파일", "Executable")}
+                      </span>
+                      <span className="provider-path-value">
+                        {draftEntry.executablePath ??
+                          (discovery?.detectedPath
+                            ? text(
+                                language,
+                                `자동 탐지 (${discovery.detectedPath})`,
+                                `Auto-detect (${discovery.detectedPath})`,
+                              )
+                            : text(language, "자동 탐지", "Auto-detect"))}
+                      </span>
+                    </div>
+                    <div className="provider-path-actions">
+                      <button
+                        type="button"
+                        className="secondary-button compact-button"
+                        disabled={formBusy || sessionId === null}
+                        aria-label={text(
+                          language,
+                          `${name} 실행 파일 선택`,
+                          `Choose ${name} executable`,
+                        )}
+                        onClick={() => void chooseProviderExecutable(provider)}
+                      >
+                        {inspectingProvider === provider
+                          ? text(language, "확인 중", "Checking")
+                          : text(language, "선택", "Choose")}
+                      </button>
+                      {draftEntry.executablePath !== null && (
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          disabled={formBusy || sessionId === null}
+                          onClick={() => clearProviderExecutableDraft(provider)}
+                        >
+                          {text(
+                            language,
+                            "자동 탐지로 되돌리기",
+                            "Reset to auto-detect",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {provider === "claude_code" && (
+                    <div className="provider-card-row provider-consent-row">
+                      <div className="provider-consent-copy">
+                        <span className="provider-row-label">
+                          {text(
+                            language,
+                            "사용량 조회 동의",
+                            "Usage API consent",
+                          )}
+                        </span>
+                        <p className="provider-consent-help">
+                          {text(
+                            language,
+                            "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+                            "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
+                          )}
+                        </p>
+                      </div>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          aria-label={text(
+                            language,
+                            "Claude Code 사용량 조회 동의",
+                            "Claude Code usage API consent",
+                          )}
+                          checked={draftEntry.oauthConsent ?? false}
+                          disabled={formBusy || sessionId === null}
+                          onChange={(event) =>
+                            toggleProviderOAuthConsent(
+                              provider,
+                              event.target.checked,
+                            )
+                          }
+                        />
+                        <span />
+                      </label>
+                    </div>
+                  )}
+
+                  {provider === "claude_code" &&
+                    statusLineProfiles.length > 0 && (
+                      <div
+                        className="provider-card-row provider-statusline-section"
+                        aria-label={text(
+                          language,
+                          "Claude Code statusLine 연동",
+                          "Claude Code statusLine integration",
+                        )}
+                      >
+                        {statusLineProfiles.map((profile) => {
+                          const slBadge = statusLineBadge(
+                            profile.status,
+                            language,
+                          );
+                          const guidance = statusLineGuidance(
+                            profile,
+                            language,
+                          );
+                          const ipcWarning = ipcIssueMessage(
+                            profile.ipcIssue,
+                            language,
+                          );
+                          const displayedCommand =
+                            profile.decodedOriginalCommand ??
+                            profile.currentCommand;
+                          const isBusy =
+                            statusLineActionPending === profile.settingsPath;
+                          const canConnect =
+                            profile.status === "absent" ||
+                            profile.status === "external";
+                          const canReconnect =
+                            profile.status === "displaced" ||
+                            profile.status === "connected-stale";
+                          const canDisconnect =
+                            profile.status === "connected" ||
+                            profile.status === "connected-stale";
+
+                          return (
+                            <div
+                              className="statusline-profile"
+                              key={profile.profileId}
+                            >
+                              <div className="statusline-profile-header">
+                                <div className="statusline-profile-title">
+                                  <span className="provider-row-label">
+                                    statusLine
+                                  </span>
+                                  <span
+                                    className={`provider-badge tone-${slBadge.tone}`}
+                                  >
+                                    {slBadge.label}
+                                  </span>
+                                </div>
+                                <div className="statusline-actions">
+                                  {canConnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "connect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(
+                                        language,
+                                        "statusLine 연결",
+                                        "Connect statusLine",
+                                      )}
+                                    </button>
+                                  )}
+                                  {canReconnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "reconnect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(language, "다시 연결", "Reconnect")}
+                                    </button>
+                                  )}
+                                  {canDisconnect && (
+                                    <button
+                                      type="button"
+                                      className="secondary-button compact-button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        setPendingStatusLineAction({
+                                          action: "disconnect",
+                                          profile,
+                                        })
+                                      }
+                                    >
+                                      {text(language, "해제", "Disconnect")}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="statusline-meta">
+                                <span>
+                                  {text(
+                                    language,
+                                    "마지막 수신:",
+                                    "Last received:",
+                                  )}{" "}
+                                  {formatStatusLineReceivedAt(
+                                    profile.lastReceivedAt,
+                                    language,
+                                  )}
+                                </span>
+                                {statusLineProfiles.length > 1 && (
+                                  <span
+                                    className="statusline-path"
+                                    title={profile.settingsPath}
+                                  >
+                                    {profile.settingsPath}
+                                  </span>
+                                )}
+                              </div>
+
+                              {displayedCommand && (
+                                <div className="statusline-command-row">
+                                  <span className="statusline-command-label">
+                                    {text(
+                                      language,
+                                      "원래 명령:",
+                                      "Original command:",
+                                    )}
+                                  </span>
+                                  <code
+                                    className="statusline-command-code"
+                                    title={displayedCommand}
+                                  >
+                                    {displayedCommand}
+                                  </code>
+                                </div>
+                              )}
+
+                              {guidance && (
+                                <p className="statusline-guidance">
+                                  {guidance}
+                                </p>
+                              )}
+
+                              {ipcWarning && (
+                                <p
+                                  className="statusline-guidance"
+                                  role="status"
+                                >
+                                  {ipcWarning}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {statusLineFeedback && (
+                          <p className="statusline-feedback" role="status">
+                            {statusLineFeedback}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                  <div className="provider-card-row">
+                    <span className="provider-row-label">
+                      {text(
+                        language,
+                        "OS 경고 알림",
+                        "OS warning notifications",
+                      )}
+                    </span>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label={text(
+                          language,
+                          `${name} OS 경고 알림`,
+                          `${name} OS warning notifications`,
+                        )}
+                        checked={draftEntry.notificationsEnabled}
+                        disabled={formBusy || sessionId === null}
+                        onChange={(event) =>
+                          void toggleProviderNotifications(
+                            provider,
+                            event.target.checked,
+                          )
+                        }
+                      />
+                      <span />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
           </div>
           <p className="permission-state">
-            {text(language, "권한:", "Permission:")}{" "}
+            {text(language, "알림 권한:", "Notification permission:")}{" "}
             {permission === "checking"
               ? text(language, "확인 중", "Checking")
               : permission === "granted"
@@ -1135,6 +1954,70 @@ function SettingsApp() {
           {text(language, "저장", "Save")}
         </button>
       </footer>
+
+      {pendingStatusLineAction && (
+        <div className="confirm-backdrop">
+          <div
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="statusline-confirm-title"
+            aria-describedby="statusline-confirm-description"
+          >
+            <h2 id="statusline-confirm-title">
+              {pendingStatusLineAction.action === "disconnect"
+                ? text(
+                    language,
+                    "statusLine 연결을 해제할까요?",
+                    "Disconnect statusLine?",
+                  )
+                : pendingStatusLineAction.action === "reconnect"
+                  ? text(
+                      language,
+                      "statusLine을 다시 연결할까요?",
+                      "Reconnect statusLine?",
+                    )
+                  : text(
+                      language,
+                      "Claude statusLine을 연결할까요?",
+                      "Connect Claude statusLine?",
+                    )}
+            </h2>
+            <p id="statusline-confirm-description">
+              {pendingStatusLineAction.action === "disconnect"
+                ? text(
+                    language,
+                    `${pendingStatusLineAction.profile.settingsPath}에서 QuotaPacer 브리지를 제거하고 원래 statusLine 설정으로 되돌립니다.`,
+                    `Removes the QuotaPacer bridge from ${pendingStatusLineAction.profile.settingsPath} and restores the previous statusLine setting.`,
+                  )
+                : text(
+                    language,
+                    `~/.claude/settings.json(${pendingStatusLineAction.profile.settingsPath})의 statusLine 항목을 수정하며, 첫 수정 전 원본 백업을 QuotaPacer 앱 데이터 폴더에 저장합니다. 기존 명령이 있으면 체이닝으로 유지됩니다.`,
+                    `Modifies the statusLine entry in ~/.claude/settings.json (${pendingStatusLineAction.profile.settingsPath}) and saves a backup of the original file in QuotaPacer's app data folder before the first edit. Any existing command is preserved via chaining.`,
+                  )}
+            </p>
+            <div className="confirm-actions">
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => void executeStatusLineAction()}
+              >
+                {pendingStatusLineAction.action === "disconnect"
+                  ? text(language, "해제", "Disconnect")
+                  : text(language, "확인하고 실행", "Confirm and apply")}
+              </button>
+              <button
+                className="secondary-button"
+                type="button"
+                autoFocus
+                onClick={() => setPendingStatusLineAction(null)}
+              >
+                {text(language, "취소", "Cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {closeDialogOpen && (
         <div className="confirm-backdrop">
