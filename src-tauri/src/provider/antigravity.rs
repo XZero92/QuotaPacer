@@ -16,7 +16,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -260,8 +260,14 @@ fn effective_working_dir(preferred: &Path) -> PathBuf {
     }
 }
 
+fn build_agy_command(executable: &Path, arguments: &[&str]) -> Command {
+    let mut command = build_command(executable, arguments);
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    command
+}
+
 fn validate_cli(executable: &Path, working_dir: &Path) -> Result<CliInfo, String> {
-    let mut command = build_command(executable, &["--version"]);
+    let mut command = build_agy_command(executable, &["--version"]);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -360,7 +366,7 @@ fn run_usage_command(
     commands: &Receiver<ProviderCommand>,
 ) -> Result<CommandOutcome, std::io::Error> {
     // 셸을 거치지 않고 argv 배열을 직접 전달한다(Git Bash의 /usage 경로 변조 방지).
-    let mut command = build_command(executable, &USAGE_ARGV);
+    let mut command = build_agy_command(executable, &USAGE_ARGV);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -650,13 +656,17 @@ mod tests {
         let script = dir.join("fake-agy.mjs");
         let argv_log = dir.join("argv.log");
         let count_log = dir.join("usage-calls.log");
+        let auto_update_env_log = dir.join("auto-update-env.log");
         let argv_literal = serde_json::to_string(&argv_log.to_string_lossy()).unwrap();
         let count_literal = serde_json::to_string(&count_log.to_string_lossy()).unwrap();
+        let auto_update_env_literal =
+            serde_json::to_string(&auto_update_env_log.to_string_lossy()).unwrap();
         let version_literal = serde_json::to_string(version).unwrap();
 
         let source = format!(
             r#"import fs from "node:fs";
 const args = process.argv.slice(2);
+fs.appendFileSync({auto_update_env_literal}, (process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? "") + "\n");
 if (args.length === 1 && args[0] === "--version") {{
   console.log({version_literal});
   process.exit(0);
@@ -905,7 +915,7 @@ if (args.length !== expected.length || args.some((value, index) => value !== exp
     }
 
     #[test]
-    fn accepts_supported_cli_versions_and_verifies_exact_usage_argv() {
+    fn accepts_supported_cli_versions_and_verifies_usage_argv_and_auto_update_env() {
         for version in ["1.1.11", "agy 1.5.19"] {
             let dir = unique_test_dir("supported-version");
             let fixture = include_str!("../../fixtures/antigravity-usage.json");
@@ -927,6 +937,12 @@ if (args.length !== expected.length || args.some((value, index) => value !== exp
             assert_eq!(
                 recorded_argv.trim(),
                 r#"["-p","/usage","--output-format","json"]"#
+            );
+            let recorded_auto_update_env =
+                fs::read_to_string(dir.join("auto-update-env.log")).unwrap();
+            assert_eq!(
+                recorded_auto_update_env.lines().collect::<Vec<_>>(),
+                ["true", "true"]
             );
             let _ = fs::remove_dir_all(dir);
         }

@@ -78,7 +78,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 **서비스별로 사용량을 얻는 방식**
 
 - **Codex:** 인증 토큰과 계정 이메일을 읽지 않습니다. 사용자가 로그인한 Codex CLI의 app-server 인터페이스만 사용합니다.
-- **Antigravity:** 토큰을 읽지 않습니다. `agy -p "/usage" --output-format json`이 돌려주는 사용량만 사용합니다. 이 조회는 대화를 시작하거나 quota를 쓰지 않습니다.
+- **Antigravity:** 토큰을 읽지 않습니다. `agy -p "/usage" --output-format json`이 돌려주는 사용량만 사용합니다. 이 조회는 대화를 시작하거나 quota를 쓰지 않습니다. QuotaPacer는 조회 중 자동 업데이트 확인을 끄며, `agy`를 직접 실행하면 평소처럼 업데이트를 확인합니다.
 - **Claude Code:** 사용자가 **사용량 조회 동의**를 켠 경우에만 동작합니다. 로컬 Claude 로그인 토큰(`~/.claude/.credentials.json`, macOS는 Keychain)을 **조회할 때마다 읽어 Anthropic 사용량 API에만** 보냅니다.
   - 토큰을 저장하거나 로그에 남기지 않습니다.
   - 토큰 갱신은 Claude CLI에 맡기고, 앱이 직접 갱신하지 않습니다.

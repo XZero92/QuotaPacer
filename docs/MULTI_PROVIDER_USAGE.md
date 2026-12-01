@@ -105,6 +105,7 @@ OAuth는 `utilization`, statusLine은 `used_percentage`로 같은 값을 다르�
 ### 2.3 Antigravity — `/usage`
 
 - `agy -p "/usage" --output-format json` 단발 실행, 90~180초 폴링, 단일 inflight 락, 타임아웃(참고: Phase 0에서 PowerShell 기준 ~3.3초, 내부 language_server 부팅 포함).
+- Windows에서 자동 업데이트 확인 프로세스가 `agy --version`을 새 콘솔로 실행하면서 터미널 창이 잠깐 나타났다. QuotaPacer는 버전 확인과 `/usage`를 실행하는 자식 프로세스에 `AGY_CLI_DISABLE_AUTO_UPDATE=true`를 설정한다. 사용자가 직접 실행한 `agy`는 평소처럼 업데이트를 확인한다.
 - 정상 호출은 `num_turns: 0`, `total_tokens: 0`으로 **에이전트 턴·quota를 소모하지 않는다**(changelog 1.1.11 명시, Phase 0 재확인).
 - **주의**: `/usage` 인자를 POSIX 경로변환 셸(Git Bash/MSYS2)에 통과시키면 `C:/Program Files/Git/usage`로 변조되어 agy가 이를 프롬프트로 받아 실제 턴(~18k 토큰)을 소모한다. Tauri Rust `Command`는 argv 배열을 직접 전달하므로 안전하며, **셸을 거치지 않고 인자를 리터럴로 전달**해야 한다.
 
