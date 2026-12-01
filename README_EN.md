@@ -78,7 +78,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 **How each service's usage is obtained**
 
 - **Codex:** the app does not read authentication tokens or account email addresses. It uses only the app-server interface of the Codex CLI you signed in to.
-- **Antigravity:** the app does not read tokens. It uses only the usage returned by `agy -p "/usage" --output-format json`, which starts no conversation and spends no quota.
+- **Antigravity:** the app does not read tokens. It uses only the usage returned by `agy -p "/usage" --output-format json`, which starts no conversation and spends no quota. QuotaPacer disables automatic update checks during lookups, and `agy` checks for updates as usual when you run it directly.
 - **Claude Code:** works only after you turn on **Usage lookup consent**. The app then **reads the local Claude sign-in token** (`~/.claude/.credentials.json`, or the Keychain on macOS) **for each query and sends it only to Anthropic's usage API**.
   - The token is never stored or logged.
   - Token refresh is left to the Claude CLI; the app never refreshes it.
