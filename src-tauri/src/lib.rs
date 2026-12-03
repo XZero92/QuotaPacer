@@ -103,6 +103,8 @@ struct ProviderDiscoveryInfo {
     connection: ConnectionState,
     issue_code: Option<UsageIssueCode>,
     error_message: Option<String>,
+    available_scopes: Vec<String>,
+    has_base_windows: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -667,6 +669,7 @@ fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
         .map(|provider| {
             let saved = state.settings.provider(provider);
             let live = usage.provider(provider);
+            let scope_info = state.usage.provider_scope_info(provider);
             let explicit = saved.executable_path.as_deref().map(PathBuf::from);
             let probe = state.usage.inspect_cli(provider, explicit);
             let (detected, compatible, version, detected_path) = match probe {
@@ -685,6 +688,8 @@ fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
                     .unwrap_or(ConnectionState::Disabled),
                 issue_code: live.and_then(|entry| entry.issue_code),
                 error_message: live.and_then(|entry| entry.error_message.clone()),
+                available_scopes: scope_info.available_scopes,
+                has_base_windows: scope_info.has_base_windows,
             }
         })
         .collect()
@@ -896,6 +901,7 @@ fn save_editable_settings(
 
     let mut changed_notification_providers = Vec::new();
     let mut providers_changed = false;
+    let mut hidden_scopes_changed = false;
     for (provider, previous) in previous_providers {
         let current = state.settings.provider(provider);
         if previous.enabled != current.enabled
@@ -905,9 +911,17 @@ fn save_editable_settings(
             providers_changed = true;
             state.usage.config_changed(provider);
         }
-        if previous.notifications_enabled != current.notifications_enabled {
+        if previous.hidden_scopes != current.hidden_scopes {
+            hidden_scopes_changed = true;
+            changed_notification_providers.push(provider);
+        } else if previous.notifications_enabled != current.notifications_enabled {
             changed_notification_providers.push(provider);
         }
+    }
+    if hidden_scopes_changed {
+        state
+            .usage
+            .set_hidden_scopes(state.settings.hidden_scopes_map());
     }
 
     state.pace.settings_changed(

@@ -1,5 +1,6 @@
 use crate::usage::ProviderId;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,8 @@ pub struct EditableProviderSettings {
     pub notifications_enabled: bool,
     #[serde(default)]
     pub oauth_consent: bool,
+    #[serde(default)]
+    pub hidden_scopes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -138,6 +141,8 @@ pub struct ProviderSettings {
     pub notifications_enabled: bool,
     #[serde(default)]
     pub oauth_consent: bool,
+    #[serde(default)]
+    pub hidden_scopes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -351,6 +356,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
                 initial_scan_completed: true,
                 notifications_enabled: raw.pace.os_notifications_enabled,
                 oauth_consent: false,
+                hidden_scopes: Vec::new(),
             };
         } else {
             providers.codex = ProviderSettings {
@@ -359,6 +365,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
                 initial_scan_completed: false,
                 notifications_enabled: raw.pace.os_notifications_enabled,
                 oauth_consent: false,
+                hidden_scopes: Vec::new(),
             };
         }
         providers.claude_code = ProviderSettings {
@@ -367,6 +374,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
             initial_scan_completed: false,
             notifications_enabled: false,
             oauth_consent: false,
+            hidden_scopes: Vec::new(),
         };
         providers.antigravity = ProviderSettings {
             enabled: false,
@@ -374,6 +382,7 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
             initial_scan_completed: false,
             notifications_enabled: false,
             oauth_consent: false,
+            hidden_scopes: Vec::new(),
         };
         true
     } else if version < 3 {
@@ -389,6 +398,11 @@ fn parse_and_migrate_settings(contents: &str) -> Result<(AppSettings, bool), ser
         // v4 -> v5: handled below (display set replaces displayProvider/largeProviderFilter).
         version < SETTINGS_SCHEMA_VERSION
     };
+
+    for provider in ProviderId::REGISTERED {
+        let entry = providers.get_mut(provider);
+        entry.hidden_scopes = normalize_hidden_scopes(&entry.hidden_scopes);
+    }
 
     let parsed_display_providers = raw.display_providers.map(|values| {
         values
@@ -468,6 +482,23 @@ impl SettingsStore {
         self.value
             .lock()
             .map(|value| value.providers.get(provider).clone())
+            .unwrap_or_default()
+    }
+
+    pub fn hidden_scopes_map(&self) -> HashMap<ProviderId, Vec<String>> {
+        self.value
+            .lock()
+            .map(|value| {
+                ProviderId::REGISTERED
+                    .into_iter()
+                    .map(|provider| {
+                        (
+                            provider,
+                            normalize_hidden_scopes(&value.providers.get(provider).hidden_scopes),
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -687,6 +718,7 @@ impl SettingsStore {
                 normalize_executable_path(provider_draft.executable_path.clone());
             target.notifications_enabled = provider_draft.notifications_enabled;
             target.oauth_consent = provider_draft.oauth_consent;
+            target.hidden_scopes = normalize_hidden_scopes(&provider_draft.hidden_scopes);
         }
         self.save_locked(&next)?;
         let saved = editable_from_app(&next);
@@ -729,12 +761,29 @@ fn editable_from_app(app: &AppSettings) -> EditableSettings {
                     executable_path: entry.executable_path.clone(),
                     notifications_enabled: entry.notifications_enabled,
                     oauth_consent: entry.oauth_consent,
+                    hidden_scopes: normalize_hidden_scopes(&entry.hidden_scopes),
                 }
             })
             .collect(),
         overlay_opacity: app.overlay_opacity,
         language: app.language,
     }
+}
+
+pub fn normalize_hidden_scopes(scopes: &[String]) -> Vec<String> {
+    let mut normalized = scopes
+        .iter()
+        .map(|scope| scope.trim())
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    normalized.sort_by(|left, right| {
+        left.to_ascii_lowercase()
+            .cmp(&right.to_ascii_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+    normalized.dedup();
+    normalized
 }
 
 fn normalize_executable_path(path: Option<String>) -> Option<String> {
@@ -1000,6 +1049,7 @@ mod tests {
                     initial_scan_completed: true,
                     notifications_enabled: false,
                     oauth_consent: false,
+                    hidden_scopes: Vec::new(),
                 },
                 ..ProvidersSettings::default()
             },
@@ -1023,6 +1073,7 @@ mod tests {
                     executable_path: Some("custom-codex".to_string()),
                     notifications_enabled: true,
                     oauth_consent: false,
+                    hidden_scopes: Vec::new(),
                 },
                 EditableProviderSettings {
                     provider: ProviderId::ClaudeCode,
@@ -1030,6 +1081,7 @@ mod tests {
                     executable_path: Some("custom-claude".to_string()),
                     notifications_enabled: false,
                     oauth_consent: true,
+                    hidden_scopes: Vec::new(),
                 },
                 EditableProviderSettings {
                     provider: ProviderId::Antigravity,
@@ -1037,6 +1089,7 @@ mod tests {
                     executable_path: Some("custom-agy".to_string()),
                     notifications_enabled: true,
                     oauth_consent: false,
+                    hidden_scopes: vec!["Claude and GPT models".to_string()],
                 },
             ],
             overlay_opacity: 65,
@@ -1103,6 +1156,7 @@ mod tests {
                     executable_path: Some("bad-codex".to_string()),
                     notifications_enabled: true,
                     oauth_consent: false,
+                    hidden_scopes: Vec::new(),
                 },
                 EditableProviderSettings {
                     provider: ProviderId::ClaudeCode,
@@ -1110,6 +1164,7 @@ mod tests {
                     executable_path: None,
                     notifications_enabled: false,
                     oauth_consent: true,
+                    hidden_scopes: Vec::new(),
                 },
                 EditableProviderSettings {
                     provider: ProviderId::Antigravity,
@@ -1117,6 +1172,7 @@ mod tests {
                     executable_path: None,
                     notifications_enabled: false,
                     oauth_consent: false,
+                    hidden_scopes: Vec::new(),
                 },
             ],
             overlay_opacity: 65,
@@ -1469,6 +1525,60 @@ mod tests {
             !reloaded_again
                 .provider(ProviderId::ClaudeCode)
                 .oauth_consent
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn hidden_scopes_normalize_persist_and_default_cleanly_on_v5_load() {
+        let (parsed, migrated) = parse_and_migrate_settings(
+            r#"{
+                "schemaVersion": 5,
+                "providers": {
+                    "antigravity": {
+                        "enabled": true,
+                        "hiddenScopes": [" Claude and GPT models ", "", "claude and gpt models", "Claude and GPT models"]
+                    }
+                },
+                "displayProviders": ["antigravity"]
+            }"#,
+        )
+        .unwrap();
+        assert!(!migrated);
+        assert!(parsed.providers.codex.hidden_scopes.is_empty());
+        assert_eq!(
+            parsed.providers.antigravity.hidden_scopes,
+            vec![
+                "Claude and GPT models".to_string(),
+                "claude and gpt models".to_string()
+            ]
+        );
+
+        let path = unique_test_path("hidden-scopes");
+        let store = SettingsStore::load(path.clone());
+        let mut editable = store.editable_settings();
+        editable
+            .providers
+            .iter_mut()
+            .find(|entry| entry.provider == ProviderId::Antigravity)
+            .unwrap()
+            .hidden_scopes = vec![
+            "  Claude and GPT models ".to_string(),
+            "Claude and GPT models".to_string(),
+            "".to_string(),
+        ];
+        let saved = store.set_editable_settings(editable).unwrap();
+        let agy = saved
+            .providers
+            .iter()
+            .find(|entry| entry.provider == ProviderId::Antigravity)
+            .unwrap();
+        assert_eq!(agy.hidden_scopes, vec!["Claude and GPT models".to_string()]);
+
+        let reloaded = SettingsStore::load(path.clone());
+        assert_eq!(
+            reloaded.hidden_scopes_map()[&ProviderId::Antigravity],
+            vec!["Claude and GPT models".to_string()]
         );
         let _ = std::fs::remove_file(path);
     }

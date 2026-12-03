@@ -9,8 +9,8 @@ use crate::provider::{
 use crate::settings::SettingsStore;
 use crate::statusline::StatusLineManager;
 use crate::usage::{
-    project_overlay_layout, ConnectionState, ProviderId, ProviderUsageState, UsageIssueCode,
-    UsageViewState,
+    collect_provider_scope_info, filter_provider_state, project_overlay_layout, ConnectionState,
+    ProviderId, ProviderScopeInfo, ProviderUsageState, UsageIssueCode, UsageViewState,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ pub struct UsageAggregator {
     order: Vec<ProviderId>,
     slots: HashMap<ProviderId, ProviderSlot>,
     display_providers: Vec<ProviderId>,
+    hidden_scopes: HashMap<ProviderId, Vec<String>>,
 }
 
 impl UsageAggregator {
@@ -57,6 +58,7 @@ impl UsageAggregator {
             order,
             slots,
             display_providers,
+            hidden_scopes: HashMap::new(),
         }
     }
 
@@ -64,6 +66,26 @@ impl UsageAggregator {
         self.display_providers = display_providers;
         self.revision = self.revision.saturating_add(1);
         self.snapshot()
+    }
+
+    pub fn set_hidden_scopes(
+        &mut self,
+        hidden_scopes: HashMap<ProviderId, Vec<String>>,
+    ) -> UsageViewState {
+        self.hidden_scopes = hidden_scopes;
+        self.revision = self.revision.saturating_add(1);
+        self.snapshot()
+    }
+
+    pub fn scope_catalog(&self) -> HashMap<ProviderId, ProviderScopeInfo> {
+        self.order
+            .iter()
+            .filter_map(|id| {
+                self.slots
+                    .get(id)
+                    .map(|slot| (*id, collect_provider_scope_info(&slot.state.windows)))
+            })
+            .collect()
     }
 
     pub fn activate_generation(&mut self, provider: ProviderId, enabled: bool) -> u64 {
@@ -163,7 +185,11 @@ impl UsageAggregator {
         let providers: Vec<ProviderUsageState> = self
             .order
             .iter()
-            .filter_map(|id| self.slots.get(id).map(|slot| slot.state.clone()))
+            .filter_map(|id| {
+                let slot = self.slots.get(id)?;
+                let hidden = self.hidden_scopes.get(id).map(Vec::as_slice).unwrap_or(&[]);
+                Some(filter_provider_state(&slot.state, hidden))
+            })
             .collect();
         let layout = project_overlay_layout(&providers, &self.display_providers);
         UsageViewState {
@@ -177,6 +203,7 @@ impl UsageAggregator {
 #[derive(Clone)]
 pub struct UsageService {
     state: Arc<Mutex<UsageViewState>>,
+    scope_catalog: Arc<Mutex<HashMap<ProviderId, ProviderScopeInfo>>>,
     events: Sender<AggregatorEvent>,
     adapters: Arc<HashMap<ProviderId, Arc<dyn ProviderAdapter>>>,
 }
@@ -185,6 +212,7 @@ enum ServiceCommand {
     Refresh,
     ConfigChanged(ProviderId),
     DisplayProvidersChanged(Vec<ProviderId>),
+    HiddenScopesChanged(HashMap<ProviderId, Vec<String>>),
     Shutdown,
 }
 
@@ -214,12 +242,14 @@ impl UsageService {
         let (events, receiver) = mpsc::channel();
         let core = AggregatorCore::new(settings, adapters.clone(), events.clone());
         let state = Arc::new(Mutex::new(core.snapshot()));
+        let scope_catalog = Arc::new(Mutex::new(core.scope_catalog()));
 
         let runtime = AggregatorRuntime {
             app,
             pace,
             core,
             shared_state: state.clone(),
+            shared_scope_catalog: scope_catalog.clone(),
         };
 
         thread::Builder::new()
@@ -229,6 +259,7 @@ impl UsageService {
 
         Self {
             state,
+            scope_catalog,
             events,
             adapters,
         }
@@ -280,9 +311,23 @@ impl UsageService {
             )));
     }
 
+    pub fn provider_scope_info(&self, provider: ProviderId) -> ProviderScopeInfo {
+        self.scope_catalog
+            .lock()
+            .ok()
+            .and_then(|catalog| catalog.get(&provider).cloned())
+            .unwrap_or_default()
+    }
+
     pub fn set_display_providers(&self, display_providers: Vec<ProviderId>) {
         let _ = self.events.send(AggregatorEvent::Command(
             ServiceCommand::DisplayProvidersChanged(display_providers),
+        ));
+    }
+
+    pub fn set_hidden_scopes(&self, hidden_scopes: HashMap<ProviderId, Vec<String>>) {
+        let _ = self.events.send(AggregatorEvent::Command(
+            ServiceCommand::HiddenScopesChanged(hidden_scopes),
         ));
     }
 
@@ -318,6 +363,7 @@ impl AggregatorCore {
             })
             .collect::<Vec<_>>();
         let mut aggregator = UsageAggregator::new(initial_providers, settings.display_providers());
+        aggregator.hidden_scopes = settings.hidden_scopes_map();
         let claude_entry = settings.provider(ProviderId::ClaudeCode);
         if claude_entry.enabled && !claude_entry.oauth_consent {
             aggregator.activate_consent_required(ProviderId::ClaudeCode);
@@ -333,6 +379,10 @@ impl AggregatorCore {
 
     fn snapshot(&self) -> UsageViewState {
         self.aggregator.snapshot()
+    }
+
+    fn scope_catalog(&self) -> HashMap<ProviderId, ProviderScopeInfo> {
+        self.aggregator.scope_catalog()
     }
 
     fn run_initial_scans(&mut self) -> Vec<UsageViewState> {
@@ -361,6 +411,7 @@ impl AggregatorCore {
         let enabled = entry.enabled;
         // Enabling a provider may add it to the saved display set.
         self.aggregator.display_providers = self.settings.display_providers();
+        self.aggregator.hidden_scopes = self.settings.hidden_scopes_map();
         let generation = if provider == ProviderId::ClaudeCode && enabled && !entry.oauth_consent {
             // Keep ConsentRequired state while spawning Claude's IPC-only statusLine listener
             // (ClaudeAdapter never touches credentials when `oauth_consent == false`).
@@ -413,6 +464,13 @@ impl AggregatorCore {
         self.aggregator.set_display_providers(display_providers)
     }
 
+    fn handle_hidden_scopes_changed(
+        &mut self,
+        hidden_scopes: HashMap<ProviderId, Vec<String>>,
+    ) -> UsageViewState {
+        self.aggregator.set_hidden_scopes(hidden_scopes)
+    }
+
     fn handle_shutdown(&mut self) {
         for worker in self.workers.values() {
             let _ = worker.send(ProviderCommand::Shutdown);
@@ -430,6 +488,7 @@ struct AggregatorRuntime {
     pace: PaceService,
     core: AggregatorCore,
     shared_state: Arc<Mutex<UsageViewState>>,
+    shared_scope_catalog: Arc<Mutex<HashMap<ProviderId, ProviderScopeInfo>>>,
 }
 
 impl AggregatorRuntime {
@@ -453,6 +512,11 @@ impl AggregatorRuntime {
                     let next_state = self.core.handle_display_providers_changed(providers);
                     self.publish(next_state);
                 }
+                AggregatorEvent::Command(ServiceCommand::HiddenScopesChanged(hidden_scopes)) => {
+                    let next_state = self.core.handle_hidden_scopes_changed(hidden_scopes);
+                    self.pace.recompute(&next_state);
+                    self.publish(next_state);
+                }
                 AggregatorEvent::Command(ServiceCommand::Shutdown) => {
                     self.core.handle_shutdown();
                     break;
@@ -474,6 +538,9 @@ impl AggregatorRuntime {
     fn publish(&self, next_state: UsageViewState) {
         if let Ok(mut shared) = self.shared_state.lock() {
             *shared = next_state.clone();
+        }
+        if let Ok(mut catalog) = self.shared_scope_catalog.lock() {
+            *catalog = self.core.scope_catalog();
         }
         crate::sync_provider_menus(&self.app, &next_state);
         let _ = self.app.emit("usage://view-changed", next_state);
@@ -1196,5 +1263,85 @@ mod tests {
 
         core.handle_shutdown();
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn hidden_scopes_filter_snapshot_and_preserve_raw_scope_catalog() {
+        let mut aggregator = UsageAggregator::new(
+            vec![(ProviderId::Antigravity, true)],
+            ProviderId::REGISTERED.to_vec(),
+        );
+        let gen = aggregator.activate_generation(ProviderId::Antigravity, true);
+        let gemini = UsageWindow {
+            id: namespaced_window_id(ProviderId::Antigravity, "gemini-5h"),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Gemini Models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(20.0),
+            remaining_percent: Some(80.0),
+            window_duration_mins: Some(300),
+            resets_at: Some(2_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_000_000),
+        };
+        let third_party = UsageWindow {
+            id: namespaced_window_id(ProviderId::Antigravity, "3p-5h"),
+            provider: ProviderId::Antigravity,
+            scope: ScopeKind::ModelGroup,
+            scope_label: Some("Claude and GPT models".to_string()),
+            role: UsageWindowRole::Regular,
+            used_percent: Some(90.0),
+            remaining_percent: Some(10.0),
+            window_duration_mins: Some(300),
+            resets_at: Some(2_000_000),
+            freshness: Freshness::Confirmed,
+            observed_at: Some(1_000_000),
+        };
+        let initial = aggregator
+            .apply_update(ProviderUpdate {
+                provider: ProviderId::Antigravity,
+                config_generation: gen,
+                revision: 1,
+                kind: ProviderUpdateKind::Snapshot {
+                    windows: vec![third_party.clone(), gemini.clone()],
+                    fallback_active: false,
+                    extra_usage: None,
+                    featured_window_id: Some(third_party.id.clone()),
+                    observed_at: 1_000_000,
+                    warning_code: None,
+                    warning: None,
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            initial
+                .provider(ProviderId::Antigravity)
+                .unwrap()
+                .windows
+                .len(),
+            2
+        );
+
+        let mut hidden = HashMap::new();
+        hidden.insert(
+            ProviderId::Antigravity,
+            vec!["Claude and GPT models".to_string()],
+        );
+        let filtered = aggregator.set_hidden_scopes(hidden);
+        assert!(filtered.revision > initial.revision);
+        let agy = filtered.provider(ProviderId::Antigravity).unwrap();
+        assert_eq!(agy.windows.len(), 1);
+        assert_eq!(agy.windows[0].id, gemini.id);
+
+        // Raw catalog keeps both observed groups so Settings can still unhide Claude & GPT.
+        let catalog = aggregator.scope_catalog();
+        assert_eq!(
+            catalog[&ProviderId::Antigravity].available_scopes,
+            vec![
+                "Claude and GPT models".to_string(),
+                "Gemini Models".to_string()
+            ]
+        );
     }
 }

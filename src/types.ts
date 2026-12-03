@@ -224,6 +224,7 @@ export interface EditableProviderSettings {
   executablePath: string | null;
   notificationsEnabled: boolean;
   oauthConsent?: boolean;
+  hiddenScopes?: string[];
 }
 
 export interface EditableSettings {
@@ -243,6 +244,8 @@ export interface ProviderDiscoveryInfo {
   connection: ConnectionState;
   issueCode: UsageIssueCode | null;
   errorMessage: string | null;
+  availableScopes?: string[];
+  hasBaseWindows?: boolean;
 }
 
 export interface SettingsSession {

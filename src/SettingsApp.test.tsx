@@ -52,6 +52,7 @@ const savedSettings: EditableSettings = {
       executablePath: null,
       notificationsEnabled: false,
       oauthConsent: false,
+      hiddenScopes: [],
     },
     {
       provider: "claude_code",
@@ -59,6 +60,7 @@ const savedSettings: EditableSettings = {
       executablePath: null,
       notificationsEnabled: false,
       oauthConsent: false,
+      hiddenScopes: [],
     },
     {
       provider: "antigravity",
@@ -66,6 +68,7 @@ const savedSettings: EditableSettings = {
       executablePath: null,
       notificationsEnabled: false,
       oauthConsent: false,
+      hiddenScopes: [],
     },
   ],
   overlayOpacity: 100,
@@ -850,6 +853,7 @@ describe("설정 창", () => {
               executablePath: "C:\\custom\\codex.cmd",
               notificationsEnabled: false,
               oauthConsent: false,
+              hiddenScopes: [],
             },
             {
               provider: "claude_code",
@@ -857,6 +861,7 @@ describe("설정 창", () => {
               executablePath: null,
               notificationsEnabled: false,
               oauthConsent: false,
+              hiddenScopes: [],
             },
             {
               provider: "antigravity",
@@ -864,6 +869,7 @@ describe("설정 창", () => {
               executablePath: null,
               notificationsEnabled: false,
               oauthConsent: false,
+              hiddenScopes: [],
             },
           ],
         }),
@@ -1257,5 +1263,184 @@ describe("설정 창", () => {
         /socket directory is not owned by the current user/,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("Antigravity 모델 그룹 숨김을 초안·저장 흐름으로 처리하고 마지막 1개는 보호한다", async () => {
+    const agyEnabledSettings: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "antigravity" ? { ...entry, enabled: true } : entry,
+      ),
+    };
+    const discoveryWithScopes: ProviderDiscoveryInfo[] = [
+      defaultDiscovery[0],
+      defaultDiscovery[1],
+      {
+        ...defaultDiscovery[2],
+        detected: true,
+        compatible: true,
+        connection: "ready",
+        availableScopes: ["Claude and GPT models", "Gemini Models"],
+        hasBaseWindows: false,
+      },
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: agyEnabledSettings,
+            launchAtLogin: false,
+            providerDiscovery: discoveryWithScopes,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: discoveryWithScopes,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+
+    await renderLoadedSettings();
+
+    // Codex without extra scopes does not render the model visibility section.
+    const codexCard = screen
+      .getByRole("heading", { name: "Codex" })
+      .closest(".provider-card") as HTMLElement;
+    expect(
+      within(codexCard).queryByText("표시할 모델"),
+    ).not.toBeInTheDocument();
+
+    const agyCard = screen
+      .getByRole("heading", { name: "Antigravity" })
+      .closest(".provider-card") as HTMLElement;
+    const claudeGpt = within(agyCard).getByLabelText(
+      "Antigravity Claude & GPT 표시",
+    );
+    const gemini = within(agyCard).getByLabelText("Antigravity Gemini 표시");
+    expect(claudeGpt).toBeChecked();
+    expect(gemini).toBeChecked();
+    expect(gemini).toBeEnabled();
+
+    // Unchecking Claude & GPT locks Gemini as the last remaining model group.
+    fireEvent.click(claudeGpt);
+    expect(claudeGpt).not.toBeChecked();
+    expect(gemini).toBeDisabled();
+    expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("save_editable_settings", {
+        sessionId: 1,
+        settings: expect.objectContaining({
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              provider: "antigravity",
+              hiddenScopes: ["Claude and GPT models"],
+            }),
+          ]),
+        }),
+        launchAtLogin: false,
+      }),
+    );
+  });
+
+  it("기본 계정 창이 있는 서비스는 단일 모델도 숨길 수 있고, 미관측 숨김 항목은 복원할 수 있다", async () => {
+    const withSavedHidden: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "claude_code"
+          ? { ...entry, enabled: true, oauthConsent: true }
+          : entry.provider === "antigravity"
+            ? { ...entry, hiddenScopes: ["Claude and GPT models"] }
+            : entry,
+      ),
+    };
+    const discovery: ProviderDiscoveryInfo[] = [
+      defaultDiscovery[0],
+      {
+        ...defaultDiscovery[1],
+        detected: true,
+        compatible: true,
+        connection: "ready",
+        availableScopes: ["Sonnet"],
+        hasBaseWindows: true,
+      },
+      {
+        ...defaultDiscovery[2],
+        availableScopes: [],
+        hasBaseWindows: false,
+      },
+    ];
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "begin_settings_session") {
+          return Promise.resolve({
+            sessionId: 1,
+            settings: withSavedHidden,
+            launchAtLogin: false,
+            providerDiscovery: discovery,
+          });
+        }
+        if (command === "save_editable_settings") {
+          return Promise.resolve({
+            sessionId: 2,
+            settings: args?.settings,
+            launchAtLogin: args?.launchAtLogin,
+            providerDiscovery: discovery,
+          });
+        }
+        return Promise.resolve();
+      },
+    );
+
+    await renderLoadedSettings();
+
+    // Claude Code has base windows, so even 1 observed model ("Sonnet") can be hidden.
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    const sonnet = within(claudeCard).getByLabelText("Claude Code Sonnet 표시");
+    expect(sonnet).toBeChecked();
+    expect(sonnet).toBeEnabled();
+    fireEvent.click(sonnet);
+    expect(sonnet).not.toBeChecked();
+
+    // Antigravity is currently unobserved, but previously saved hidden scope is shown for unhiding.
+    const agyCard = screen
+      .getByRole("heading", { name: "Antigravity" })
+      .closest(".provider-card") as HTMLElement;
+    const agyHidden = within(agyCard).getByLabelText(
+      "Antigravity Claude & GPT 표시",
+    );
+    expect(agyHidden).not.toBeChecked();
+    expect(within(agyCard).getByText("미관측")).toBeInTheDocument();
+    fireEvent.click(agyHidden);
+    expect(agyHidden).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("save_editable_settings", {
+        sessionId: 1,
+        settings: expect.objectContaining({
+          providers: expect.arrayContaining([
+            expect.objectContaining({
+              provider: "claude_code",
+              hiddenScopes: ["Sonnet"],
+            }),
+            expect.objectContaining({
+              provider: "antigravity",
+              hiddenScopes: [],
+            }),
+          ]),
+        }),
+        launchAtLogin: false,
+      }),
+    );
   });
 });
