@@ -21,6 +21,7 @@ import {
   type PaceViewState,
   type ProviderId,
   type ProviderUsageState,
+  type SettingsSection,
   type UsageViewState,
 } from "./types";
 import { DEFAULT_LANGUAGE, isLanguage, LanguageProvider, text } from "./i18n";
@@ -38,7 +39,11 @@ import {
   type OverlaySize,
   overlayDimensions,
   OverlaySurface,
+  peekableWindowIds,
 } from "./Overlay";
+import { LANE_PEEK_HEIGHT } from "./LanePeek";
+import "./base.css";
+import "./atoms.css";
 import "./App.css";
 
 const INITIAL_PACE_STATE: PaceViewState = {
@@ -76,6 +81,7 @@ function App() {
   const [usage, setUsage] = useState<UsageViewState>(INITIAL_USAGE_STATE);
   const [pace, setPace] = useState<PaceViewState>(INITIAL_PACE_STATE);
   const [sizeMode, setSizeMode] = useState<OverlaySize>("middle");
+  const [peekWindowId, setPeekWindowId] = useState<string | null>(null);
   const [savedDisplayProviders, setSavedDisplayProviders] = useState<
     ProviderId[]
   >([...REGISTERED_PROVIDERS]);
@@ -270,7 +276,10 @@ function App() {
   const actions = useMemo<OverlayActions>(
     () => ({
       openSettings: () => void invoke("show_pace_settings"),
-      openPaceDetail: () => void invoke("show_pace_detail"),
+      openSettingsSection: (section: SettingsSection) =>
+        void invoke("show_pace_settings", { section }),
+      togglePeek: (windowId: string) =>
+        setPeekWindowId((current) => (current === windowId ? null : windowId)),
       openMenu: (position: OverlayMenuPosition) =>
         void invoke("show_overlay_context_menu", { position }),
       toggleProvider,
@@ -366,6 +375,7 @@ function App() {
       }),
       listen<OverlaySize>("ui://overlay-size-changed", (event) => {
         if (isOverlaySize(event.payload)) {
+          setPeekWindowId(null);
           setSizeMode(event.payload);
           setSizeReady(true);
         }
@@ -398,12 +408,43 @@ function App() {
     document.documentElement.lang = language;
   }, [language]);
 
-  const dimensions = overlayDimensions(sizeMode, usage);
-  const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}`;
+  // The quick peek only exists on a Large lane that is still shown.
+  const activePeek =
+    sizeMode === "large" &&
+    peekWindowId !== null &&
+    peekableWindowIds(usage).has(peekWindowId)
+      ? peekWindowId
+      : null;
+  const peekExtra = activePeek ? LANE_PEEK_HEIGHT : 0;
+
+  useEffect(() => {
+    if (!activePeek) return;
+    const close = () => setPeekWindowId(null);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [activePeek]);
+
+  const dimensions = overlayDimensions(sizeMode, usage, peekExtra);
+  const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}:${peekExtra}`;
   useEffect(() => {
     if (!sizeReady) return;
-    void invoke("set_overlay_layout", { size: sizeMode });
-  }, [layoutKey, sizeMode, sizeReady]);
+    void invoke(
+      "set_overlay_layout",
+      peekExtra > 0
+        ? { size: sizeMode, extraHeight: peekExtra }
+        : { size: sizeMode },
+    );
+  }, [layoutKey, peekExtra, sizeMode, sizeReady]);
+  // A peek is read up close: show it opaque unless opacity is being previewed.
+  const effectiveOpacity =
+    activePeek && appearancePhase !== "preview" ? 100 : opacity;
 
   return (
     <LanguageProvider language={language}>
@@ -413,7 +454,7 @@ function App() {
         }`}
         style={
           {
-            "--overlay-opacity": opacity / 100,
+            "--overlay-opacity": effectiveOpacity / 100,
             "--overlay-width": `${dimensions.width}px`,
             "--overlay-height": `${dimensions.height}px`,
           } as CSSProperties
@@ -429,6 +470,7 @@ function App() {
           savedDisplayProviders={savedDisplayProviders}
           togglePending={togglePending}
           actions={actions}
+          peekWindowId={activePeek}
         />
       </main>
     </LanguageProvider>

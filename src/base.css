@@ -1,0 +1,127 @@
+/* ==================================================================
+   QuotaPacer — shared base for every window (overlay, aux window,
+   browser previews). Imported once per entry so a lazily loaded window
+   never renders without tokens, font, box model or root sizing.
+   ================================================================== */
+
+:root {
+  /* Surfaces: a cool graphite, slightly lifted from pure black so the
+     overlay reads as a calm instrument panel on any wallpaper. */
+  --surface: #121419;
+  --surface-2: #181b21;
+  --surface-3: #20242c;
+  --hairline: rgb(255 255 255 / 7%);
+  --hairline-strong: rgb(255 255 255 / 12%);
+
+  --text-1: #f2f4f7;
+  --text-2: #a9b0ba;
+  --text-3: #727a86;
+
+  /* Pace semantics */
+  --safe: #5fe0a6;
+  --safe-strong: #3fbf86;
+  --safe-soft: rgb(95 224 166 / 24%);
+  --safe-tint: rgb(95 224 166 / 14%);
+  --warn: #f2c14e;
+  --warn-soft: rgb(242 193 78 / 16%);
+  --borrow-1: #e7c35a;
+  --borrow-2: #f2a14f;
+  --borrow-3: #ec7b45;
+  --danger: #ff6b6e;
+  --danger-soft: rgb(255 107 110 / 16%);
+  --track: #272b33;
+  --plan: #eef1f6;
+  --focus: rgb(95 224 166 / 70%);
+
+  /* Aux window cards and controls (settings sections, pace cards) */
+  --card: rgb(255 255 255 / 3.5%);
+  --card-border: rgb(255 255 255 / 8%);
+  --control: #1d2128;
+  --control-hover: #262b33;
+  --control-border: #363c46;
+  --control-border-hover: #4b5360;
+
+  /* Provider marks are single-colour (currentColor): bright when shown,
+     muted when hidden, dimmed when stale. Never a brand tint. */
+  --icon-on: var(--text-1);
+  --icon-off: var(--text-3);
+
+  --radius-card: 14px;
+  --radius-small: 15px;
+  --radius-control: 8px;
+
+  font-family:
+    "Pretendard Variable",
+    Pretendard,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    "Apple SD Gothic Neo",
+    "Noto Sans KR",
+    "Malgun Gothic",
+    sans-serif;
+  color: var(--text-1);
+  background: transparent;
+  font-synthesis: none;
+  font-variant-numeric: tabular-nums;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Dark 8px scroll region shared by the aux window tabs. Only the
+   ::-webkit-scrollbar rules are used: Chromium (WebView2) ignores them as
+   soon as the standard scrollbar-color/scrollbar-width are set. */
+.qp-scroll {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.qp-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.qp-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.qp-scroll::-webkit-scrollbar-thumb {
+  background: #3a414c;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
+
+.qp-scroll::-webkit-scrollbar-thumb:hover {
+  background: #505866;
+  background-clip: padding-box;
+}

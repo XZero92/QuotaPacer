@@ -15,10 +15,6 @@ html.preview-view #root {
   color: var(--text-1);
 }
 
-.preview-page.is-detail {
-  padding: 24px;
-}
-
 .preview-header h1 {
   margin: 0;
   font-size: 22px;
@@ -83,17 +79,4 @@ html.preview-view #root {
 
 .preview-stage .overlay {
   cursor: default;
-}
-
-.preview-detail {
-  width: 640px;
-  overflow: hidden;
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 10px;
-  box-shadow: 0 18px 50px rgb(0 0 0 / 45%);
-}
-
-.preview-detail.is-fixed {
-  height: 680px;
-  overflow-y: auto;
 }

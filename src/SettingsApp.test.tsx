@@ -5,7 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   EditableSettings,
   ProviderDiscoveryInfo,
@@ -175,6 +175,81 @@ describe("설정 창", () => {
         return Promise.resolve();
       },
     );
+  });
+
+  it("단독 렌더에도 base.css가 적용되고 서비스 카드 제목에 공식 단색 아이콘을 둔다", async () => {
+    await renderLoadedSettings();
+    // Frameless 520×660 window: its own drag header with eyebrow, title and ×.
+    const header = document.querySelector(".settings-page > header");
+    expect(header).toHaveAttribute("data-tauri-drag-region");
+    expect(header?.querySelector("p")).toHaveTextContent("QuotaPacer");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "설정" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "설정 닫기" }),
+    ).toBeInTheDocument();
+    // P0 regression: the lazily loaded settings window once rendered without
+    // root sizing, so the save footer fell outside the window.
+    expect(getComputedStyle(document.documentElement).height).toBe("100%");
+    expect(getComputedStyle(document.body).margin).toBe("0px");
+    expect(
+      getComputedStyle(document.querySelector(".settings-page") as Element)
+        .boxSizing,
+    ).toBe("border-box");
+    expect(getComputedStyle(document.documentElement).fontFamily).toContain(
+      "Pretendard",
+    );
+    expect(
+      getComputedStyle(document.documentElement).getPropertyValue("--safe"),
+    ).toContain("#5fe0a6");
+    // The overlay stylesheet never leaks into the settings window.
+    const styles = [...document.querySelectorAll("style")]
+      .map((style) => style.textContent ?? "")
+      .join("\n");
+    expect(styles).not.toContain(".board-lane");
+    expect(document.querySelector(".settings-content")).toHaveClass(
+      "qp-scroll",
+    );
+    expect(screen.getByRole("button", { name: "저장" })).toBeInTheDocument();
+    const codexHeading = screen.getByRole("heading", { name: "Codex" });
+    expect(
+      codexHeading.querySelector("svg.provider-icon[aria-hidden='true']"),
+    ).toHaveAttribute("data-provider", "codex");
+    expect(
+      document.getElementById("settings-section-weekly-plan"),
+    ).not.toBeNull();
+    expect(document.getElementById("settings-section-services")).not.toBeNull();
+  });
+  it("오버레이 딥링크(take_settings_section, ui://settings-focus)로 해당 섹션까지 스크롤한다", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = original;
+    });
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) =>
+        command === "take_settings_section"
+          ? Promise.resolve("weekly-plan")
+          : base?.(command, args),
+    );
+    await renderLoadedSettings();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect(scrollIntoView.mock.contexts[0]).toBe(
+      document.getElementById("settings-section-weekly-plan"),
+    );
+
+    mocks.listeners.get("ui://settings-focus")?.({ payload: "services" });
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+    expect(scrollIntoView.mock.contexts[1]).toBe(
+      document.getElementById("settings-section-services"),
+    );
+    // Unknown sections are ignored.
+    mocks.listeners.get("ui://settings-focus")?.({ payload: "nope" });
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
   });
 
   it("계획 모드와 숫자 입력 없이 요일별 강도 이퀄라이저를 표시한다", async () => {

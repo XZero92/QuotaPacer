@@ -26,6 +26,7 @@ import {
   type PaceSettings,
   type ProviderDiscoveryInfo,
   type ProviderId,
+  type SettingsSection,
   type SettingsSession,
   type StatusLineIpcIssue,
   type StatusLineProfileView,
@@ -33,6 +34,8 @@ import {
 } from "./types";
 import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
 import { providerDisplayName, shortGroupLabel } from "./usage";
+import { ProviderIcon } from "./ProviderIcon";
+import "./base.css";
 import "./SettingsApp.css";
 
 const KOREAN_DAY_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
@@ -483,6 +486,10 @@ function weekdayWeightLabel(
   return text(language, "매우 높음", "Very high");
 }
 
+function isSettingsSection(value: unknown): value is SettingsSection {
+  return value === "weekly-plan" || value === "services";
+}
+
 function SettingsApp() {
   const [persistedSettings, setPersistedSettings] = useState(
     DEFAULT_EDITABLE_SETTINGS,
@@ -834,6 +841,31 @@ function SettingsApp() {
     loadSession,
     refreshPermission,
   ]);
+
+  // Deep link from the overlay (e.g. the lane drawer's weekly plan link). A
+  // request sent before this page loaded waits in Rust until taken here.
+  useEffect(() => {
+    let frame = 0;
+    const reveal = (section: unknown) => {
+      if (!isSettingsSection(section)) return;
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        document
+          .getElementById(`settings-section-${section}`)
+          ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      });
+    };
+    void invoke<string | null>("take_settings_section")
+      .then(reveal)
+      .catch(() => undefined);
+    const unlistenFocus = listen<string>("ui://settings-focus", (event) =>
+      reveal(event.payload),
+    );
+    return () => {
+      window.cancelAnimationFrame(frame);
+      void unlistenFocus.then((unlisten) => unlisten());
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -1195,22 +1227,28 @@ function SettingsApp() {
 
   return (
     <main className="settings-page">
-      <header data-tauri-drag-region>
+      <header className="settings-header" data-tauri-drag-region>
         <div data-tauri-drag-region>
           <p data-tauri-drag-region>QuotaPacer</p>
           <h1 data-tauri-drag-region>{text(language, "설정", "Settings")}</h1>
         </div>
         <button
-          className="icon-button"
+          className="settings-close"
           type="button"
           aria-label={text(language, "설정 닫기", "Close settings")}
+          title={text(language, "닫기", "Close")}
           onClick={requestClose}
         >
-          ×
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
         </button>
       </header>
 
-      <div className="settings-content" onScroll={closeLanguageListbox}>
+      <div
+        className="settings-content qp-scroll"
+        onScroll={closeLanguageListbox}
+      >
         <section>
           <div className="setting-row language-setting">
             <div>
@@ -1370,7 +1408,7 @@ function SettingsApp() {
           </div>
         </section>
 
-        <section>
+        <section id="settings-section-weekly-plan">
           <div className="weekly-plan-heading">
             <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
             <strong>{text(language, "합계", "Total")} 100.0%</strong>
@@ -1584,6 +1622,7 @@ function SettingsApp() {
         </section>
 
         <section
+          id="settings-section-services"
           aria-label={text(language, "서비스 연결", "Connected services")}
         >
           <div className="services-heading">
@@ -1647,7 +1686,10 @@ function SettingsApp() {
                 <div className="provider-card" key={provider}>
                   <div className="provider-card-header">
                     <div className="provider-card-title">
-                      <h3>{name}</h3>
+                      <h3>
+                        <ProviderIcon provider={provider} size={16} />
+                        {name}
+                      </h3>
                       <span className={`provider-badge tone-${badge.tone}`}>
                         {badge.label}
                       </span>

@@ -248,6 +248,9 @@ export interface ProviderDiscoveryInfo {
   hasBaseWindows?: boolean;
 }
 
+/** Settings sections the overlay can deep-link to (`show_pace_settings`). */
+export type SettingsSection = "weekly-plan" | "services";
+
 export interface SettingsSession {
   sessionId: number;
   settings: EditableSettings;

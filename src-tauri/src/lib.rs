@@ -27,7 +27,10 @@ use tauri::{
     WebviewWindow, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{Builder as AutostartBuilder, ManagerExt};
-use usage::{ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState};
+use usage::{
+    ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState,
+    LARGE_MAX_HEIGHT,
+};
 use usage_service::UsageService;
 
 struct AppState {
@@ -40,10 +43,76 @@ struct AppState {
     /// user changes the display set from inside the overlay (header chips, context
     /// menu) so the header they just clicked does not jump away from the pointer.
     top_anchor_until: Mutex<Option<Instant>>,
+    /// Settings section to reveal, read once by the settings webview on mount so a
+    /// deep link sent before the page finished loading is not lost.
+    settings_section: Mutex<Option<String>>,
+    overlay_peek: Mutex<OverlayPeekState>,
     exiting: AtomicBool,
 }
 
 const TOP_ANCHOR_WINDOW: Duration = Duration::from_secs(2);
+
+const SETTINGS_WINDOW_LABEL: &str = "settings";
+const SETTINGS_WINDOW_WIDTH: f64 = 520.0;
+const SETTINGS_WINDOW_HEIGHT: f64 = 660.0;
+/// Logical gap between the overlay and the settings window placed beside it.
+const SETTINGS_WINDOW_GAP: f64 = 12.0;
+/// Upper bound for the Large lane peek drawer (the UI asks for 104px).
+const MAX_PEEK_EXTRA_HEIGHT: f64 = 140.0;
+
+fn clamp_peek_extra_height(value: Option<f64>) -> f64 {
+    match value {
+        Some(value) if value.is_finite() => value.clamp(0.0, MAX_PEEK_EXTRA_HEIGHT),
+        _ => 0.0,
+    }
+}
+
+/// Large lane peek: while open the overlay is taller, its position is not
+/// persisted, and closing it puts the overlay back exactly where it was.
+#[derive(Debug, Default)]
+struct OverlayPeekState {
+    extra_height: f64,
+    /// Overlay position just before the peek opened.
+    restore_position: Option<PhysicalPosition<i32>>,
+    /// Where the last peek resize left the overlay. A different position on close
+    /// means the user dragged it meanwhile, and the drag wins over the restore.
+    expected_position: Option<PhysicalPosition<i32>>,
+}
+
+impl OverlayPeekState {
+    fn is_open(&self) -> bool {
+        self.extra_height > 0.0
+    }
+
+    /// Applies the next peek height before the window is resized. Returns the
+    /// position to move back to once the window has shrunk (closing only).
+    fn transition(
+        &mut self,
+        next_extra_height: f64,
+        current_position: Option<PhysicalPosition<i32>>,
+    ) -> Option<PhysicalPosition<i32>> {
+        let opening = !self.is_open() && next_extra_height > 0.0;
+        let closing = self.is_open() && next_extra_height <= 0.0;
+        self.extra_height = next_extra_height.max(0.0);
+        if opening {
+            self.restore_position = current_position;
+            self.expected_position = None;
+            return None;
+        }
+        if closing {
+            let restore = self.restore_position.take();
+            let expected = self.expected_position.take();
+            return restore.filter(|_| expected.is_none() || expected == current_position);
+        }
+        None
+    }
+
+    fn record_position(&mut self, position: Option<PhysicalPosition<i32>>) {
+        if self.is_open() {
+            self.expected_position = position;
+        }
+    }
+}
 
 impl AppState {
     fn arm_top_anchor(&self) {
@@ -362,11 +431,9 @@ struct OverlayMenus {
     context_providers: ProviderMenuItems,
     tray_toggle: MenuItem<Wry>,
     tray_refresh: MenuItem<Wry>,
-    tray_pace_detail: MenuItem<Wry>,
     tray_settings: MenuItem<Wry>,
     tray_quit: MenuItem<Wry>,
     context_refresh: MenuItem<Wry>,
-    context_pace_detail: MenuItem<Wry>,
     context_settings: MenuItem<Wry>,
     context_hide: MenuItem<Wry>,
     context_quit: MenuItem<Wry>,
@@ -411,16 +478,12 @@ impl OverlayMenus {
             .set_text(menu_text(language, "표시/숨기기", "Show/Hide"))?;
         self.tray_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
-        self.tray_pace_detail
-            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.tray_settings
             .set_text(menu_text(language, "설정", "Settings"))?;
         self.tray_quit
             .set_text(menu_text(language, "종료", "Quit"))?;
         self.context_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
-        self.context_pace_detail
-            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.context_settings
             .set_text(menu_text(language, "설정…", "Settings…"))?;
         self.context_hide
@@ -488,14 +551,19 @@ fn clear_pace_history(state: State<'_, AppState>) -> Result<(), String> {
     state.pace.clear_history(&state.usage.state())
 }
 
+/// Opens settings, optionally scrolled to one section (e.g. `"weekly-plan"`).
 #[tauri::command]
-fn show_pace_settings(app: tauri::AppHandle) {
-    show_settings_window(&app);
+fn show_pace_settings(app: tauri::AppHandle, section: Option<String>) {
+    show_settings_window(&app, section);
 }
 
 #[tauri::command]
-fn show_pace_detail(app: tauri::AppHandle) {
-    show_pace_detail_window(&app);
+fn take_settings_section(state: State<'_, AppState>) -> Option<String> {
+    state
+        .settings_section
+        .lock()
+        .ok()
+        .and_then(|mut section| section.take())
 }
 
 #[tauri::command]
@@ -994,7 +1062,7 @@ fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdat
 
 fn emit_language_update(app: &tauri::AppHandle, language: Language) {
     let _ = app.emit_to("main", "ui://language-changed", language);
-    let _ = app.emit_to("pace-detail", "ui://language-changed", language);
+    let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://language-changed", language);
 }
 
 #[tauri::command]
@@ -1014,11 +1082,39 @@ fn show_overlay_context_menu(
 #[tauri::command]
 fn set_overlay_layout(
     size: OverlaySize,
+    extra_height: Option<f64>,
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let usage = state.usage.state();
-    resize_overlay_window(&window, size, &usage.layout, state.top_anchor_active())
+    let peek_extra_height = if size == OverlaySize::Large {
+        clamp_peek_extra_height(extra_height)
+    } else {
+        0.0
+    };
+    let (was_open, restore) = {
+        let mut peek = state
+            .overlay_peek
+            .lock()
+            .map_err(|_| "오버레이 펼침 상태를 잠글 수 없습니다.".to_string())?;
+        let was_open = peek.is_open();
+        (
+            was_open,
+            peek.transition(peek_extra_height, window.outer_position().ok()),
+        )
+    };
+    // The peek grows the board downward from the lane the user just clicked.
+    let anchor_top = state.top_anchor_active() || was_open || peek_extra_height > 0.0;
+    resize_overlay_window(&window, size, &usage.layout, peek_extra_height, anchor_top)?;
+    if let Some(position) = restore {
+        window
+            .set_position(position)
+            .map_err(|error| error.to_string())?;
+    }
+    if let Ok(mut peek) = state.overlay_peek.lock() {
+        peek.record_position(window.outer_position().ok());
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1077,6 +1173,8 @@ pub fn run() {
                 statusline,
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
+                settings_section: Mutex::new(None),
+                overlay_peek: Mutex::new(OverlayPeekState::default()),
                 exiting: AtomicBool::new(false),
             });
 
@@ -1112,11 +1210,8 @@ pub fn run() {
                 let _ = app.emit_to("main", "ui://language-changed", settings.language());
                 let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
             }
-            if let Some(window) = app.get_webview_window("settings") {
+            if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
                 install_settings_window_handlers(&window);
-            }
-            if let Some(window) = app.get_webview_window("pace-detail") {
-                install_hide_on_close_handler(&window);
             }
             Ok(())
         })
@@ -1126,7 +1221,7 @@ pub fn run() {
             get_language,
             clear_pace_history,
             show_pace_settings,
-            show_pace_detail,
+            take_settings_section,
             refresh_usage,
             get_display_providers,
             set_display_provider_visible,
@@ -1271,11 +1366,6 @@ fn setup_menus(
     let tray_refresh =
         MenuItemBuilder::with_id("tray-refresh", menu_text(language, "새로고침", "Refresh"))
             .build(app)?;
-    let tray_pace_detail = MenuItemBuilder::with_id(
-        "tray-pace-detail",
-        menu_text(language, "페이스 상세…", "Pace details…"),
-    )
-    .build(app)?;
     let tray_pace_settings = MenuItemBuilder::with_id(
         "tray-pace-settings",
         menu_text(language, "설정", "Settings"),
@@ -1289,7 +1379,6 @@ fn setup_menus(
             &tray_refresh,
             &tray_size_menu,
             &tray_provider_menu,
-            &tray_pace_detail,
             &tray_pace_settings,
             &tray_quit,
         ])
@@ -1307,11 +1396,6 @@ fn setup_menus(
     let context_refresh = MenuItemBuilder::with_id(
         "context-refresh",
         menu_text(language, "새로고침", "Refresh"),
-    )
-    .build(app)?;
-    let context_pace_detail = MenuItemBuilder::with_id(
-        "context-pace-detail",
-        menu_text(language, "페이스 상세…", "Pace details…"),
     )
     .build(app)?;
     let context_pace_settings = MenuItemBuilder::with_id(
@@ -1332,12 +1416,7 @@ fn setup_menus(
     let context = MenuBuilder::new(app)
         .items(&[&context_size_menu, &context_provider_menu])
         .separator()
-        .items(&[
-            &context_refresh,
-            &context_pace_detail,
-            &context_pace_settings,
-            &context_hide,
-        ])
+        .items(&[&context_refresh, &context_pace_settings, &context_hide])
         .separator()
         .item(&context_quit)
         .build()?;
@@ -1358,11 +1437,9 @@ fn setup_menus(
         context_providers,
         tray_toggle,
         tray_refresh,
-        tray_pace_detail,
         tray_settings: tray_pace_settings,
         tray_quit,
         context_refresh,
-        context_pace_detail,
         context_settings: context_pace_settings,
         context_hide,
         context_quit,
@@ -1386,8 +1463,7 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
                 state.usage.refresh();
             }
         }
-        id if is_pace_settings_menu_id(id) => show_settings_window(app),
-        id if is_pace_detail_menu_id(id) => show_pace_detail_window(app),
+        id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
@@ -1400,10 +1476,6 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
 
 fn is_pace_settings_menu_id(id: &str) -> bool {
     matches!(id, "tray-pace-settings" | "context-pace-settings")
-}
-
-fn is_pace_detail_menu_id(id: &str) -> bool {
-    matches!(id, "tray-pace-detail" | "context-pace-detail")
 }
 
 fn overlay_size_from_menu_id(id: &str) -> Option<OverlaySize> {
@@ -1463,7 +1535,19 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
         let _ = menus.sync(size);
     }
     if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
-        let _ = resize_overlay_window(&window, size, &layout, false);
+        // Leaving Large closes the lane peek: move back to the pre-peek spot first so
+        // the new size anchors from where the board really was.
+        let mut peek_extra_height = 0.0;
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(mut peek) = state.overlay_peek.lock() {
+                if size == OverlaySize::Large {
+                    peek_extra_height = peek.extra_height;
+                } else if let Some(position) = peek.transition(0.0, window.outer_position().ok()) {
+                    let _ = window.set_position(position);
+                }
+            }
+        }
+        let _ = resize_overlay_window(&window, size, &layout, peek_extra_height, false);
     }
     let _ = app.emit("ui://overlay-size-changed", size);
 }
@@ -1473,9 +1557,24 @@ fn overlay_dimensions(
     layout: &OverlayLayoutProjection,
     max_work_area_height: Option<f64>,
 ) -> (f64, f64) {
+    peeked_overlay_dimensions(size, layout, max_work_area_height, 0.0)
+}
+
+/// Window size with the Large lane peek drawer added (still capped at the Large
+/// maximum and the monitor work area).
+fn peeked_overlay_dimensions(
+    size: OverlaySize,
+    layout: &OverlayLayoutProjection,
+    max_work_area_height: Option<f64>,
+    peek_extra_height: f64,
+) -> (f64, f64) {
     let (width, height) = match size {
         OverlaySize::Small => (layout.small.width, layout.small.height),
         OverlaySize::Middle => (layout.middle.width, layout.middle.height),
+        OverlaySize::Large if peek_extra_height > 0.0 => (
+            layout.large.width,
+            (layout.large.height + peek_extra_height).min(LARGE_MAX_HEIGHT),
+        ),
         OverlaySize::Large => (layout.large.width, layout.large.height),
     };
     let bounded_height = match max_work_area_height {
@@ -1491,6 +1590,7 @@ fn resize_overlay_window(
     window: &WebviewWindow,
     size: OverlaySize,
     layout: &OverlayLayoutProjection,
+    peek_extra_height: f64,
     anchor_top: bool,
 ) -> Result<(), String> {
     let old_position = window.outer_position().ok();
@@ -1499,7 +1599,8 @@ fn resize_overlay_window(
     let max_work_area_height = monitor
         .as_ref()
         .map(|monitor| monitor.work_area().size.height as f64 / monitor.scale_factor());
-    let (width, height) = overlay_dimensions(size, layout, max_work_area_height);
+    let (width, height) =
+        peeked_overlay_dimensions(size, layout, max_work_area_height, peek_extra_height);
 
     window
         .set_size(LogicalSize::new(width, height))
@@ -1620,10 +1721,19 @@ fn install_window_handlers(window: &WebviewWindow) {
                 let _ = window_for_event.hide();
             }
         }
-        WindowEvent::Moved(position)
-            if should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) =>
-        {
-            if let Some(state) = handle.try_state::<AppState>() {
+        WindowEvent::Moved(position) => {
+            let Some(state) = handle.try_state::<AppState>() else {
+                return;
+            };
+            let peek_open = state
+                .overlay_peek
+                .lock()
+                .map(|peek| peek.is_open())
+                .unwrap_or(false);
+            if should_persist_window_position(
+                window_for_event.is_minimized().unwrap_or(false),
+                peek_open,
+            ) {
                 let _ = state.settings.set_window_position(StoredPosition {
                     x: position.x,
                     y: position.y,
@@ -1631,23 +1741,6 @@ fn install_window_handlers(window: &WebviewWindow) {
             }
         }
         _ => {}
-    });
-}
-
-fn install_hide_on_close_handler(window: &WebviewWindow) {
-    let handle = window.app_handle().clone();
-    let window_for_event = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            let should_exit = handle
-                .try_state::<AppState>()
-                .map(|state| state.exiting.load(Ordering::SeqCst))
-                .unwrap_or(false);
-            if !should_exit {
-                api.prevent_close();
-                let _ = window_for_event.hide();
-            }
-        }
     });
 }
 
@@ -1731,47 +1824,129 @@ fn should_hide_main_window(is_visible: bool, is_minimized: bool) -> bool {
     is_visible && !is_minimized
 }
 
-fn should_persist_window_position(is_minimized: bool) -> bool {
-    !is_minimized
+/// The overlay position is not persisted while minimized or while the Large lane
+/// peek temporarily resizes it (closing the peek restores the saved spot).
+fn should_persist_window_position(is_minimized: bool, peek_open: bool) -> bool {
+    !is_minimized && !peek_open
 }
 
-fn show_pace_detail_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("pace-detail") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        if let Some(state) = app.try_state::<AppState>() {
-            let _ = window.emit_to(
-                "pace-detail",
-                "ui://language-changed",
-                state.settings.language(),
-            );
-            let _ = window.emit_to("pace-detail", "usage://view-changed", state.usage.state());
-            let _ = window.emit_to("pace-detail", "pace://state-changed", state.pace.state());
+/// Opens the settings window, optionally revealing one section. A hidden window is
+/// first placed beside the overlay; an already visible one keeps its position and
+/// only scrolls to the section and takes focus.
+fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
+    let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) else {
+        return;
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut pending) = state.settings_section.lock() {
+            *pending = section.clone();
         }
+    }
+    let was_visible = window.is_visible().unwrap_or(false);
+    if !was_visible {
+        position_settings_window_beside_overlay(app, &window);
+    }
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    if let Some(section) = section {
+        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-focus", section);
+    }
+    if !was_visible {
+        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-opened", ());
     }
 }
 
-fn show_settings_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("settings") {
-        let was_visible = window.is_visible().unwrap_or(false);
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        if !was_visible {
-            let _ = app.emit_to("settings", "ui://settings-opened", ());
+fn position_settings_window_beside_overlay(app: &tauri::AppHandle, settings: &WebviewWindow) {
+    let overlay = app.get_webview_window("main").filter(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+    });
+    let monitor = overlay
+        .as_ref()
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .or_else(|| settings.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let work_position = monitor.work_area().position;
+    let work_size = monitor.work_area().size;
+    let scale = monitor.scale_factor();
+
+    // 520×660 by default, but never taller than the work area (e.g. 1080p @150%).
+    let height = SETTINGS_WINDOW_HEIGHT.min(work_size.height as f64 / scale);
+    let target = LogicalSize::new(SETTINGS_WINDOW_WIDTH, height);
+    let _ = settings.set_min_size(Some(target));
+    let _ = settings.set_size(target);
+
+    let Ok(settings_size) = settings.outer_size() else {
+        return;
+    };
+    let overlay_rect =
+        overlay.and_then(|window| Some((window.outer_position().ok()?, window.outer_size().ok()?)));
+    let gap = (SETTINGS_WINDOW_GAP * scale).round() as i32;
+    let _ = settings.set_position(settings_window_position_beside_overlay(
+        overlay_rect,
+        work_position,
+        work_size,
+        settings_size,
+        gap,
+    ));
+}
+
+/// Places the settings window on the side of the overlay with more horizontal room,
+/// top-aligned with it, fully inside the work area. Without a visible overlay it is
+/// centered in the work area.
+fn settings_window_position_beside_overlay(
+    overlay: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    work_position: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+    window_size: PhysicalSize<u32>,
+    gap: i32,
+) -> PhysicalPosition<i32> {
+    let work_left = i64::from(work_position.x);
+    let work_top = i64::from(work_position.y);
+    let work_width = i64::from(work_size.width);
+    let work_height = i64::from(work_size.height);
+    let window_width = i64::from(window_size.width);
+    let window_height = i64::from(window_size.height);
+    let gap = i64::from(gap);
+
+    let (x, y) = match overlay {
+        Some((position, size)) => {
+            let overlay_left = i64::from(position.x);
+            let overlay_right = overlay_left + i64::from(size.width);
+            let room_left = overlay_left - work_left;
+            let room_right = work_left + work_width - overlay_right;
+            let x = if room_right >= room_left {
+                overlay_right + gap
+            } else {
+                overlay_left - gap - window_width
+            };
+            (x, i64::from(position.y))
         }
-    }
+        None => (
+            work_left + (work_width - window_width) / 2,
+            work_top + (work_height - window_height) / 2,
+        ),
+    };
+    let max_left = (work_left + work_width - window_width).max(work_left);
+    let max_top = (work_top + work_height - window_height).max(work_top);
+    PhysicalPosition::new(
+        x.clamp(work_left, max_left) as i32,
+        y.clamp(work_top, max_top) as i32,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        anchored_position, apply_launch_at_login_change, display_provider_from_menu_id,
-        is_pace_detail_menu_id, is_pace_settings_menu_id, overlay_dimensions,
-        overlay_size_from_menu_id, should_hide_main_window, should_persist_window_position,
-        top_anchored_position, validated_overlay_menu_position, OverlayAppearance,
-        OverlayAppearancePhase, OverlayAppearancePreviewController, OverlayMenuPosition,
+        anchored_position, apply_launch_at_login_change, clamp_peek_extra_height,
+        display_provider_from_menu_id, is_pace_settings_menu_id, overlay_dimensions,
+        overlay_size_from_menu_id, peeked_overlay_dimensions,
+        settings_window_position_beside_overlay, should_hide_main_window,
+        should_persist_window_position, top_anchored_position, validated_overlay_menu_position,
+        OverlayAppearance, OverlayAppearancePhase, OverlayAppearancePreviewController,
+        OverlayMenuPosition, OverlayPeekState,
     };
     use crate::settings::OverlaySize;
     use crate::usage::{
@@ -2035,9 +2210,7 @@ mod tests {
         assert!(is_pace_settings_menu_id("tray-pace-settings"));
         assert!(is_pace_settings_menu_id("context-pace-settings"));
         assert!(!is_pace_settings_menu_id("tray-refresh"));
-        assert!(is_pace_detail_menu_id("tray-pace-detail"));
-        assert!(is_pace_detail_menu_id("context-pace-detail"));
-        assert!(!is_pace_detail_menu_id("tray-pace-settings"));
+        assert!(!is_pace_settings_menu_id("tray-pace-detail"));
     }
 
     #[test]
@@ -2216,7 +2389,166 @@ mod tests {
 
     #[test]
     fn minimized_overlay_position_is_not_persisted() {
-        assert!(!should_persist_window_position(true));
-        assert!(should_persist_window_position(false));
+        assert!(!should_persist_window_position(true, false));
+        assert!(should_persist_window_position(false, false));
+        assert!(!should_persist_window_position(false, true));
+    }
+
+    #[test]
+    fn settings_window_opens_on_the_roomier_side_of_the_overlay() {
+        let work_position = PhysicalPosition::new(0, 0);
+        let work_size = PhysicalSize::new(1920, 1040);
+        let window = PhysicalSize::new(520, 660);
+        // Overlay hugging the right edge: open to its left.
+        let left = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(1544, 16), PhysicalSize::new(360, 200))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(left, PhysicalPosition::new(1544 - 12 - 520, 16));
+        // Overlay near the left edge: open to its right.
+        let right = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(20, 100), PhysicalSize::new(300, 72))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(right, PhysicalPosition::new(20 + 300 + 12, 100));
+    }
+
+    #[test]
+    fn settings_window_stays_inside_the_work_area_vertically_and_horizontally() {
+        let work_position = PhysicalPosition::new(-1920, 40);
+        let work_size = PhysicalSize::new(1920, 1000);
+        let window = PhysicalSize::new(520, 660);
+        // Overlay near the bottom: top-aligned would overflow, so clamp up.
+        let bottom = settings_window_position_beside_overlay(
+            Some((
+                PhysicalPosition::new(-400, 900),
+                PhysicalSize::new(360, 120),
+            )),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(
+            bottom,
+            PhysicalPosition::new(-400 - 12 - 520, 40 + 1000 - 660)
+        );
+        // Overlay above the work area top: clamp down to the top.
+        let top = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(-1900, 0), PhysicalSize::new(98, 56))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(top, PhysicalPosition::new(-1900 + 98 + 12, 40));
+        // A huge overlay leaves no room on either side: clamp to the work area.
+        let squeezed = settings_window_position_beside_overlay(
+            Some((
+                PhysicalPosition::new(-1910, 50),
+                PhysicalSize::new(1900, 400),
+            )),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(squeezed, PhysicalPosition::new(-520, 50));
+    }
+
+    #[test]
+    fn settings_window_is_centered_without_a_visible_overlay() {
+        let centered = settings_window_position_beside_overlay(
+            None,
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1040),
+            PhysicalSize::new(520, 660),
+            12,
+        );
+        assert_eq!(centered, PhysicalPosition::new(700, 190));
+        // Taller than the work area: pinned to its origin.
+        let oversized = settings_window_position_beside_overlay(
+            None,
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1280, 600),
+            PhysicalSize::new(520, 660),
+            12,
+        );
+        assert_eq!(oversized, PhysicalPosition::new(380, 0));
+    }
+
+    #[test]
+    fn lane_peek_adds_height_to_large_only_within_its_caps() {
+        let short = usage_window("five-hours", 300);
+        let weekly = usage_window("weekly", 7 * 24 * 60);
+        let layout = codex_layout(vec![short.clone(), weekly], false);
+        assert_eq!(
+            peeked_overlay_dimensions(OverlaySize::Large, &layout, None, 104.0),
+            (360.0, 240.0)
+        );
+        assert_eq!(
+            peeked_overlay_dimensions(OverlaySize::Large, &layout, None, 0.0),
+            overlay_dimensions(OverlaySize::Large, &layout, None)
+        );
+        assert_eq!(
+            peeked_overlay_dimensions(OverlaySize::Middle, &layout, None, 104.0),
+            overlay_dimensions(OverlaySize::Middle, &layout, None)
+        );
+        let twelve_short = codex_layout(vec![short; 12], false);
+        assert_eq!(
+            peeked_overlay_dimensions(OverlaySize::Large, &twelve_short, None, 104.0),
+            (360.0, 520.0)
+        );
+        assert_eq!(
+            peeked_overlay_dimensions(OverlaySize::Large, &layout, Some(200.0), 104.0),
+            (360.0, 200.0)
+        );
+        assert_eq!(clamp_peek_extra_height(None), 0.0);
+        assert_eq!(clamp_peek_extra_height(Some(f64::NAN)), 0.0);
+        assert_eq!(clamp_peek_extra_height(Some(-5.0)), 0.0);
+        assert_eq!(clamp_peek_extra_height(Some(104.0)), 104.0);
+        assert_eq!(clamp_peek_extra_height(Some(500.0)), 140.0);
+    }
+
+    #[test]
+    fn lane_peek_restores_the_exact_pre_peek_position_on_close() {
+        let mut peek = OverlayPeekState::default();
+        let home = PhysicalPosition::new(1544, 930);
+        assert_eq!(peek.transition(104.0, Some(home)), None);
+        assert!(peek.is_open());
+        // Opening near the bottom edge clamps the overlay upward.
+        peek.record_position(Some(PhysicalPosition::new(1544, 826)));
+        // A background layout change while open keeps the restore point.
+        assert_eq!(
+            peek.transition(104.0, Some(PhysicalPosition::new(1544, 826))),
+            None
+        );
+        peek.record_position(Some(PhysicalPosition::new(1544, 800)));
+        assert_eq!(
+            peek.transition(0.0, Some(PhysicalPosition::new(1544, 800))),
+            Some(home)
+        );
+        assert!(!peek.is_open());
+        // Closing again is a no-op.
+        assert_eq!(peek.transition(0.0, Some(home)), None);
+    }
+
+    #[test]
+    fn lane_peek_keeps_a_user_drag_instead_of_restoring() {
+        let mut peek = OverlayPeekState::default();
+        peek.transition(104.0, Some(PhysicalPosition::new(100, 100)));
+        peek.record_position(Some(PhysicalPosition::new(100, 100)));
+        // The user dragged the overlay while the peek was open.
+        assert_eq!(
+            peek.transition(0.0, Some(PhysicalPosition::new(640, 320))),
+            None
+        );
+        assert!(!peek.is_open());
     }
 }

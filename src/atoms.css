@@ -1,0 +1,327 @@
+/* ==================================================================
+   Shared atoms used by the overlay and the aux window pace tab:
+   provider marks, verdict text, chips and the unified pace gauge.
+   ================================================================== */
+
+.provider-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  color: var(--icon-on);
+  vertical-align: middle;
+}
+
+.provider-icon.is-fallback {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.is-stale .provider-icon {
+  opacity: 0.55;
+}
+
+.sep {
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.tone-text-normal {
+  color: var(--text-1);
+}
+
+.tone-text-warning {
+  color: var(--warn);
+}
+
+.tone-text-danger {
+  color: var(--danger);
+}
+
+.verdict {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.verdict-ok {
+  color: var(--safe);
+}
+
+.verdict-muted {
+  color: var(--text-2);
+  font-weight: 560;
+}
+
+.verdict-warn {
+  color: var(--warn);
+}
+
+.verdict-danger {
+  color: var(--danger);
+}
+
+.verdict-alert {
+  display: inline-grid;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  place-items: center;
+  color: var(--surface);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 900;
+  line-height: 1;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.verdict-warn .verdict-alert {
+  background: var(--warn);
+  color: var(--surface);
+}
+
+.verdict-danger .verdict-alert {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+.verdict-glyph {
+  display: inline-block;
+  min-width: 9px;
+  flex: 0 0 auto;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1;
+  text-align: center;
+}
+
+.verdict-glyph.glyph-observe {
+  letter-spacing: -0.04em;
+}
+
+.verdict-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extra-usage-chip {
+  display: inline-block;
+  max-width: 112px;
+  overflow: hidden;
+  padding: 2px 7px;
+  color: #c9d3ff;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgb(158 169 255 / 13%);
+  border: 1px solid rgb(158 169 255 / 22%);
+  border-radius: 999px;
+}
+
+.extra-usage-chip.status-limitReached {
+  color: #ffc2c3;
+  background: var(--danger-soft);
+  border-color: rgb(255 107 110 / 30%);
+}
+
+.extra-usage-chip.status-spendManaged {
+  color: var(--text-2);
+  background: rgb(255 255 255 / 5%);
+  border-color: var(--hairline-strong);
+}
+
+.session-consent-hint {
+  display: inline-block;
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.freshness i {
+  display: block;
+  width: 6px;
+  height: 6px;
+  background: var(--safe);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgb(95 224 166 / 12%);
+}
+
+.freshness.is-stale i {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px rgb(242 193 78 / 12%);
+}
+
+.freshness small {
+  font-size: inherit;
+}
+
+/* ==================================================================
+   Unified pace gauge (remaining axis: 0% left → 100% right)
+   ================================================================== */
+
+.pace-gauge {
+  --gauge-h: 6px;
+  --gauge-fill: var(--safe);
+  position: relative;
+  width: 100%;
+  height: var(--gauge-h);
+  min-width: 0;
+}
+
+.pace-gauge.gauge-hair {
+  --gauge-h: 3px;
+}
+
+.pace-gauge.gauge-thin {
+  --gauge-h: 5px;
+}
+
+.pace-gauge.gauge-large {
+  --gauge-h: 12px;
+}
+
+.pace-gauge.tone-warning {
+  --gauge-fill: var(--warn);
+}
+
+.pace-gauge.tone-danger {
+  --gauge-fill: var(--danger);
+}
+
+.gauge-track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--track);
+  border-radius: calc(var(--gauge-h) / 2);
+}
+
+.gauge-safe,
+.gauge-hatch,
+.gauge-borrow,
+.gauge-hollow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.gauge-safe {
+  left: 0;
+  background: var(--gauge-fill);
+  border-radius: calc(var(--gauge-h) / 2) 0 0 calc(var(--gauge-h) / 2);
+}
+
+/* Projected consumption: stripes on a tinted base, eroding from the
+   current-remaining edge toward 0%. */
+.gauge-hatch {
+  --hatch: var(--gauge-fill);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      var(--hatch) 0 1.5px,
+      transparent 1.5px 4px
+    ),
+    color-mix(in srgb, var(--hatch) 22%, transparent);
+}
+
+.gauge-hatch.hatch-provisional {
+  opacity: 0.55;
+}
+
+.gauge-hatch.hatch-risk {
+  --hatch: var(--danger);
+  background:
+    repeating-linear-gradient(-45deg, var(--hatch) 0 2px, transparent 2px 4px),
+    color-mix(in srgb, var(--hatch) 30%, transparent);
+}
+
+.pace-gauge.gauge-large .gauge-hatch {
+  background:
+    repeating-linear-gradient(-45deg, var(--hatch) 0 2px, transparent 2px 6px),
+    color-mix(in srgb, var(--hatch) 22%, transparent);
+}
+
+/* "Borrowed" span between the current remaining and the plan marker. */
+.gauge-borrow {
+  background: color-mix(
+    in srgb,
+    var(--borrow, var(--borrow-1)) 34%,
+    transparent
+  );
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--borrow, var(--borrow-1)) 45%, transparent);
+}
+
+.gauge-borrow.stage-near,
+.gauge-borrow.stage-borrow1 {
+  --borrow: var(--borrow-1);
+}
+
+.gauge-borrow.stage-borrow2 {
+  --borrow: var(--borrow-2);
+}
+
+.gauge-borrow.stage-borrow3 {
+  --borrow: var(--borrow-3);
+}
+
+.gauge-hollow {
+  left: 0;
+  border: 1px solid var(--gauge-fill);
+  border-radius: calc(var(--gauge-h) / 2);
+  background: color-mix(in srgb, var(--gauge-fill) 10%, transparent);
+}
+
+.pace-gauge.is-hollow .gauge-track {
+  background: rgb(255 255 255 / 4%);
+}
+
+.gauge-risk-cap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--danger);
+  box-shadow: 0 0 6px rgb(255 107 110 / 70%);
+}
+
+.gauge-plan {
+  position: absolute;
+  z-index: 2;
+  top: -3px;
+  bottom: -3px;
+  left: var(--plan-at);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--plan);
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px rgb(18 20 25 / 85%);
+}
+
+.pace-gauge.gauge-large .gauge-plan {
+  top: -4px;
+  bottom: -4px;
+}

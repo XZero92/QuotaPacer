@@ -597,7 +597,7 @@ describe("QuotaPacer 오버레이", () => {
     expect(borrow).toHaveStyle({ left: "74%", width: "6%" });
   });
 
-  it("단일 provider는 블록 헤더를 생략하고 메타를 상단 헤더로 승격하며 상세 버튼을 연다", async () => {
+  it("단일 provider는 블록 헤더를 생략하고 메타를 상단 헤더로 승격하며 별도 상세 버튼은 두지 않는다", async () => {
     mockStartup({
       size: "large",
       usage: makeUsageView(
@@ -612,8 +612,12 @@ describe("QuotaPacer 오버레이", () => {
       container.querySelector(".board-header .freshness.is-stale"),
     ).toBeInTheDocument();
     expect(container.querySelector(".provider-chips")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "페이스 상세 열기" }));
-    expect(mocks.invoke).toHaveBeenCalledWith("show_pace_detail");
+    expect(
+      screen.queryByRole("button", { name: "페이스 상세 열기" }),
+    ).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll(".board-header-actions button"),
+    ).toHaveLength(1);
   });
 
   it("Reserve 활성 중에는 Reserve 레인과 소진된 일반 창 각주만 남긴다", async () => {
@@ -871,5 +875,149 @@ describe("QuotaPacer 오버레이", () => {
 
   it("fixture는 세 provider 모두 켜진 상태다", () => {
     expect(MAIN_PROVIDERS.every((provider) => provider.enabled)).toBe(true);
+  });
+
+  describe("Large 레인 퀵 피크 (C1-lite)", () => {
+    function peekToggles() {
+      return screen.getAllByRole("button", { name: /간략히 보기$/ });
+    }
+
+    async function renderBoard(opacity = 100) {
+      mockStartup({ size: "large", usage: mainView(), pace: MAIN_PACE });
+      const base = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(
+        (command: string, args?: Record<string, unknown>) =>
+          command === "get_effective_overlay_appearance"
+            ? Promise.resolve({
+                appearance: { overlayOpacity: opacity },
+                phase: "committed",
+                updateId: 0,
+              })
+            : base(command, args),
+      );
+      const view = render(<App />);
+      await screen.findByRole("region", { name: "QuotaPacer 페이스 보드" });
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
+          size: "large",
+        }),
+      );
+      return view;
+    }
+
+    it("셰브론으로 레인 아래 104px 피크를 하나만 열고 닫으며 Rust에 extraHeight를 보낸다", async () => {
+      const { container } = await renderBoard();
+      const overlay = container.querySelector("main") as HTMLElement;
+      const baseHeight = Number.parseFloat(
+        overlay.style.getPropertyValue("--overlay-height"),
+      );
+      const toggles = peekToggles();
+      expect(toggles.length).toBeGreaterThan(1);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+
+      fireEvent.click(toggles[0]);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "true");
+      expect(container.querySelectorAll(".lane-peek")).toHaveLength(1);
+      expect(
+        container.querySelector(".lane-peek .peek-stats")?.children,
+      ).toHaveLength(3);
+      expect(
+        Number.parseFloat(overlay.style.getPropertyValue("--overlay-height")),
+      ).toBe(Math.min(baseHeight + 104, 520));
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
+          size: "large",
+          extraHeight: 104,
+        }),
+      );
+
+      // Opening another lane moves the single peek.
+      fireEvent.click(toggles[1]);
+      expect(container.querySelectorAll(".lane-peek")).toHaveLength(1);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+
+      mocks.invoke.mockClear();
+      fireEvent.click(toggles[1]);
+      expect(container.querySelector(".lane-peek")).toBeNull();
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
+          size: "large",
+        }),
+      );
+    });
+
+    it("창 포커스를 잃거나 Esc를 누르거나 크기가 바뀌면 피크를 자동으로 접는다", async () => {
+      const { container } = await renderBoard();
+      fireEvent.click(peekToggles()[0]);
+      expect(container.querySelector(".lane-peek")).not.toBeNull();
+      fireEvent.blur(window);
+      expect(container.querySelector(".lane-peek")).toBeNull();
+
+      fireEvent.click(peekToggles()[0]);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(container.querySelector(".lane-peek")).toBeNull();
+
+      fireEvent.click(peekToggles()[0]);
+      emit("ui://overlay-size-changed", "middle");
+      emit("ui://overlay-size-changed", "large");
+      expect(container.querySelector(".lane-peek")).toBeNull();
+    });
+
+    it("주간 피크만 주간 계획 설정 링크로 설정 창의 해당 섹션을 연다", async () => {
+      const { container } = await renderBoard();
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^5시간 간략히 보기$/ })[0],
+      );
+      expect(container.querySelector(".lane-peek")).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "주간 계획 설정 ↗" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "자세히 →" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^주간 간략히 보기$/ })[0],
+      );
+      fireEvent.click(screen.getByRole("button", { name: "주간 계획 설정 ↗" }));
+      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+        section: "weekly-plan",
+      });
+    });
+
+    it("피크가 열린 동안에는 낮은 투명도에서도 오버레이를 불투명하게 보여준다", async () => {
+      const { container } = await renderBoard(50);
+      const overlay = container.querySelector("main") as HTMLElement;
+      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("0.5");
+      fireEvent.click(peekToggles()[0]);
+      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("1");
+      fireEvent.click(peekToggles()[0]);
+      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("0.5");
+    });
+
+    it("주간 레인 피크는 요일 배분, 단기 레인 피크는 타임라인과 3수치를 보여준다", async () => {
+      const { container } = await renderBoard();
+      const weeklyToggle = screen.getAllByRole("button", {
+        name: /^주간 간략히 보기$/,
+      })[0];
+      fireEvent.click(weeklyToggle);
+      expect(container.querySelector(".peek-allocation")).not.toBeNull();
+      expect(
+        [...container.querySelectorAll(".lane-peek dt")].map(
+          (node) => node.textContent,
+        )[0],
+      ).toBe("계획 편차");
+
+      const shortToggle = screen.getAllByRole("button", {
+        name: /^5시간 간략히 보기$/,
+      })[0];
+      fireEvent.click(shortToggle);
+      expect(container.querySelector(".peek-timeline")).not.toBeNull();
+      expect(
+        [...container.querySelectorAll(".lane-peek dt")].map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(["예측 근거", "리셋 때 예상", "신뢰도"]);
+    });
   });
 });

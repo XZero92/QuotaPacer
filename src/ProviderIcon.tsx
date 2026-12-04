@@ -2,7 +2,7 @@
  * Provider source marks, used only to tell rows apart — never as app branding.
  *
  * Identity boundary (docs/PROJECT_DIRECTION.md): data rows and chip labels in the
- * overlay at ≤16px, the pace-detail window at ≤20px. Never in the app icon, the tray
+ * overlay and the settings window at ≤16px. Never in the app icon, the tray
  * icon, window titles or native menus. Always a single colour (`currentColor`), so the
  * marks never compete with the safe / warning / danger semantics.
  *

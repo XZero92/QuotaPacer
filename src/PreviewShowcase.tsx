@@ -1,7 +1,7 @@
 /**
  * Browser-only visual harness. Opened with `npm run dev` + `?preview=showcase`
- * (or `detail`, `detail-en`). Renders the real overlay and detail components with
- * fixture data at the exact pixel sizes the Rust projection would give the windows.
+ * (the settings window is `settings` / `settings-en`, see SettingsPreview).
+ * Renders the real overlay components with fixture data at the exact pixel sizes the Rust projection would give the windows.
  * Never loaded inside Tauri (main.tsx decides before touching any Tauri API).
  */
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
@@ -12,7 +12,7 @@ import {
   type OverlayActions,
   type OverlaySize,
 } from "./Overlay";
-import { PaceDetailView } from "./PaceDetail";
+import { LANE_PEEK_HEIGHT } from "./LanePeek";
 import {
   CLI_MISSING_VIEW,
   CONSENT_VIEW,
@@ -35,8 +35,9 @@ import type {
   ProviderId,
   UsageViewState,
 } from "./types";
+import "./base.css";
+import "./atoms.css";
 import "./App.css";
-import "./PaceDetail.css";
 import "./PreviewShowcase.css";
 
 const noop = () => undefined;
@@ -46,7 +47,7 @@ function previewActions(
 ): OverlayActions {
   return {
     openSettings: noop,
-    openPaceDetail: noop,
+    openSettingsSection: noop,
     openMenu: noop,
     toggleProvider: onToggle ?? noop,
     recoveryForProvider: (providerState) =>
@@ -77,6 +78,7 @@ function Frame({
   hover = false,
   saved,
   interactive = false,
+  peek,
 }: {
   title: string;
   note?: string;
@@ -87,7 +89,10 @@ function Frame({
   hover?: boolean;
   saved?: ProviderId[];
   interactive?: boolean;
+  /** Large: window id whose quick peek starts open (toggles stay live). */
+  peek?: string;
 }) {
+  const [peekId, setPeekId] = useState<string | null>(peek ?? null);
   const [savedDisplay, setSavedDisplay] = useState<ProviderId[]>(
     saved ?? usage.layout.displayProviders,
   );
@@ -96,9 +101,9 @@ function Frame({
     // Re-project with the toggled display set, exactly like Rust would.
     return mainView(savedDisplay);
   }, [interactive, savedDisplay, usage]);
-  const actions = useMemo(
-    () =>
-      previewActions(
+  const actions = useMemo<OverlayActions>(
+    () => ({
+      ...previewActions(
         interactive
           ? (provider, visible) =>
               setSavedDisplay((current) =>
@@ -108,9 +113,17 @@ function Frame({
               )
           : undefined,
       ),
+      togglePeek: (windowId: string) =>
+        setPeekId((current) => (current === windowId ? null : windowId)),
+    }),
     [interactive],
   );
-  const { width, height } = overlayDimensions(size, view);
+  const peekWindowId = size === "large" ? peekId : null;
+  const { width, height } = overlayDimensions(
+    size,
+    view,
+    peekWindowId ? LANE_PEEK_HEIGHT : 0,
+  );
   return (
     <figure className="preview-frame">
       <figcaption>
@@ -137,6 +150,7 @@ function Frame({
               pace={pace}
               savedDisplayProviders={savedDisplay}
               actions={actions}
+              peekWindowId={peekWindowId}
             />
           </main>
         </div>
@@ -154,48 +168,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function DetailFrame({
-  language,
-  fixedHeight,
-}: {
-  language: Language;
-  fixedHeight?: boolean;
-}) {
-  return (
-    <figure className="preview-frame">
-      <figcaption>
-        <strong>
-          pace-detail · {language === "ko" ? "한국어" : "English"}
-        </strong>
-        <span>640 × {fixedHeight ? "680" : "full height"}</span>
-      </figcaption>
-      <LanguageProvider language={language}>
-        <div
-          className={`preview-detail detail-scroll ${fixedHeight ? "is-fixed" : ""}`}
-        >
-          <PaceDetailView
-            usage={mainView()}
-            pace={MAIN_PACE}
-            onOpenSettings={noop}
-          />
-        </div>
-      </LanguageProvider>
-    </figure>
-  );
-}
-
-export default function PreviewShowcase({ mode }: { mode: string }) {
-  if (mode === "detail" || mode === "detail-en") {
-    return (
-      <div className="preview-page is-detail">
-        <DetailFrame
-          language={mode === "detail-en" ? "en" : "ko"}
-          fixedHeight
-        />
-      </div>
-    );
-  }
-
+export default function PreviewShowcase() {
   const three = mainView();
   const two = mainView(["codex", "claude_code"]);
   const one = mainView(["codex"]);
@@ -295,6 +268,59 @@ export default function PreviewShowcase({ mode }: { mode: string }) {
           size="large"
           usage={SCROLL_VIEW}
           pace={SCROLL_PACE}
+        />
+      </Section>
+
+      <Section title="Large · quick peek (C1-lite)">
+        <Frame
+          title="Peek · Codex 7d allocation"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          peek="codex/codex:secondary"
+          note="+104 peek"
+        />
+        <Frame
+          title="Peek · Claude 5h timeline"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/five_hour"
+          note="+104 peek"
+        />
+        <Frame
+          title="Peek · Claude 7d runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/seven_day"
+          note="+104 peek"
+        />
+        <Frame
+          title="Peek · 3 providers (capped 520)"
+          size="large"
+          usage={three}
+          pace={MAIN_PACE}
+          peek="codex/codex:secondary"
+          note="+104 peek"
+        />
+        <Frame
+          title="Peek · EN 7d"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          language="en"
+          peek="codex/codex:secondary"
+          note="+104 peek"
+        />
+        <Frame
+          title="Peek · EN 5h risk"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          language="en"
+          peek="claude_code/five_hour"
+          note="+104 peek"
         />
       </Section>
 
@@ -508,11 +534,6 @@ export default function PreviewShowcase({ mode }: { mode: string }) {
           usage={MIXED_SMALL_VIEW}
           pace={MIXED_SMALL_PACE}
         />
-      </Section>
-
-      <Section title="pace-detail window">
-        <DetailFrame language="ko" />
-        <DetailFrame language="en" />
       </Section>
     </div>
   );
