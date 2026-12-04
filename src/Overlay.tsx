@@ -30,7 +30,7 @@ import {
 } from "./pace";
 import { PaceGauge } from "./PaceGauge";
 import { ProviderIcon } from "./ProviderIcon";
-import { LANE_PEEK_HEIGHT, LanePeek } from "./LanePeek";
+import { LaneDrawer, laneDrawerHeightFor } from "./LaneDrawer";
 import { LAYOUT } from "./layoutProjection";
 import type {
   ExtraUsageStatus,
@@ -91,9 +91,9 @@ export interface ConsentActions {
 
 export interface OverlayActions {
   openSettings: () => void;
-  /** Opens settings scrolled to one section (e.g. the lane peek's plan link). */
+  /** Opens settings scrolled to one section (e.g. the lane drawer's plan link). */
   openSettingsSection: (section: SettingsSection) => void;
-  /** Large only: opens/closes the quick peek under a window lane. */
+  /** Large only: opens/closes the lane drawer under a window lane. */
   togglePeek?: (windowId: string) => void;
   openMenu: (position: OverlayMenuPosition) => void;
   toggleProvider: (provider: ProviderId, visible: boolean) => void;
@@ -115,7 +115,7 @@ export interface OverlayProps {
   actions: OverlayActions;
   /** Preview-only: render hover affordances (⋯) as if hovered. */
   forceHover?: boolean;
-  /** Large lane whose quick peek is open (see `peekableWindowIds`). */
+  /** Large lane whose drawer is open (see `peekableWindowIds`). */
   peekWindowId?: string | null;
 }
 
@@ -1341,12 +1341,12 @@ function LaneShell({
   );
 }
 
-/** Lanes with a reset-based forecast can open the quick peek. */
+/** Lanes with a reset-based forecast can open the lane drawer. */
 function isPeekableRow(row: LargeLayoutRow) {
   return row.kind === "short" || row.kind === "detail";
 }
 
-/** Window ids whose Large lane can show the quick peek right now. */
+/** Window ids whose Large lane can show the lane drawer right now. */
 export function peekableWindowIds(usage: UsageViewState): Set<string> {
   const ids = new Set<string>();
   for (const section of usage.layout.large.sections) {
@@ -1367,7 +1367,7 @@ function PeekToggle({
   onToggle: () => void;
 }) {
   const language = useLanguage();
-  const name = text(language, "간략히 보기", "Quick peek");
+  const name = text(language, "자세히 보기", "Show details");
   return (
     <button
       type="button"
@@ -1698,7 +1698,9 @@ function LargeOverlay({
         : { top, bottom },
     );
   }, []);
-  const peekExtra = peekWindowId ? LANE_PEEK_HEIGHT : 0;
+  const peekExtra = peekWindowId
+    ? laneDrawerHeightFor(usage, pace, peekWindowId)
+    : 0;
   const scrollable =
     layout.contentHeight + peekExtra >
     largeOverlayHeight(layout.height, peekExtra) + 0.5;
@@ -1707,14 +1709,12 @@ function LargeOverlay({
   }, [updateScrollState, layout.contentHeight, layout.height, peekExtra]);
   useEffect(() => {
     if (!peekWindowId) return;
-    // Near the 520px cap the board scrolls: keep the opened peek in view.
-    const frame = window.requestAnimationFrame(() => {
-      scrollRef.current
-        ?.querySelector(".lane-peek")
-        ?.scrollIntoView?.({ block: "nearest" });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [peekWindowId]);
+    // Near the 520px cap the board scrolls: keep the lane and its drawer in
+    // view. The board already has its new height in the DOM at this point.
+    scrollRef.current
+      ?.querySelector(".lane-drawer")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [peekWindowId, peekExtra]);
 
   if (layout.isEmptyGuide || layout.sections.length === 0) {
     return <EmptyGuide size="large" actions={actions} />;
@@ -1844,7 +1844,7 @@ function LargeOverlay({
                       }
                     />
                     {peekOpen && (
-                      <LanePeek
+                      <LaneDrawer
                         window={window}
                         pace={paceByWindow.get(window.id)}
                         updatedAt={updatedAt}
@@ -1873,7 +1873,7 @@ function paceFor(pace: PaceViewState, windowId: string) {
   return pace.windows.find((window) => window.windowId === windowId);
 }
 
-/** Large height with the quick peek added, capped like Rust (520px). */
+/** Large height with the lane drawer added, capped like Rust (520px). */
 function largeOverlayHeight(height: number, peekExtra: number) {
   return peekExtra > 0
     ? Math.min(height + peekExtra, LAYOUT.largeMaxHeight)

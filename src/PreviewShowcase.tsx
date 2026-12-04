@@ -12,7 +12,7 @@ import {
   type OverlayActions,
   type OverlaySize,
 } from "./Overlay";
-import { LANE_PEEK_HEIGHT } from "./LanePeek";
+import { laneDrawerHeightFor } from "./LaneDrawer";
 import {
   CLI_MISSING_VIEW,
   CONSENT_VIEW,
@@ -89,7 +89,7 @@ function Frame({
   hover?: boolean;
   saved?: ProviderId[];
   interactive?: boolean;
-  /** Large: window id whose quick peek starts open (toggles stay live). */
+  /** Large: window id whose lane drawer starts open (toggles stay live). */
   peek?: string;
 }) {
   const [peekId, setPeekId] = useState<string | null>(peek ?? null);
@@ -122,7 +122,7 @@ function Frame({
   const { width, height } = overlayDimensions(
     size,
     view,
-    peekWindowId ? LANE_PEEK_HEIGHT : 0,
+    peekWindowId ? laneDrawerHeightFor(view, pace, peekWindowId) : 0,
   );
   return (
     <figure className="preview-frame">
@@ -271,56 +271,90 @@ export default function PreviewShowcase() {
         />
       </Section>
 
-      <Section title="Large · quick peek (C1-lite)">
+      <Section title="Large · lane drawer (full C1)">
         <Frame
-          title="Peek · Codex 7d allocation"
+          title="Drawer · 5h"
           size="large"
           usage={one}
           pace={MAIN_PACE}
-          peek="codex/codex:secondary"
-          note="+104 peek"
+          peek="codex/codex:primary"
+          note="+174 drawer"
         />
         <Frame
-          title="Peek · Claude 5h timeline"
+          title="Drawer · 5h runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           peek="claude_code/five_hour"
-          note="+104 peek"
+          note="+226 drawer"
         />
         <Frame
-          title="Peek · Claude 7d runs out"
+          title="Drawer · 7d"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          peek="codex/codex:secondary"
+          note="+270 drawer"
+        />
+        <Frame
+          title="Drawer · 7d runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           peek="claude_code/seven_day"
-          note="+104 peek"
+          note="+322 drawer"
         />
         <Frame
-          title="Peek · 3 providers (capped 520)"
+          title="Drawer · 3 providers (capped 520)"
           size="large"
           usage={three}
           pace={MAIN_PACE}
-          peek="codex/codex:secondary"
-          note="+104 peek"
+          peek="claude_code/seven_day"
+          note="+322 drawer"
         />
         <Frame
-          title="Peek · EN 7d"
+          title="Drawer · session reported 7d"
+          size="large"
+          usage={SESSION_VIEW}
+          pace={SESSION_PACE}
+          peek="claude_code/seven_day"
+          note="+270 drawer"
+        />
+        <Frame
+          title="Drawer · EN 5h"
           size="large"
           usage={one}
           pace={MAIN_PACE}
           language="en"
-          peek="codex/codex:secondary"
-          note="+104 peek"
+          peek="codex/codex:primary"
+          note="+174 drawer"
         />
         <Frame
-          title="Peek · EN 5h risk"
+          title="Drawer · EN 5h runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           language="en"
           peek="claude_code/five_hour"
-          note="+104 peek"
+          note="+226 drawer"
+        />
+        <Frame
+          title="Drawer · EN 7d"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          language="en"
+          peek="codex/codex:secondary"
+          note="+270 drawer"
+        />
+        <Frame
+          title="Drawer · EN 7d runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          language="en"
+          peek="claude_code/seven_day"
+          note="+322 drawer"
         />
       </Section>
 

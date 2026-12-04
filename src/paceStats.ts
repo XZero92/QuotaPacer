@@ -3,12 +3,11 @@ import {
   confidenceLabel,
   formatClockHour,
   formatObservedDuration,
-  formatPlanDifference,
 } from "./pace";
 import type { Language, PaceWindowView } from "./types";
 import { sessionReportedLabel } from "./usage";
 
-/** One evidence tile, used by the Large lane peek. */
+/** One evidence tile in the Large lane drawer (kept short: ~90px wide). */
 export interface StatProps {
   label: string;
   value: string;
@@ -110,7 +109,7 @@ export function cardStats(
             detail:
               pace.forecastBasis === "recent"
                 ? text(language, "관측 속도 기준", "Observed pace")
-                : text(language, "창 시작 이후 평균", "Since the window began"),
+                : text(language, "창 시작 이후 평균", "Since start"),
             tone: "neutral",
           }
         : pending(text(language, "예측 근거", "Basis")),
@@ -120,9 +119,9 @@ export function cardStats(
         value: confidenceLabel(pace, language),
         detail:
           pace?.forecastConfidence === "confirmed"
-            ? text(language, "충분히 관측됨", "Enough observations")
+            ? text(language, "충분히 관측됨", "Well observed")
             : pace?.forecastConfidence === "provisional"
-              ? text(language, "관측이 더 필요함", "Needs more data")
+              ? text(language, "관측 더 필요", "Needs more data")
               : null,
         tone:
           pace?.forecastConfidence === "confirmed"
@@ -141,7 +140,12 @@ export function cardStats(
       ? {
           label: deltaLabel,
           value: signedPoints(delta, language),
-          detail: formatPlanDifference(delta, language),
+          detail:
+            delta > 1
+              ? text(language, "계획 초과", "Over plan")
+              : delta < -1
+                ? text(language, "계획보다 여유", "Under plan")
+                : text(language, "계획대로", "On plan"),
           tone: delta > 1 ? "warn" : delta < -1 ? "ok" : "neutral",
         }
       : pending(deltaLabel);
@@ -149,7 +153,7 @@ export function cardStats(
   const segment = pace?.currentSegmentRemainingPercent;
   const segmentEndsAt = pace?.currentSegmentEndsAt;
   let segmentStat: StatProps = pending(
-    text(language, "현재 구간 여유", "Segment headroom"),
+    text(language, "현재 구간 여유", "Segment left"),
   );
   if (
     segment !== null &&
@@ -162,27 +166,19 @@ export function cardStats(
     segmentStat =
       segment > -0.5
         ? {
-            label: text(language, "현재 구간 여유", "Segment headroom"),
+            label: text(language, "현재 구간 여유", "Segment left"),
             value: `${Math.max(0, Math.round(segment))}%`,
-            detail: text(
-              language,
-              `${clock}까지 쓸 수 있는 몫`,
-              `Usable until ${clock}`,
-            ),
+            detail: text(language, `${clock}까지 여유`, `Until ${clock}`),
             tone: "ok",
           }
         : {
-            label: text(language, "현재 구간 초과", "Segment overrun"),
+            label: text(language, "현재 구간 초과", "Segment over"),
             value: text(
               language,
               `${Math.round(Math.abs(segment))}%p`,
               `${Math.round(Math.abs(segment))} pp`,
             ),
-            detail: text(
-              language,
-              "다음 구간에서 당겨 씀",
-              "Borrowed from later segments",
-            ),
+            detail: text(language, "다음 구간 몫 사용", "From later days"),
             tone: "warn",
           };
   }

@@ -41,7 +41,7 @@ import {
   OverlaySurface,
   peekableWindowIds,
 } from "./Overlay";
-import { LANE_PEEK_HEIGHT } from "./LanePeek";
+import { laneDrawerHeightFor } from "./LaneDrawer";
 import "./base.css";
 import "./atoms.css";
 import "./App.css";
@@ -82,6 +82,7 @@ function App() {
   const [pace, setPace] = useState<PaceViewState>(INITIAL_PACE_STATE);
   const [sizeMode, setSizeMode] = useState<OverlaySize>("middle");
   const [peekWindowId, setPeekWindowId] = useState<string | null>(null);
+  const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
   const [savedDisplayProviders, setSavedDisplayProviders] = useState<
     ProviderId[]
   >([...REGISTERED_PROVIDERS]);
@@ -408,28 +409,46 @@ function App() {
     document.documentElement.lang = language;
   }, [language]);
 
-  // The quick peek only exists on a Large lane that is still shown.
+  // The lane drawer only exists on a Large lane that is still shown.
   const activePeek =
     sizeMode === "large" &&
     peekWindowId !== null &&
     peekableWindowIds(usage).has(peekWindowId)
       ? peekWindowId
       : null;
-  const peekExtra = activePeek ? LANE_PEEK_HEIGHT : 0;
+  const peekExtra = activePeek
+    ? laneDrawerHeightFor(usage, pace, activePeek)
+    : 0;
 
+  // The drawer stays open while the user works in another window; only an
+  // explicit action (toggle, Esc, another lane, size change, hiding) closes it.
   useEffect(() => {
     if (!activePeek) return;
     const close = () => setPeekWindowId(null);
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") close();
     };
-    window.addEventListener("blur", close);
+    const closeWhenHidden = () => {
+      if (document.hidden) close();
+    };
     window.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("visibilitychange", closeWhenHidden);
     return () => {
-      window.removeEventListener("blur", close);
       window.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("visibilitychange", closeWhenHidden);
     };
   }, [activePeek]);
+
+  useEffect(() => {
+    const focus = () => setWindowFocused(true);
+    const blur = () => setWindowFocused(false);
+    window.addEventListener("focus", focus);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
 
   const dimensions = overlayDimensions(sizeMode, usage, peekExtra);
   const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}:${peekExtra}`;
@@ -442,9 +461,12 @@ function App() {
         : { size: sizeMode },
     );
   }, [layoutKey, peekExtra, sizeMode, sizeReady]);
-  // A peek is read up close: show it opaque unless opacity is being previewed.
+  // An open drawer is read up close: opaque while the overlay has focus (and
+  // opacity is not being previewed); back to the user's opacity on blur.
   const effectiveOpacity =
-    activePeek && appearancePhase !== "preview" ? 100 : opacity;
+    activePeek && windowFocused && appearancePhase !== "preview"
+      ? 100
+      : opacity;
 
   return (
     <LanguageProvider language={language}>

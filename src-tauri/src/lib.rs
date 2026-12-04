@@ -57,8 +57,9 @@ const SETTINGS_WINDOW_WIDTH: f64 = 520.0;
 const SETTINGS_WINDOW_HEIGHT: f64 = 660.0;
 /// Logical gap between the overlay and the settings window placed beside it.
 const SETTINGS_WINDOW_GAP: f64 = 12.0;
-/// Upper bound for the Large lane peek drawer (the UI asks for 104px).
-const MAX_PEEK_EXTRA_HEIGHT: f64 = 140.0;
+/// Upper bound for the Large lane drawer. The UI asks for one of four fixed
+/// heights (174 / 226 / 270 / 322px); anything larger is clamped.
+const MAX_PEEK_EXTRA_HEIGHT: f64 = 340.0;
 
 fn clamp_peek_extra_height(value: Option<f64>) -> f64 {
     match value {
@@ -72,11 +73,6 @@ fn clamp_peek_extra_height(value: Option<f64>) -> f64 {
 #[derive(Debug, Default)]
 struct OverlayPeekState {
     extra_height: f64,
-    /// Overlay position just before the peek opened.
-    restore_position: Option<PhysicalPosition<i32>>,
-    /// Where the last peek resize left the overlay. A different position on close
-    /// means the user dragged it meanwhile, and the drag wins over the restore.
-    expected_position: Option<PhysicalPosition<i32>>,
 }
 
 impl OverlayPeekState {
@@ -84,33 +80,25 @@ impl OverlayPeekState {
         self.extra_height > 0.0
     }
 
-    /// Applies the next peek height before the window is resized. Returns the
-    /// position to move back to once the window has shrunk (closing only).
-    fn transition(
-        &mut self,
-        next_extra_height: f64,
-        current_position: Option<PhysicalPosition<i32>>,
-    ) -> Option<PhysicalPosition<i32>> {
-        let opening = !self.is_open() && next_extra_height > 0.0;
-        let closing = self.is_open() && next_extra_height <= 0.0;
+    fn set_extra_height(&mut self, next_extra_height: f64) {
         self.extra_height = next_extra_height.max(0.0);
-        if opening {
-            self.restore_position = current_position;
-            self.expected_position = None;
-            return None;
-        }
-        if closing {
-            let restore = self.restore_position.take();
-            let expected = self.expected_position.take();
-            return restore.filter(|_| expected.is_none() || expected == current_position);
-        }
-        None
     }
+}
 
-    fn record_position(&mut self, position: Option<PhysicalPosition<i32>>) {
-        if self.is_open() {
-            self.expected_position = position;
-        }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ResizeAnchor {
+    NearestEdge,
+    TopEdge,
+    KeepPosition,
+}
+
+fn overlay_resize_anchor(drawer_resize: bool, top_anchor_active: bool) -> ResizeAnchor {
+    if drawer_resize {
+        ResizeAnchor::KeepPosition
+    } else if top_anchor_active {
+        ResizeAnchor::TopEdge
+    } else {
+        ResizeAnchor::NearestEdge
     }
 }
 
@@ -1092,28 +1080,20 @@ fn set_overlay_layout(
     } else {
         0.0
     };
-    let (was_open, restore) = {
+    let was_open = {
         let mut peek = state
             .overlay_peek
             .lock()
             .map_err(|_| "오버레이 펼침 상태를 잠글 수 없습니다.".to_string())?;
         let was_open = peek.is_open();
-        (
-            was_open,
-            peek.transition(peek_extra_height, window.outer_position().ok()),
-        )
+        peek.set_extra_height(peek_extra_height);
+        was_open
     };
-    // The peek grows the board downward from the lane the user just clicked.
-    let anchor_top = state.top_anchor_active() || was_open || peek_extra_height > 0.0;
-    resize_overlay_window(&window, size, &usage.layout, peek_extra_height, anchor_top)?;
-    if let Some(position) = restore {
-        window
-            .set_position(position)
-            .map_err(|error| error.to_string())?;
-    }
-    if let Ok(mut peek) = state.overlay_peek.lock() {
-        peek.record_position(window.outer_position().ok());
-    }
+    let anchor = overlay_resize_anchor(
+        was_open || peek_extra_height > 0.0,
+        state.top_anchor_active(),
+    );
+    resize_overlay_window(&window, size, &usage.layout, peek_extra_height, anchor)?;
     Ok(())
 }
 
@@ -1535,19 +1515,23 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
         let _ = menus.sync(size);
     }
     if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
-        // Leaving Large closes the lane peek: move back to the pre-peek spot first so
-        // the new size anchors from where the board really was.
         let mut peek_extra_height = 0.0;
         if let Some(state) = app.try_state::<AppState>() {
             if let Ok(mut peek) = state.overlay_peek.lock() {
                 if size == OverlaySize::Large {
                     peek_extra_height = peek.extra_height;
-                } else if let Some(position) = peek.transition(0.0, window.outer_position().ok()) {
-                    let _ = window.set_position(position);
+                } else {
+                    peek.set_extra_height(0.0);
                 }
             }
         }
-        let _ = resize_overlay_window(&window, size, &layout, peek_extra_height, false);
+        let _ = resize_overlay_window(
+            &window,
+            size,
+            &layout,
+            peek_extra_height,
+            ResizeAnchor::NearestEdge,
+        );
     }
     let _ = app.emit("ui://overlay-size-changed", size);
 }
@@ -1591,7 +1575,7 @@ fn resize_overlay_window(
     size: OverlaySize,
     layout: &OverlayLayoutProjection,
     peek_extra_height: f64,
-    anchor_top: bool,
+    anchor: ResizeAnchor,
 ) -> Result<(), String> {
     let old_position = window.outer_position().ok();
     let old_size = window.outer_size().ok();
@@ -1606,25 +1590,29 @@ fn resize_overlay_window(
         .set_size(LogicalSize::new(width, height))
         .map_err(|error| error.to_string())?;
 
+    if anchor == ResizeAnchor::KeepPosition {
+        return Ok(());
+    }
+
     if let (Some(position), Some(old_size), Some(monitor), Ok(new_size)) =
         (old_position, old_size, monitor, window.outer_size())
     {
-        let adjusted = if anchor_top {
-            top_anchored_position(
+        let adjusted = match anchor {
+            ResizeAnchor::TopEdge => top_anchored_position(
                 monitor.work_area().position,
                 monitor.work_area().size,
                 position,
                 old_size,
                 new_size,
-            )
-        } else {
-            anchored_position(
+            ),
+            ResizeAnchor::NearestEdge => anchored_position(
                 monitor.work_area().position,
                 monitor.work_area().size,
                 position,
                 old_size,
                 new_size,
-            )
+            ),
+            ResizeAnchor::KeepPosition => unreachable!(),
         };
         window
             .set_position(adjusted)
@@ -1721,19 +1709,10 @@ fn install_window_handlers(window: &WebviewWindow) {
                 let _ = window_for_event.hide();
             }
         }
-        WindowEvent::Moved(position) => {
-            let Some(state) = handle.try_state::<AppState>() else {
-                return;
-            };
-            let peek_open = state
-                .overlay_peek
-                .lock()
-                .map(|peek| peek.is_open())
-                .unwrap_or(false);
-            if should_persist_window_position(
-                window_for_event.is_minimized().unwrap_or(false),
-                peek_open,
-            ) {
+        WindowEvent::Moved(position)
+            if should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) =>
+        {
+            if let Some(state) = handle.try_state::<AppState>() {
                 let _ = state.settings.set_window_position(StoredPosition {
                     x: position.x,
                     y: position.y,
@@ -1824,10 +1803,8 @@ fn should_hide_main_window(is_visible: bool, is_minimized: bool) -> bool {
     is_visible && !is_minimized
 }
 
-/// The overlay position is not persisted while minimized or while the Large lane
-/// peek temporarily resizes it (closing the peek restores the saved spot).
-fn should_persist_window_position(is_minimized: bool, peek_open: bool) -> bool {
-    !is_minimized && !peek_open
+fn should_persist_window_position(is_minimized: bool) -> bool {
+    !is_minimized
 }
 
 /// Opens the settings window, optionally revealing one section. A hidden window is
@@ -1942,11 +1919,11 @@ mod tests {
     use super::{
         anchored_position, apply_launch_at_login_change, clamp_peek_extra_height,
         display_provider_from_menu_id, is_pace_settings_menu_id, overlay_dimensions,
-        overlay_size_from_menu_id, peeked_overlay_dimensions,
+        overlay_resize_anchor, overlay_size_from_menu_id, peeked_overlay_dimensions,
         settings_window_position_beside_overlay, should_hide_main_window,
         should_persist_window_position, top_anchored_position, validated_overlay_menu_position,
         OverlayAppearance, OverlayAppearancePhase, OverlayAppearancePreviewController,
-        OverlayMenuPosition, OverlayPeekState,
+        OverlayMenuPosition, OverlayPeekState, ResizeAnchor,
     };
     use crate::settings::OverlaySize;
     use crate::usage::{
@@ -2389,9 +2366,8 @@ mod tests {
 
     #[test]
     fn minimized_overlay_position_is_not_persisted() {
-        assert!(!should_persist_window_position(true, false));
-        assert!(should_persist_window_position(false, false));
-        assert!(!should_persist_window_position(false, true));
+        assert!(!should_persist_window_position(true));
+        assert!(should_persist_window_position(false));
     }
 
     #[test]
@@ -2488,67 +2464,69 @@ mod tests {
         let short = usage_window("five-hours", 300);
         let weekly = usage_window("weekly", 7 * 24 * 60);
         let layout = codex_layout(vec![short.clone(), weekly], false);
-        assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &layout, None, 104.0),
-            (360.0, 240.0)
-        );
+        // Base Large height is 136px: each drawer height is added as is.
+        for (drawer, height) in [
+            (174.0, 310.0),
+            (226.0, 362.0),
+            (270.0, 406.0),
+            (322.0, 458.0),
+        ] {
+            assert_eq!(
+                peeked_overlay_dimensions(OverlaySize::Large, &layout, None, drawer),
+                (360.0, height)
+            );
+        }
         assert_eq!(
             peeked_overlay_dimensions(OverlaySize::Large, &layout, None, 0.0),
             overlay_dimensions(OverlaySize::Large, &layout, None)
         );
         assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Middle, &layout, None, 104.0),
+            peeked_overlay_dimensions(OverlaySize::Middle, &layout, None, 322.0),
             overlay_dimensions(OverlaySize::Middle, &layout, None)
         );
         let twelve_short = codex_layout(vec![short; 12], false);
         assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &twelve_short, None, 104.0),
+            peeked_overlay_dimensions(OverlaySize::Large, &twelve_short, None, 322.0),
             (360.0, 520.0)
         );
         assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &layout, Some(200.0), 104.0),
+            peeked_overlay_dimensions(OverlaySize::Large, &layout, Some(200.0), 322.0),
             (360.0, 200.0)
         );
         assert_eq!(clamp_peek_extra_height(None), 0.0);
         assert_eq!(clamp_peek_extra_height(Some(f64::NAN)), 0.0);
         assert_eq!(clamp_peek_extra_height(Some(-5.0)), 0.0);
-        assert_eq!(clamp_peek_extra_height(Some(104.0)), 104.0);
-        assert_eq!(clamp_peek_extra_height(Some(500.0)), 140.0);
+        assert_eq!(clamp_peek_extra_height(Some(174.0)), 174.0);
+        assert_eq!(clamp_peek_extra_height(Some(322.0)), 322.0);
+        assert_eq!(clamp_peek_extra_height(Some(500.0)), 340.0);
     }
 
     #[test]
-    fn lane_peek_restores_the_exact_pre_peek_position_on_close() {
+    fn drawer_resizes_keep_the_overlay_position_without_inward_clamping() {
+        assert_eq!(
+            overlay_resize_anchor(true, false),
+            ResizeAnchor::KeepPosition
+        );
+        assert_eq!(
+            overlay_resize_anchor(true, true),
+            ResizeAnchor::KeepPosition
+        );
+        assert_eq!(overlay_resize_anchor(false, true), ResizeAnchor::TopEdge);
+        assert_eq!(
+            overlay_resize_anchor(false, false),
+            ResizeAnchor::NearestEdge
+        );
+
         let mut peek = OverlayPeekState::default();
-        let home = PhysicalPosition::new(1544, 930);
-        assert_eq!(peek.transition(104.0, Some(home)), None);
+        assert!(!peek.is_open());
+        peek.set_extra_height(322.0);
         assert!(peek.is_open());
-        // Opening near the bottom edge clamps the overlay upward.
-        peek.record_position(Some(PhysicalPosition::new(1544, 826)));
-        // A background layout change while open keeps the restore point.
-        assert_eq!(
-            peek.transition(104.0, Some(PhysicalPosition::new(1544, 826))),
-            None
-        );
-        peek.record_position(Some(PhysicalPosition::new(1544, 800)));
-        assert_eq!(
-            peek.transition(0.0, Some(PhysicalPosition::new(1544, 800))),
-            Some(home)
-        );
+        assert_eq!(peek.extra_height, 322.0);
+        peek.set_extra_height(174.0);
+        assert!(peek.is_open());
+        assert_eq!(peek.extra_height, 174.0);
+        peek.set_extra_height(-10.0);
         assert!(!peek.is_open());
-        // Closing again is a no-op.
-        assert_eq!(peek.transition(0.0, Some(home)), None);
-    }
-
-    #[test]
-    fn lane_peek_keeps_a_user_drag_instead_of_restoring() {
-        let mut peek = OverlayPeekState::default();
-        peek.transition(104.0, Some(PhysicalPosition::new(100, 100)));
-        peek.record_position(Some(PhysicalPosition::new(100, 100)));
-        // The user dragged the overlay while the peek was open.
-        assert_eq!(
-            peek.transition(0.0, Some(PhysicalPosition::new(640, 320))),
-            None
-        );
-        assert!(!peek.is_open());
+        assert_eq!(peek.extra_height, 0.0);
     }
 }

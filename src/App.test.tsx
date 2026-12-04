@@ -877,13 +877,30 @@ describe("QuotaPacer 오버레이", () => {
     expect(MAIN_PROVIDERS.every((provider) => provider.enabled)).toBe(true);
   });
 
-  describe("Large 레인 퀵 피크 (C1-lite)", () => {
-    function peekToggles() {
-      return screen.getAllByRole("button", { name: /간략히 보기$/ });
+  describe("Large 레인 서랍 (온전한 C1)", () => {
+    function drawerToggles() {
+      return screen.getAllByRole("button", { name: /자세히 보기$/ });
     }
 
-    async function renderBoard(opacity = 100) {
-      mockStartup({ size: "large", usage: mainView(), pace: MAIN_PACE });
+    function toggleFor(name: string) {
+      return screen.getAllByRole("button", {
+        name: new RegExp(`^${name} 자세히 보기$`),
+      })[0];
+    }
+
+    function overlayHeight(container: HTMLElement) {
+      const overlay = container.querySelector("main") as HTMLElement;
+      return Number.parseFloat(
+        overlay.style.getPropertyValue("--overlay-height"),
+      );
+    }
+
+    async function renderBoard(
+      opacity = 100,
+      usage = mainView(),
+      pace = MAIN_PACE,
+    ) {
+      mockStartup({ size: "large", usage, pace });
       const base = mocks.invoke.getMockImplementation()!;
       mocks.invoke.mockImplementation(
         (command: string, args?: Record<string, unknown>) =>
@@ -905,40 +922,41 @@ describe("QuotaPacer 오버레이", () => {
       return view;
     }
 
-    it("셰브론으로 레인 아래 104px 피크를 하나만 열고 닫으며 Rust에 extraHeight를 보낸다", async () => {
-      const { container } = await renderBoard();
-      const overlay = container.querySelector("main") as HTMLElement;
-      const baseHeight = Number.parseFloat(
-        overlay.style.getPropertyValue("--overlay-height"),
+    it("유형별 고정 높이 4종(174/226/270/322)을 서랍과 Rust extraHeight에 똑같이 쓴다", async () => {
+      // One provider keeps the board under the 520px cap, so every height shows.
+      const { container } = await renderBoard(
+        100,
+        mainView(["codex", "claude_code"]),
       );
-      const toggles = peekToggles();
-      expect(toggles.length).toBeGreaterThan(1);
-      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
-
-      fireEvent.click(toggles[0]);
-      expect(toggles[0]).toHaveAttribute("aria-expanded", "true");
-      expect(container.querySelectorAll(".lane-peek")).toHaveLength(1);
-      expect(
-        container.querySelector(".lane-peek .peek-stats")?.children,
-      ).toHaveLength(3);
-      expect(
-        Number.parseFloat(overlay.style.getPropertyValue("--overlay-height")),
-      ).toBe(Math.min(baseHeight + 104, 520));
-      await waitFor(() =>
-        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
-          size: "large",
-          extraHeight: 104,
-        }),
+      const base = overlayHeight(container);
+      const cases: Array<[HTMLElement, number]> = [
+        [drawerToggles()[0], 174], // Codex 5h, on pace
+        [drawerToggles()[1], 270], // Codex 7d, on pace
+        [drawerToggles()[2], 226], // Claude 5h, runs out before reset
+        [drawerToggles()[3], 322], // Claude 7d, runs out before reset
+      ];
+      for (const [toggle, height] of cases) {
+        fireEvent.click(toggle);
+        const drawer = container.querySelector(".lane-drawer") as HTMLElement;
+        expect(drawer).toHaveStyle({ height: `${height}px` });
+        expect(overlayHeight(container)).toBe(Math.min(base + height, 520));
+        await waitFor(() =>
+          expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
+            size: "large",
+            extraHeight: height,
+          }),
+        );
+      }
+      // Only one drawer is ever open; switching lanes never closes in between.
+      expect(container.querySelectorAll(".lane-drawer")).toHaveLength(1);
+      expect(mocks.invoke).not.toHaveBeenCalledWith(
+        "set_overlay_layout",
+        expect.objectContaining({ extraHeight: 0 }),
       );
-
-      // Opening another lane moves the single peek.
-      fireEvent.click(toggles[1]);
-      expect(container.querySelectorAll(".lane-peek")).toHaveLength(1);
-      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
 
       mocks.invoke.mockClear();
-      fireEvent.click(toggles[1]);
-      expect(container.querySelector(".lane-peek")).toBeNull();
+      fireEvent.click(drawerToggles()[3]);
+      expect(container.querySelector(".lane-drawer")).toBeNull();
       await waitFor(() =>
         expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
           size: "large",
@@ -946,78 +964,139 @@ describe("QuotaPacer 오버레이", () => {
       );
     });
 
-    it("창 포커스를 잃거나 Esc를 누르거나 크기가 바뀌면 피크를 자동으로 접는다", async () => {
+    it("위험 서랍은 현재·소진 예상·리셋 강조 상자를, 정상 서랍은 타임라인을 보여준다", async () => {
       const { container } = await renderBoard();
-      fireEvent.click(peekToggles()[0]);
-      expect(container.querySelector(".lane-peek")).not.toBeNull();
-      fireEvent.blur(window);
-      expect(container.querySelector(".lane-peek")).toBeNull();
+      fireEvent.click(toggleFor("주간"));
+      const weekly = container.querySelector(".lane-drawer") as HTMLElement;
+      expect(weekly.querySelector(".drawer-allocation")).not.toBeNull();
+      expect(weekly.querySelector(".drawer-range")).toHaveTextContent(
+        "수 21:00 – 목 21:00",
+      );
+      expect(weekly.querySelector(".drawer-basis")).toHaveTextContent(
+        "예측 기준 최근 6시간 관측",
+      );
+      expect(weekly.querySelector(".drawer-timeline")).not.toBeNull();
+      expect(
+        [...weekly.querySelectorAll(".drawer-stat dt")].map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(["계획 편차", "현재 구간 여유", "리셋 때 예상"]);
 
-      fireEvent.click(peekToggles()[0]);
-      fireEvent.keyDown(window, { key: "Escape" });
-      expect(container.querySelector(".lane-peek")).toBeNull();
-
-      fireEvent.click(peekToggles()[0]);
-      emit("ui://overlay-size-changed", "middle");
-      emit("ui://overlay-size-changed", "large");
-      expect(container.querySelector(".lane-peek")).toBeNull();
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^5시간 자세히 보기$/ })[1],
+      );
+      const risky = container.querySelector(".lane-drawer") as HTMLElement;
+      expect(risky).toHaveClass("is-risk");
+      const milestones = within(
+        risky.querySelector(".drawer-milestones") as HTMLElement,
+      ).getAllByRole("listitem");
+      expect(milestones.map((item) => item.firstChild?.textContent)).toEqual([
+        "현재",
+        "소진 예상",
+        "리셋",
+      ]);
+      expect(risky.querySelector(".drawer-lead")).toHaveTextContent(
+        /^리셋보다 .+ 일찍 소진$/,
+      );
+      // The risk box replaces the timeline; the third tile stays "at reset".
+      expect(risky.querySelector(".drawer-timeline")).toBeNull();
+      expect(
+        [...risky.querySelectorAll(".drawer-stat dt")].map(
+          (node) => node.textContent,
+        ),
+      ).toEqual(["예측 근거", "리셋 때 예상", "신뢰도"]);
+      expect(risky.querySelector(".drawer-rates")).toHaveTextContent(
+        /예측 .+%p\/h.*누적 평균 .+%p\/h/,
+      );
     });
 
-    it("주간 피크만 주간 계획 설정 링크로 설정 창의 해당 섹션을 연다", async () => {
+    it("푸터는 기준 시각과 ⓘ 게이지 범례를, 주간 서랍만 주간 계획 설정 링크를 둔다", async () => {
       const { container } = await renderBoard();
-      fireEvent.click(
-        screen.getAllByRole("button", { name: /^5시간 간략히 보기$/ })[0],
+      fireEvent.click(drawerToggles()[0]);
+      const footer = container.querySelector(".drawer-footer") as HTMLElement;
+      expect(footer).toHaveTextContent("14시 20분 기준");
+      const legend = within(footer).getByRole("img", {
+        name: "게이지 읽는 법",
+      });
+      expect(legend).toHaveAttribute(
+        "title",
+        expect.stringContaining("리셋 때 남을 몫"),
       );
-      expect(container.querySelector(".lane-peek")).not.toBeNull();
+      const description = document.getElementById(
+        legend.getAttribute("aria-describedby") ?? "",
+      );
+      expect(description).toHaveTextContent("계획보다 당겨 쓴 폭");
       expect(
         screen.queryByRole("button", { name: "주간 계획 설정 ↗" }),
       ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("button", { name: "자세히 →" }),
-      ).not.toBeInTheDocument();
 
-      fireEvent.click(
-        screen.getAllByRole("button", { name: /^주간 간략히 보기$/ })[0],
-      );
+      fireEvent.click(toggleFor("주간"));
       fireEvent.click(screen.getByRole("button", { name: "주간 계획 설정 ↗" }));
       expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
         section: "weekly-plan",
       });
+      // Opening settings is not a reason to close the drawer.
+      expect(container.querySelector(".lane-drawer")).not.toBeNull();
     });
 
-    it("피크가 열린 동안에는 낮은 투명도에서도 오버레이를 불투명하게 보여준다", async () => {
+    it("세션 보고값 서랍은 같은 높이를 유지하고 값만 muted로 두며 배지에 설명을 단다", async () => {
+      const { container } = await renderBoard(100, SESSION_VIEW, SESSION_PACE);
+      fireEvent.click(toggleFor("주간"));
+      const drawer = container.querySelector(".lane-drawer") as HTMLElement;
+      expect(drawer).toHaveStyle({ height: "270px" });
+      expect(drawer.querySelectorAll(".drawer-stat.tone-muted")).toHaveLength(
+        3,
+      );
+      expect(drawer.querySelector(".drawer-badge")).toHaveAttribute(
+        "title",
+        expect.stringContaining("상태줄"),
+      );
+    });
+
+    it("다른 창으로 포커스가 옮겨가도 서랍은 유지하고 Esc·크기 변경·숨김으로만 닫는다", async () => {
+      const { container } = await renderBoard();
+      fireEvent.click(drawerToggles()[0]);
+      fireEvent.blur(window);
+      expect(container.querySelector(".lane-drawer")).not.toBeNull();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(container.querySelector(".lane-drawer")).toBeNull();
+
+      fireEvent.click(drawerToggles()[0]);
+      emit("ui://overlay-size-changed", "middle");
+      emit("ui://overlay-size-changed", "large");
+      expect(container.querySelector(".lane-drawer")).toBeNull();
+
+      fireEvent.click(drawerToggles()[0]);
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: true,
+      });
+      fireEvent(document, new Event("visibilitychange"));
+      expect(container.querySelector(".lane-drawer")).toBeNull();
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: false,
+      });
+    });
+
+    it("서랍이 열려 있고 오버레이에 포커스가 있을 때만 불투명하게, blur 시 설정 투명도로 돌아간다", async () => {
       const { container } = await renderBoard(50);
       const overlay = container.querySelector("main") as HTMLElement;
-      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("0.5");
-      fireEvent.click(peekToggles()[0]);
-      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("1");
-      fireEvent.click(peekToggles()[0]);
-      expect(overlay.style.getPropertyValue("--overlay-opacity")).toBe("0.5");
-    });
+      const opacity = () => overlay.style.getPropertyValue("--overlay-opacity");
+      fireEvent.focus(window);
+      expect(opacity()).toBe("0.5");
 
-    it("주간 레인 피크는 요일 배분, 단기 레인 피크는 타임라인과 3수치를 보여준다", async () => {
-      const { container } = await renderBoard();
-      const weeklyToggle = screen.getAllByRole("button", {
-        name: /^주간 간략히 보기$/,
-      })[0];
-      fireEvent.click(weeklyToggle);
-      expect(container.querySelector(".peek-allocation")).not.toBeNull();
-      expect(
-        [...container.querySelectorAll(".lane-peek dt")].map(
-          (node) => node.textContent,
-        )[0],
-      ).toBe("계획 편차");
+      fireEvent.click(drawerToggles()[0]);
+      expect(opacity()).toBe("1");
+      fireEvent.blur(window);
+      expect(opacity()).toBe("0.5");
+      expect(container.querySelector(".lane-drawer")).not.toBeNull();
+      fireEvent.focus(window);
+      expect(opacity()).toBe("1");
 
-      const shortToggle = screen.getAllByRole("button", {
-        name: /^5시간 간략히 보기$/,
-      })[0];
-      fireEvent.click(shortToggle);
-      expect(container.querySelector(".peek-timeline")).not.toBeNull();
-      expect(
-        [...container.querySelectorAll(".lane-peek dt")].map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(["예측 근거", "리셋 때 예상", "신뢰도"]);
+      fireEvent.click(drawerToggles()[0]);
+      expect(opacity()).toBe("0.5");
     });
   });
 });
