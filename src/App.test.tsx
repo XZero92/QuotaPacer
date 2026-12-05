@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PaceViewState,
   PaceWindowView,
@@ -877,22 +877,46 @@ describe("QuotaPacer 오버레이", () => {
     expect(MAIN_PROVIDERS.every((provider) => provider.enabled)).toBe(true);
   });
 
-  describe("Large 레인 서랍 (온전한 C1)", () => {
-    function drawerToggles() {
-      return screen.getAllByRole("button", { name: /자세히 보기$/ });
-    }
+  describe("Large 레인 팝오버 (메인 위 겹침)", () => {
+    // Lanes report a fixed rect so the anchor sent to Rust is checkable.
+    const LANE_RECT = { top: 84, bottom: 128 };
 
-    function toggleFor(name: string) {
-      return screen.getAllByRole("button", {
-        name: new RegExp(`^${name} 자세히 보기$`),
-      })[0];
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          const lane = (this as HTMLElement).dataset?.windowId !== undefined;
+          const top = lane ? LANE_RECT.top : 0;
+          const bottom = lane ? LANE_RECT.bottom : 0;
+          return {
+            top,
+            bottom,
+            left: 0,
+            right: 0,
+            x: 0,
+            y: top,
+            width: 0,
+            height: bottom - top,
+            toJSON: () => ({}),
+          } as DOMRect;
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function popoverToggles() {
+      return screen.getAllByRole("button", { name: /자세히 보기$/ });
     }
 
     function overlayHeight(container: HTMLElement) {
       const overlay = container.querySelector("main") as HTMLElement;
-      return Number.parseFloat(
-        overlay.style.getPropertyValue("--overlay-height"),
-      );
+      return overlay.style.getPropertyValue("--overlay-height");
+    }
+
+    function invoked(command: string) {
+      return mocks.invoke.mock.calls.filter(([name]) => name === command);
     }
 
     async function renderBoard(
@@ -922,180 +946,113 @@ describe("QuotaPacer 오버레이", () => {
       return view;
     }
 
-    it("유형별 고정 높이 4종(174/226/270/322)을 서랍과 Rust extraHeight에 똑같이 쓴다", async () => {
-      // One provider keeps the board under the 520px cap, so every height shows.
+    it("셰브론은 메인 창 크기를 바꾸지 않고 레인 rect·windowId·고정 높이를 show_lane_popover로 보낸다", async () => {
       const { container } = await renderBoard(
         100,
         mainView(["codex", "claude_code"]),
       );
-      const base = overlayHeight(container);
-      const cases: Array<[HTMLElement, number]> = [
-        [drawerToggles()[0], 174], // Codex 5h, on pace
-        [drawerToggles()[1], 270], // Codex 7d, on pace
-        [drawerToggles()[2], 226], // Claude 5h, runs out before reset
-        [drawerToggles()[3], 322], // Claude 7d, runs out before reset
+      const height = overlayHeight(container);
+      const cases: Array<[number, string, number]> = [
+        [0, "codex/codex:primary", 174], // 5h, on pace
+        [1, "codex/codex:secondary", 270], // 7d, on pace
+        [2, "claude_code/five_hour", 226], // 5h, runs out before reset
+        [3, "claude_code/seven_day", 322], // 7d, runs out before reset
       ];
-      for (const [toggle, height] of cases) {
-        fireEvent.click(toggle);
-        const drawer = container.querySelector(".lane-drawer") as HTMLElement;
-        expect(drawer).toHaveStyle({ height: `${height}px` });
-        expect(overlayHeight(container)).toBe(Math.min(base + height, 520));
+      for (const [index, windowId, drawerHeight] of cases) {
+        fireEvent.click(popoverToggles()[index]);
         await waitFor(() =>
-          expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
-            size: "large",
-            extraHeight: height,
+          expect(mocks.invoke).toHaveBeenCalledWith("show_lane_popover", {
+            windowId,
+            anchor: LANE_RECT,
+            height: drawerHeight,
           }),
         );
+        // The drawer lives in the popover window, never inside the overlay.
+        expect(container.querySelector(".lane-drawer")).toBeNull();
+        expect(overlayHeight(container)).toBe(height);
+        const lane = container.querySelector(
+          `[data-window-id="${windowId}"]`,
+        ) as HTMLElement;
+        expect(lane).toHaveClass("is-peek-open");
+        expect(popoverToggles()[index]).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
       }
-      // Only one drawer is ever open; switching lanes never closes in between.
-      expect(container.querySelectorAll(".lane-drawer")).toHaveLength(1);
-      expect(mocks.invoke).not.toHaveBeenCalledWith(
-        "set_overlay_layout",
-        expect.objectContaining({ extraHeight: 0 }),
-      );
+      // Switching lanes swaps the popover; it never hides in between, and the
+      // overlay is never resized for it.
+      expect(invoked("hide_lane_popover")).toHaveLength(0);
+      expect(
+        invoked("set_overlay_layout").every(
+          ([, args]) => !("extraHeight" in (args as object)),
+        ),
+      ).toBe(true);
+      expect(container.querySelectorAll(".is-peek-open")).toHaveLength(1);
 
-      mocks.invoke.mockClear();
-      fireEvent.click(drawerToggles()[3]);
-      expect(container.querySelector(".lane-drawer")).toBeNull();
+      fireEvent.click(popoverToggles()[3]);
       await waitFor(() =>
-        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
-          size: "large",
-        }),
+        expect(mocks.invoke).toHaveBeenCalledWith("hide_lane_popover"),
       );
+      expect(container.querySelector(".is-peek-open")).toBeNull();
     });
 
-    it("위험 서랍은 현재·소진 예상·리셋 강조 상자를, 정상 서랍은 타임라인을 보여준다", async () => {
+    it("Esc·드래그 시작·크기 변경·Rust의 닫힘 알림으로 열린 레인을 닫는다", async () => {
       const { container } = await renderBoard();
-      fireEvent.click(toggleFor("주간"));
-      const weekly = container.querySelector(".lane-drawer") as HTMLElement;
-      expect(weekly.querySelector(".drawer-allocation")).not.toBeNull();
-      expect(weekly.querySelector(".drawer-range")).toHaveTextContent(
-        "수 21:00 – 목 21:00",
-      );
-      expect(weekly.querySelector(".drawer-basis")).toHaveTextContent(
-        "예측 기준 최근 6시간 관측",
-      );
-      expect(weekly.querySelector(".drawer-timeline")).not.toBeNull();
-      expect(
-        [...weekly.querySelectorAll(".drawer-stat dt")].map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(["계획 편차", "현재 구간 여유", "리셋 때 예상"]);
+      const isOpen = () => container.querySelector(".is-peek-open") !== null;
+      const hides = () => invoked("hide_lane_popover").length;
 
-      fireEvent.click(
-        screen.getAllByRole("button", { name: /^5시간 자세히 보기$/ })[1],
-      );
-      const risky = container.querySelector(".lane-drawer") as HTMLElement;
-      expect(risky).toHaveClass("is-risk");
-      const milestones = within(
-        risky.querySelector(".drawer-milestones") as HTMLElement,
-      ).getAllByRole("listitem");
-      expect(milestones.map((item) => item.firstChild?.textContent)).toEqual([
-        "현재",
-        "소진 예상",
-        "리셋",
-      ]);
-      expect(risky.querySelector(".drawer-lead")).toHaveTextContent(
-        /^리셋보다 .+ 일찍 소진$/,
-      );
-      // The risk box replaces the timeline; the third tile stays "at reset".
-      expect(risky.querySelector(".drawer-timeline")).toBeNull();
-      expect(
-        [...risky.querySelectorAll(".drawer-stat dt")].map(
-          (node) => node.textContent,
-        ),
-      ).toEqual(["예측 근거", "리셋 때 예상", "신뢰도"]);
-      expect(risky.querySelector(".drawer-rates")).toHaveTextContent(
-        /예측 .+%p\/h.*누적 평균 .+%p\/h/,
-      );
-    });
-
-    it("푸터는 기준 시각과 ⓘ 게이지 범례를, 주간 서랍만 주간 계획 설정 링크를 둔다", async () => {
-      const { container } = await renderBoard();
-      fireEvent.click(drawerToggles()[0]);
-      const footer = container.querySelector(".drawer-footer") as HTMLElement;
-      expect(footer).toHaveTextContent("14시 20분 기준");
-      const legend = within(footer).getByRole("img", {
-        name: "게이지 읽는 법",
-      });
-      expect(legend).toHaveAttribute(
-        "title",
-        expect.stringContaining("리셋 때 남을 몫"),
-      );
-      const description = document.getElementById(
-        legend.getAttribute("aria-describedby") ?? "",
-      );
-      expect(description).toHaveTextContent("계획보다 당겨 쓴 폭");
-      expect(
-        screen.queryByRole("button", { name: "주간 계획 설정 ↗" }),
-      ).not.toBeInTheDocument();
-
-      fireEvent.click(toggleFor("주간"));
-      fireEvent.click(screen.getByRole("button", { name: "주간 계획 설정 ↗" }));
-      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
-        section: "weekly-plan",
-      });
-      // Opening settings is not a reason to close the drawer.
-      expect(container.querySelector(".lane-drawer")).not.toBeNull();
-    });
-
-    it("세션 보고값 서랍은 같은 높이를 유지하고 값만 muted로 두며 배지에 설명을 단다", async () => {
-      const { container } = await renderBoard(100, SESSION_VIEW, SESSION_PACE);
-      fireEvent.click(toggleFor("주간"));
-      const drawer = container.querySelector(".lane-drawer") as HTMLElement;
-      expect(drawer).toHaveStyle({ height: "270px" });
-      expect(drawer.querySelectorAll(".drawer-stat.tone-muted")).toHaveLength(
-        3,
-      );
-      expect(drawer.querySelector(".drawer-badge")).toHaveAttribute(
-        "title",
-        expect.stringContaining("상태줄"),
-      );
-    });
-
-    it("다른 창으로 포커스가 옮겨가도 서랍은 유지하고 Esc·크기 변경·숨김으로만 닫는다", async () => {
-      const { container } = await renderBoard();
-      fireEvent.click(drawerToggles()[0]);
-      fireEvent.blur(window);
-      expect(container.querySelector(".lane-drawer")).not.toBeNull();
-
+      fireEvent.click(popoverToggles()[0]);
+      expect(isOpen()).toBe(true);
       fireEvent.keyDown(window, { key: "Escape" });
-      expect(container.querySelector(".lane-drawer")).toBeNull();
+      expect(isOpen()).toBe(false);
+      await waitFor(() => expect(hides()).toBe(1));
 
-      fireEvent.click(drawerToggles()[0]);
+      fireEvent.click(popoverToggles()[0]);
+      fireEvent.pointerDown(container.querySelector("main") as HTMLElement, {
+        button: 0,
+      });
+      expect(mocks.startDragging).toHaveBeenCalled();
+      expect(isOpen()).toBe(false);
+      await waitFor(() => expect(hides()).toBe(2));
+
+      fireEvent.click(popoverToggles()[0]);
       emit("ui://overlay-size-changed", "middle");
       emit("ui://overlay-size-changed", "large");
-      expect(container.querySelector(".lane-drawer")).toBeNull();
+      expect(isOpen()).toBe(false);
 
-      fireEvent.click(drawerToggles()[0]);
-      Object.defineProperty(document, "hidden", {
-        configurable: true,
-        value: true,
-      });
-      fireEvent(document, new Event("visibilitychange"));
-      expect(container.querySelector(".lane-drawer")).toBeNull();
-      Object.defineProperty(document, "hidden", {
-        configurable: true,
-        value: false,
-      });
+      // Light dismiss, Esc inside the popover, hiding the overlay or opening
+      // settings all close it on the Rust side, which tells the overlay.
+      fireEvent.click(popoverToggles()[0]);
+      expect(isOpen()).toBe(true);
+      emit("ui://lane-popover-closed", null);
+      expect(isOpen()).toBe(false);
+      expect(popoverToggles()[0]).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("서랍이 열려 있고 오버레이에 포커스가 있을 때만 불투명하게, blur 시 설정 투명도로 돌아간다", async () => {
+    it("열린 레인이 스냅샷에서 사라지면 닫고 팝오버를 숨긴다", async () => {
+      const { container } = await renderBoard();
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^주간 자세히 보기$/ })[1],
+      );
+      expect(
+        container.querySelector('[data-window-id="claude_code/seven_day"]'),
+      ).toHaveClass("is-peek-open");
+      emit("usage://view-changed", mainView(["codex"]));
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("hide_lane_popover"),
+      );
+      expect(container.querySelector(".is-peek-open")).toBeNull();
+    });
+
+    it("팝오버가 열려도 포커스와 상관없이 메인 투명도는 사용자 설정값을 유지한다", async () => {
       const { container } = await renderBoard(50);
       const overlay = container.querySelector("main") as HTMLElement;
       const opacity = () => overlay.style.getPropertyValue("--overlay-opacity");
+      expect(opacity()).toBe("0.5");
+      fireEvent.click(popoverToggles()[0]);
       fireEvent.focus(window);
       expect(opacity()).toBe("0.5");
-
-      fireEvent.click(drawerToggles()[0]);
-      expect(opacity()).toBe("1");
       fireEvent.blur(window);
-      expect(opacity()).toBe("0.5");
-      expect(container.querySelector(".lane-drawer")).not.toBeNull();
-      fireEvent.focus(window);
-      expect(opacity()).toBe("1");
-
-      fireEvent.click(drawerToggles()[0]);
       expect(opacity()).toBe("0.5");
     });
   });

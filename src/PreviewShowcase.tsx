@@ -4,15 +4,22 @@
  * Renders the real overlay components with fixture data at the exact pixel sizes the Rust projection would give the windows.
  * Never loaded inside Tauri (main.tsx decides before touching any Tauri API).
  */
-import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { LanguageProvider } from "./i18n";
 import {
+  type LanePopoverRequest,
   overlayDimensions,
   OverlaySurface,
   type OverlayActions,
   type OverlaySize,
 } from "./Overlay";
-import { laneDrawerHeightFor } from "./LaneDrawer";
+import { LaneDrawerFor, laneDrawerHeightFor } from "./LaneDrawer";
 import {
   CLI_MISSING_VIEW,
   CONSENT_VIEW,
@@ -38,9 +45,33 @@ import type {
 import "./base.css";
 import "./atoms.css";
 import "./App.css";
+import "./LaneDrawer.css";
 import "./PreviewShowcase.css";
 
 const noop = () => undefined;
+
+/** Popover width and lane-column inset, as Rust places the window. */
+const POPOVER_WIDTH = 344;
+const POPOVER_INSET = 8;
+const POPOVER_GAP = 2;
+
+interface LaneAnchor {
+  top: number;
+  bottom: number;
+}
+
+/** Browser twin of Rust `lane_popover_position` (vertical part): under the
+ * lane, or above it when it would cross the (simulated) work area bottom. */
+function previewPopoverTop(
+  anchor: LaneAnchor,
+  height: number,
+  workAreaBottom?: number,
+) {
+  const below = anchor.bottom + POPOVER_GAP;
+  if (workAreaBottom === undefined || below + height <= workAreaBottom)
+    return below;
+  return anchor.top - POPOVER_GAP - height;
+}
 
 function previewActions(
   onToggle?: (provider: ProviderId, visible: boolean) => void,
@@ -79,6 +110,7 @@ function Frame({
   saved,
   interactive = false,
   peek,
+  workAreaBottom,
 }: {
   title: string;
   note?: string;
@@ -89,10 +121,14 @@ function Frame({
   hover?: boolean;
   saved?: ProviderId[];
   interactive?: boolean;
-  /** Large: window id whose lane drawer starts open (toggles stay live). */
+  /** Large: window id whose lane popover starts open (toggles stay live). */
   peek?: string;
+  /** Simulated work area bottom, in px below the overlay top (shows the flip). */
+  workAreaBottom?: number;
 }) {
   const [peekId, setPeekId] = useState<string | null>(peek ?? null);
+  const overlayRef = useRef<HTMLElement>(null);
+  const [anchor, setAnchor] = useState<LaneAnchor | null>(null);
   const [savedDisplay, setSavedDisplay] = useState<ProviderId[]>(
     saved ?? usage.layout.displayProviders,
   );
@@ -115,27 +151,64 @@ function Frame({
       ),
       togglePeek: (windowId: string) =>
         setPeekId((current) => (current === windowId ? null : windowId)),
+      // Same measurement the app sends to Rust, made relative to the overlay.
+      showLanePopover: (request: LanePopoverRequest) => {
+        const origin = overlayRef.current?.getBoundingClientRect().top ?? 0;
+        const next = {
+          top: request.anchor.top - origin,
+          bottom: request.anchor.bottom - origin,
+        };
+        setAnchor((current) =>
+          current?.top === next.top && current.bottom === next.bottom
+            ? current
+            : next,
+        );
+      },
     }),
     [interactive],
   );
   const peekWindowId = size === "large" ? peekId : null;
-  const { width, height } = overlayDimensions(
-    size,
-    view,
-    peekWindowId ? laneDrawerHeightFor(view, pace, peekWindowId) : 0,
-  );
+  // The overlay never changes size: the popover is drawn over it.
+  const { width, height } = overlayDimensions(size, view);
+  const popoverHeight = peekWindowId
+    ? laneDrawerHeightFor(view, pace, peekWindowId)
+    : 0;
+  const popoverTop =
+    peekWindowId && anchor && popoverHeight > 0
+      ? previewPopoverTop(anchor, popoverHeight, workAreaBottom)
+      : null;
+  // Room for a popover that flips above the overlay or runs past its bottom.
+  const lift = popoverTop === null ? 0 : Math.max(0, -popoverTop);
+  const stageHeight =
+    lift +
+    Math.max(
+      height,
+      popoverTop === null ? 0 : popoverTop + popoverHeight,
+      workAreaBottom ?? 0,
+    );
   return (
     <figure className="preview-frame">
       <figcaption>
         <strong>{title}</strong>
         <span>
           {width}×{height}
+          {popoverTop !== null
+            ? ` · popover ${POPOVER_WIDTH}×${popoverHeight} ${popoverTop < 0 ? "above" : "below"}`
+            : ""}
           {note ? ` · ${note}` : ""}
         </span>
       </figcaption>
       <LanguageProvider language={language}>
-        <div className="preview-stage">
+        <div
+          className="preview-stage"
+          style={
+            popoverTop === null && workAreaBottom === undefined
+              ? undefined
+              : { height: stageHeight, paddingTop: lift }
+          }
+        >
           <main
+            ref={overlayRef}
             className={`overlay size-${size} is-size-ready ${hover ? "force-hover" : ""}`}
             style={
               {
@@ -153,6 +226,32 @@ function Frame({
               peekWindowId={peekWindowId}
             />
           </main>
+          {workAreaBottom !== undefined && (
+            <div
+              className="preview-workarea-edge"
+              style={{ top: lift + workAreaBottom }}
+            >
+              <span>work area bottom</span>
+            </div>
+          )}
+          {peekWindowId && popoverTop !== null && (
+            <div
+              className="preview-popover lane-popover"
+              style={{
+                top: lift + popoverTop,
+                left: POPOVER_INSET,
+                width: POPOVER_WIDTH,
+                height: popoverHeight,
+              }}
+            >
+              <LaneDrawerFor
+                usage={view}
+                pace={pace}
+                windowId={peekWindowId}
+                onOpenWeeklyPlan={noop}
+              />
+            </div>
+          )}
         </div>
       </LanguageProvider>
     </figure>
@@ -271,90 +370,89 @@ export default function PreviewShowcase() {
         />
       </Section>
 
-      <Section title="Large · lane drawer (full C1)">
+      <Section title="Large · lane popover (over the overlay, size unchanged)">
         <Frame
-          title="Drawer · 5h"
+          title="Popover · 5h"
           size="large"
           usage={one}
           pace={MAIN_PACE}
           peek="codex/codex:primary"
-          note="+174 drawer"
         />
         <Frame
-          title="Drawer · 5h runs out"
+          title="Popover · 5h runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           peek="claude_code/five_hour"
-          note="+226 drawer"
         />
         <Frame
-          title="Drawer · 7d"
+          title="Popover · 7d"
           size="large"
           usage={one}
           pace={MAIN_PACE}
           peek="codex/codex:secondary"
-          note="+270 drawer"
         />
         <Frame
-          title="Drawer · 7d runs out"
+          title="Popover · 7d runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           peek="claude_code/seven_day"
-          note="+322 drawer"
         />
         <Frame
-          title="Drawer · 3 providers (capped 520)"
+          title="Popover · near the bottom → above the lane"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/seven_day"
+          workAreaBottom={200}
+          note="flipped, lane stays visible"
+        />
+        <Frame
+          title="Popover · 3 providers (board 520)"
           size="large"
           usage={three}
           pace={MAIN_PACE}
           peek="claude_code/seven_day"
-          note="+322 drawer"
         />
         <Frame
-          title="Drawer · session reported 7d"
+          title="Popover · session reported 7d"
           size="large"
           usage={SESSION_VIEW}
           pace={SESSION_PACE}
           peek="claude_code/seven_day"
-          note="+270 drawer"
         />
         <Frame
-          title="Drawer · EN 5h"
+          title="Popover · EN 5h"
           size="large"
           usage={one}
           pace={MAIN_PACE}
           language="en"
           peek="codex/codex:primary"
-          note="+174 drawer"
         />
         <Frame
-          title="Drawer · EN 5h runs out"
+          title="Popover · EN 5h runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           language="en"
           peek="claude_code/five_hour"
-          note="+226 drawer"
         />
         <Frame
-          title="Drawer · EN 7d"
+          title="Popover · EN 7d"
           size="large"
           usage={one}
           pace={MAIN_PACE}
           language="en"
           peek="codex/codex:secondary"
-          note="+270 drawer"
         />
         <Frame
-          title="Drawer · EN 7d runs out"
+          title="Popover · EN 7d runs out"
           size="large"
           usage={claudeOnly}
           pace={MAIN_PACE}
           language="en"
           peek="claude_code/seven_day"
-          note="+322 drawer"
         />
       </Section>
 

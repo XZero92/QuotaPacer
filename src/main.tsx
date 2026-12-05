@@ -35,7 +35,16 @@ if (preview === "settings" || preview === "settings-en") {
 } else {
   void import("@tauri-apps/api/window").then(async ({ getCurrentWindow }) => {
     const label = getCurrentWindow().label;
-    if (label === "settings") {
+    if (label === "lane-popover") {
+      // Lightweight entry: base + atoms + LaneDrawer.css only (no App.css).
+      document.documentElement.classList.add("lane-popover-view");
+      const { default: LanePopoverApp } = await import("./LanePopoverApp");
+      root.render(
+        <React.StrictMode>
+          <LanePopoverApp />
+        </React.StrictMode>,
+      );
+    } else if (label === "settings") {
       document.documentElement.classList.add("settings-view");
       const { default: SettingsApp } = await import("./SettingsApp");
       root.render(

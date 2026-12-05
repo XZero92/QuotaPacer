@@ -1,4 +1,4 @@
-import { type PointerEvent, useId } from "react";
+import { type PointerEvent, useId, useState } from "react";
 import { text, useLanguage } from "./i18n";
 import {
   allocationOverrunPieces,
@@ -26,13 +26,18 @@ import type {
   UsageViewState,
   UsageWindow,
 } from "./types";
-import { sessionReportedLabel } from "./usage";
+import {
+  laneWindowLabel,
+  providerDisplayName,
+  sessionReportedLabel,
+} from "./usage";
 
 /**
- * Full C1: the drawer under one Large lane. It carries everything the lane
- * itself does not show — evidence tiles, the weekly allocation, the forecast
- * basis and pace, and the reset timeline (or the run-out box) — at one of four
- * fixed heights, so Rust can resize the overlay in a single step:
+ * Full C1 content for one Large lane, drawn by the lane-popover window right
+ * under (or above) the clicked lane. It carries everything the lane itself does
+ * not show — evidence tiles, the weekly allocation, the forecast basis and
+ * pace, and the reset timeline (or the run-out box) — at one of four fixed
+ * heights, so Rust can size and place the popover before it is shown:
  *
  *   short  = 20 + S66 + R18 + T28 + F18 + 3×8 = 174   (risk: K80 → 226)
  *   long   = 20 + S66 + A66 + B40 + T28 + F18 + 4×8 = 270   (risk: K80 → 322)
@@ -514,6 +519,9 @@ function FooterBlock({
 }) {
   const language = useLanguage();
   const legendId = useId();
+  const [legendPinned, setLegendPinned] = useState(false);
+  const [legendHovered, setLegendHovered] = useState(false);
+  const legendOpen = legendPinned || legendHovered;
   const legend = [
     text(language, "초록: 리셋 때 남을 몫", "Green: left at reset"),
     text(
@@ -555,18 +563,29 @@ function FooterBlock({
           {sessionReportedLabel(language)}
         </span>
       )}
-      <span
-        className="drawer-legend"
-        role="img"
+      <button
+        type="button"
+        className={`drawer-legend ${legendOpen ? "is-open" : ""}`}
         aria-label={text(language, "게이지 읽는 법", "How to read the gauge")}
+        aria-expanded={legendOpen}
         aria-describedby={legendId}
-        title={legend.join("\n")}
+        onPointerDown={stopPointer}
+        onPointerEnter={() => setLegendHovered(true)}
+        onPointerLeave={() => setLegendHovered(false)}
+        onClick={() => setLegendPinned((pinned) => !pinned)}
       >
         ⓘ
-      </span>
-      <span id={legendId} className="visually-hidden">
-        {legend.join(". ")}
-      </span>
+      </button>
+      <div
+        id={legendId}
+        role="tooltip"
+        className="drawer-legend-bubble"
+        hidden={!legendOpen}
+      >
+        {legend.map((line) => (
+          <span key={line}>{line}</span>
+        ))}
+      </div>
       {long && (
         <button
           type="button"
@@ -647,4 +666,33 @@ export function LaneDrawer({
       />
     </div>
   );
+}
+
+/** The drawer for one window id out of a usage snapshot (null when gone). */
+export function LaneDrawerFor({
+  usage,
+  pace,
+  windowId,
+  onOpenWeeklyPlan,
+}: {
+  usage: UsageViewState;
+  pace: PaceViewState;
+  windowId: string;
+  onOpenWeeklyPlan: () => void;
+}) {
+  const language = useLanguage();
+  for (const provider of usage.providers) {
+    const window = provider.windows.find((item) => item.id === windowId);
+    if (!window) continue;
+    return (
+      <LaneDrawer
+        window={window}
+        pace={pace.windows.find((item) => item.windowId === windowId)}
+        updatedAt={providerUpdatedAt(provider, pace.updatedAtByProvider)}
+        label={`${providerDisplayName(provider.provider)} ${laneWindowLabel(window, language)}`}
+        onOpenWeeklyPlan={onOpenWeeklyPlan}
+      />
+    );
+  }
+  return null;
 }

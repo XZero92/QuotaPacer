@@ -34,6 +34,7 @@ import {
 import {
   type CliRecoveryActions,
   type ConsentActions,
+  type LanePopoverRequest,
   type OverlayActions,
   type OverlayMenuPosition,
   type OverlaySize,
@@ -41,7 +42,6 @@ import {
   OverlaySurface,
   peekableWindowIds,
 } from "./Overlay";
-import { laneDrawerHeightFor } from "./LaneDrawer";
 import "./base.css";
 import "./atoms.css";
 import "./App.css";
@@ -82,7 +82,6 @@ function App() {
   const [pace, setPace] = useState<PaceViewState>(INITIAL_PACE_STATE);
   const [sizeMode, setSizeMode] = useState<OverlaySize>("middle");
   const [peekWindowId, setPeekWindowId] = useState<string | null>(null);
-  const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
   const [savedDisplayProviders, setSavedDisplayProviders] = useState<
     ProviderId[]
   >([...REGISTERED_PROVIDERS]);
@@ -135,6 +134,8 @@ function App() {
       event.preventDefault();
       event.stopPropagation();
       draggingRef.current = true;
+      // The lane popover is drawn against the lanes: a drag closes it first.
+      setPeekWindowId(null);
       void getCurrentWindow()
         .startDragging()
         .catch(() => undefined)
@@ -281,6 +282,8 @@ function App() {
         void invoke("show_pace_settings", { section }),
       togglePeek: (windowId: string) =>
         setPeekWindowId((current) => (current === windowId ? null : windowId)),
+      showLanePopover: (request: LanePopoverRequest) =>
+        void invoke("show_lane_popover", { ...request }),
       openMenu: (position: OverlayMenuPosition) =>
         void invoke("show_overlay_context_menu", { position }),
       toggleProvider,
@@ -395,6 +398,9 @@ function App() {
         if (isProviderList(event.payload))
           setSavedDisplayProviders(event.payload);
       }),
+      // The popover closed on its own (light dismiss, Esc inside it, hidden or
+      // resized overlay, settings opened): clear the open lane.
+      listen("ui://lane-popover-closed", () => setPeekWindowId(null)),
     ];
     return () => {
       active = false;
@@ -409,64 +415,45 @@ function App() {
     document.documentElement.lang = language;
   }, [language]);
 
-  // The lane drawer only exists on a Large lane that is still shown.
+  // The lane popover only exists for a Large lane that is still shown.
   const activePeek =
     sizeMode === "large" &&
     peekWindowId !== null &&
     peekableWindowIds(usage).has(peekWindowId)
       ? peekWindowId
       : null;
-  const peekExtra = activePeek
-    ? laneDrawerHeightFor(usage, pace, activePeek)
-    : 0;
 
-  // The drawer stays open while the user works in another window; only an
-  // explicit action (toggle, Esc, another lane, size change, hiding) closes it.
+  // A lane that vanished (or a size change) clears the open lane.
   useEffect(() => {
-    if (!activePeek) return;
-    const close = () => setPeekWindowId(null);
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    const closeWhenHidden = () => {
-      if (document.hidden) close();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    document.addEventListener("visibilitychange", closeWhenHidden);
-    return () => {
-      window.removeEventListener("keydown", closeOnEscape);
-      document.removeEventListener("visibilitychange", closeWhenHidden);
-    };
+    if (peekWindowId !== null && activePeek === null) setPeekWindowId(null);
+  }, [activePeek, peekWindowId]);
+
+  // Closing the lane on this side (chevron, Esc, drag, lane gone) hides the
+  // popover window; opening is sent by the board once it measured the lane.
+  const shownPeekRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (shownPeekRef.current !== null && activePeek === null) {
+      void invoke("hide_lane_popover");
+    }
+    shownPeekRef.current = activePeek;
   }, [activePeek]);
 
   useEffect(() => {
-    const focus = () => setWindowFocused(true);
-    const blur = () => setWindowFocused(false);
-    window.addEventListener("focus", focus);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("focus", focus);
-      window.removeEventListener("blur", blur);
+    if (!activePeek) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPeekWindowId(null);
     };
-  }, []);
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [activePeek]);
 
-  const dimensions = overlayDimensions(sizeMode, usage, peekExtra);
-  const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}:${peekExtra}`;
+  // The overlay never changes size for the popover.
+  const dimensions = overlayDimensions(sizeMode, usage);
+  const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}`;
   useEffect(() => {
     if (!sizeReady) return;
-    void invoke(
-      "set_overlay_layout",
-      peekExtra > 0
-        ? { size: sizeMode, extraHeight: peekExtra }
-        : { size: sizeMode },
-    );
-  }, [layoutKey, peekExtra, sizeMode, sizeReady]);
-  // An open drawer is read up close: opaque while the overlay has focus (and
-  // opacity is not being previewed); back to the user's opacity on blur.
-  const effectiveOpacity =
-    activePeek && windowFocused && appearancePhase !== "preview"
-      ? 100
-      : opacity;
+    void invoke("set_overlay_layout", { size: sizeMode });
+  }, [layoutKey, sizeMode, sizeReady]);
 
   return (
     <LanguageProvider language={language}>
@@ -476,7 +463,7 @@ function App() {
         }`}
         style={
           {
-            "--overlay-opacity": effectiveOpacity / 100,
+            "--overlay-opacity": opacity / 100,
             "--overlay-width": `${dimensions.width}px`,
             "--overlay-height": `${dimensions.height}px`,
           } as CSSProperties

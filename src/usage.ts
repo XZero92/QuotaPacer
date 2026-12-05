@@ -263,6 +263,19 @@ export function formatWindowDuration(
   return text(language, `${minutes}분`, `${minutes} min`);
 }
 
+/** Large lane label: the window duration, or `group · duration` for model scopes. */
+export function laneWindowLabel(window: UsageWindow, language: Language) {
+  const duration = formatWindowDuration(window.windowDurationMins, language);
+  if (isLunaReserve(window)) return `Luna Reserve`;
+  if (
+    (window.scope === "modelGroup" || window.scope === "model") &&
+    window.scopeLabel
+  ) {
+    return `${shortGroupLabel(window.scopeLabel)} · ${duration}`;
+  }
+  return duration;
+}
+
 export function formatWindowLabel(
   window: UsageWindow,
   language: Language = "ko",

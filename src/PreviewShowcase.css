@@ -80,3 +80,33 @@ html.preview-view #root {
 .preview-stage .overlay {
   cursor: default;
 }
+
+/* Lane popover: drawn over the overlay like the real owned window (opaque,
+   DWM-like shadow), in the overlay's lane column. */
+.preview-stage {
+  position: relative;
+}
+
+.preview-popover {
+  position: absolute;
+  z-index: 3;
+  border-radius: 8px;
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 50%),
+    0 0 0 1px rgb(0 0 0 / 40%);
+}
+
+.preview-workarea-edge {
+  position: absolute;
+  right: -10px;
+  left: -10px;
+  border-top: 1px dashed var(--danger);
+}
+
+.preview-workarea-edge span {
+  position: absolute;
+  top: 2px;
+  right: 10px;
+  color: var(--danger);
+  font-size: 10px;
+}

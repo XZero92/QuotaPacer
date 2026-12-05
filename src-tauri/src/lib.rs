@@ -1,3 +1,4 @@
+mod lane_popover;
 mod pace;
 mod provider;
 mod settings;
@@ -5,6 +6,7 @@ mod statusline;
 mod usage;
 mod usage_service;
 
+use lane_popover::{LaneAnchor, LanePopover, LanePopoverContent, PopoverSide};
 use pace::{PaceService, PaceViewState};
 use provider::CliInfo;
 use serde::{Deserialize, Serialize};
@@ -27,10 +29,7 @@ use tauri::{
     WebviewWindow, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{Builder as AutostartBuilder, ManagerExt};
-use usage::{
-    ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState,
-    LARGE_MAX_HEIGHT,
-};
+use usage::{ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState};
 use usage_service::UsageService;
 
 struct AppState {
@@ -46,7 +45,6 @@ struct AppState {
     /// Settings section to reveal, read once by the settings webview on mount so a
     /// deep link sent before the page finished loading is not lost.
     settings_section: Mutex<Option<String>>,
-    overlay_peek: Mutex<OverlayPeekState>,
     exiting: AtomicBool,
 }
 
@@ -57,51 +55,6 @@ const SETTINGS_WINDOW_WIDTH: f64 = 520.0;
 const SETTINGS_WINDOW_HEIGHT: f64 = 660.0;
 /// Logical gap between the overlay and the settings window placed beside it.
 const SETTINGS_WINDOW_GAP: f64 = 12.0;
-/// Upper bound for the Large lane drawer. The UI asks for one of four fixed
-/// heights (174 / 226 / 270 / 322px); anything larger is clamped.
-const MAX_PEEK_EXTRA_HEIGHT: f64 = 340.0;
-
-fn clamp_peek_extra_height(value: Option<f64>) -> f64 {
-    match value {
-        Some(value) if value.is_finite() => value.clamp(0.0, MAX_PEEK_EXTRA_HEIGHT),
-        _ => 0.0,
-    }
-}
-
-/// Large lane peek: while open the overlay is taller, its position is not
-/// persisted, and closing it puts the overlay back exactly where it was.
-#[derive(Debug, Default)]
-struct OverlayPeekState {
-    extra_height: f64,
-}
-
-impl OverlayPeekState {
-    fn is_open(&self) -> bool {
-        self.extra_height > 0.0
-    }
-
-    fn set_extra_height(&mut self, next_extra_height: f64) {
-        self.extra_height = next_extra_height.max(0.0);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ResizeAnchor {
-    NearestEdge,
-    TopEdge,
-    KeepPosition,
-}
-
-fn overlay_resize_anchor(drawer_resize: bool, top_anchor_active: bool) -> ResizeAnchor {
-    if drawer_resize {
-        ResizeAnchor::KeepPosition
-    } else if top_anchor_active {
-        ResizeAnchor::TopEdge
-    } else {
-        ResizeAnchor::NearestEdge
-    }
-}
-
 impl AppState {
     fn arm_top_anchor(&self) {
         if let Ok(mut deadline) = self.top_anchor_until.lock() {
@@ -598,6 +551,7 @@ fn apply_display_provider_toggle(
         state.arm_top_anchor();
     }
     state.usage.set_display_providers(saved.clone());
+    lane_popover::close(app, true);
     let _ = app.emit("ui://display-providers-changed", saved.clone());
     Ok(saved)
 }
@@ -996,6 +950,7 @@ fn save_editable_settings(
         let enabled = enabled_providers_from_settings(&state.settings);
         let saved_display = state.settings.display_providers();
         let _ = menus.sync_providers(&enabled, &saved_display);
+        lane_popover::close(&app, true);
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
     emit_language_update(&app, saved.language);
@@ -1070,31 +1025,47 @@ fn show_overlay_context_menu(
 #[tauri::command]
 fn set_overlay_layout(
     size: OverlaySize,
-    extra_height: Option<f64>,
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let usage = state.usage.state();
-    let peek_extra_height = if size == OverlaySize::Large {
-        clamp_peek_extra_height(extra_height)
-    } else {
-        0.0
-    };
-    let was_open = {
-        let mut peek = state
-            .overlay_peek
-            .lock()
-            .map_err(|_| "오버레이 펼침 상태를 잠글 수 없습니다.".to_string())?;
-        let was_open = peek.is_open();
-        peek.set_extra_height(peek_extra_height);
-        was_open
-    };
-    let anchor = overlay_resize_anchor(
-        was_open || peek_extra_height > 0.0,
-        state.top_anchor_active(),
-    );
-    resize_overlay_window(&window, size, &usage.layout, peek_extra_height, anchor)?;
-    Ok(())
+    resize_overlay_window(&window, size, &usage.layout, state.top_anchor_active())
+}
+
+/// Opens (or moves/swaps) the Large lane popover under the clicked lane. Async so
+/// creating the popover window on first use cannot deadlock the main thread.
+#[tauri::command]
+async fn show_lane_popover(
+    app: tauri::AppHandle,
+    window_id: String,
+    anchor: LaneAnchor,
+    height: f64,
+) -> Result<(), String> {
+    lane_popover::show(&app, window_id, anchor, height)
+}
+
+/// The popover webview rendered `request_id`; place and show it.
+#[tauri::command]
+fn lane_popover_ready(app: tauri::AppHandle, request_id: u64, height: f64) -> Result<(), String> {
+    lane_popover::ready(&app, request_id, height)
+}
+
+/// Read by the popover webview on mount (a show sent before it loaded is not lost).
+#[tauri::command]
+fn get_lane_popover_request(app: tauri::AppHandle) -> Option<LanePopoverContent> {
+    lane_popover::content(&app)
+}
+
+/// The overlay closed its open lane (chevron, `Esc`, drag, lane gone).
+#[tauri::command]
+fn hide_lane_popover(app: tauri::AppHandle) {
+    lane_popover::close(&app, false);
+}
+
+/// The popover closed itself (`Esc` inside it): the overlay clears its lane.
+#[tauri::command]
+fn close_lane_popover(app: tauri::AppHandle) {
+    lane_popover::close(&app, true);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1154,7 +1125,6 @@ pub fn run() {
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
                 settings_section: Mutex::new(None),
-                overlay_peek: Mutex::new(OverlayPeekState::default()),
                 exiting: AtomicBool::new(false),
             });
 
@@ -1167,6 +1137,7 @@ pub fn run() {
                 settings.language(),
             )?;
             app.manage(menus);
+            app.manage(LanePopover::default());
             if let Some(window) = app.get_webview_window("main") {
                 let max_work_area_height =
                     window.current_monitor().ok().flatten().map(|monitor| {
@@ -1193,6 +1164,20 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
                 install_settings_window_handlers(&window);
             }
+            let popover_app = app.handle().clone();
+            std::thread::Builder::new()
+                .name("lane-popover-prewarm".to_string())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let exiting = popover_app
+                        .try_state::<AppState>()
+                        .map(|state| state.exiting.load(Ordering::SeqCst))
+                        .unwrap_or(true);
+                    if !exiting {
+                        lane_popover::prewarm(&popover_app);
+                    }
+                })
+                .ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1202,6 +1187,11 @@ pub fn run() {
             clear_pace_history,
             show_pace_settings,
             take_settings_section,
+            show_lane_popover,
+            lane_popover_ready,
+            get_lane_popover_request,
+            hide_lane_popover,
+            close_lane_popover,
             refresh_usage,
             get_display_providers,
             set_display_provider_visible,
@@ -1445,6 +1435,7 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
         }
         id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
+            lane_popover::close(app, true);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
             }
@@ -1514,24 +1505,9 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
     if let Some(menus) = app.try_state::<OverlayMenus>() {
         let _ = menus.sync(size);
     }
+    lane_popover::close(app, true);
     if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
-        let mut peek_extra_height = 0.0;
-        if let Some(state) = app.try_state::<AppState>() {
-            if let Ok(mut peek) = state.overlay_peek.lock() {
-                if size == OverlaySize::Large {
-                    peek_extra_height = peek.extra_height;
-                } else {
-                    peek.set_extra_height(0.0);
-                }
-            }
-        }
-        let _ = resize_overlay_window(
-            &window,
-            size,
-            &layout,
-            peek_extra_height,
-            ResizeAnchor::NearestEdge,
-        );
+        let _ = resize_overlay_window(&window, size, &layout, false);
     }
     let _ = app.emit("ui://overlay-size-changed", size);
 }
@@ -1541,24 +1517,9 @@ fn overlay_dimensions(
     layout: &OverlayLayoutProjection,
     max_work_area_height: Option<f64>,
 ) -> (f64, f64) {
-    peeked_overlay_dimensions(size, layout, max_work_area_height, 0.0)
-}
-
-/// Window size with the Large lane peek drawer added (still capped at the Large
-/// maximum and the monitor work area).
-fn peeked_overlay_dimensions(
-    size: OverlaySize,
-    layout: &OverlayLayoutProjection,
-    max_work_area_height: Option<f64>,
-    peek_extra_height: f64,
-) -> (f64, f64) {
     let (width, height) = match size {
         OverlaySize::Small => (layout.small.width, layout.small.height),
         OverlaySize::Middle => (layout.middle.width, layout.middle.height),
-        OverlaySize::Large if peek_extra_height > 0.0 => (
-            layout.large.width,
-            (layout.large.height + peek_extra_height).min(LARGE_MAX_HEIGHT),
-        ),
         OverlaySize::Large => (layout.large.width, layout.large.height),
     };
     let bounded_height = match max_work_area_height {
@@ -1574,8 +1535,7 @@ fn resize_overlay_window(
     window: &WebviewWindow,
     size: OverlaySize,
     layout: &OverlayLayoutProjection,
-    peek_extra_height: f64,
-    anchor: ResizeAnchor,
+    anchor_top: bool,
 ) -> Result<(), String> {
     let old_position = window.outer_position().ok();
     let old_size = window.outer_size().ok();
@@ -1583,36 +1543,31 @@ fn resize_overlay_window(
     let max_work_area_height = monitor
         .as_ref()
         .map(|monitor| monitor.work_area().size.height as f64 / monitor.scale_factor());
-    let (width, height) =
-        peeked_overlay_dimensions(size, layout, max_work_area_height, peek_extra_height);
+    let (width, height) = overlay_dimensions(size, layout, max_work_area_height);
 
     window
         .set_size(LogicalSize::new(width, height))
         .map_err(|error| error.to_string())?;
 
-    if anchor == ResizeAnchor::KeepPosition {
-        return Ok(());
-    }
-
     if let (Some(position), Some(old_size), Some(monitor), Ok(new_size)) =
         (old_position, old_size, monitor, window.outer_size())
     {
-        let adjusted = match anchor {
-            ResizeAnchor::TopEdge => top_anchored_position(
+        let adjusted = if anchor_top {
+            top_anchored_position(
                 monitor.work_area().position,
                 monitor.work_area().size,
                 position,
                 old_size,
                 new_size,
-            ),
-            ResizeAnchor::NearestEdge => anchored_position(
+            )
+        } else {
+            anchored_position(
                 monitor.work_area().position,
                 monitor.work_area().size,
                 position,
                 old_size,
                 new_size,
-            ),
-            ResizeAnchor::KeepPosition => unreachable!(),
+            )
         };
         window
             .set_position(adjusted)
@@ -1706,12 +1661,21 @@ fn install_window_handlers(window: &WebviewWindow) {
                 .unwrap_or(false);
             if !should_exit {
                 api.prevent_close();
+                lane_popover::close(&handle, true);
                 let _ = window_for_event.hide();
             }
         }
-        WindowEvent::Moved(position)
-            if should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) =>
-        {
+        WindowEvent::Focused(focused) => {
+            lane_popover::on_focus_changed(&handle, PopoverSide::Main, *focused);
+        }
+        WindowEvent::Moved(position) => {
+            // The popover is drawn against the overlay's lanes: dragging closes it.
+            if lane_popover::is_open(&handle) {
+                lane_popover::close(&handle, true);
+            }
+            if !should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) {
+                return;
+            }
             if let Some(state) = handle.try_state::<AppState>() {
                 let _ = state.settings.set_window_position(StoredPosition {
                     x: position.x,
@@ -1777,6 +1741,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
         let is_visible = window.is_visible().unwrap_or(false);
         let is_minimized = window.is_minimized().unwrap_or(false);
         if should_hide_main_window(is_visible, is_minimized) {
+            lane_popover::close(app, true);
             let _ = window.hide();
         } else {
             reveal_main_window(app, &window);
@@ -1811,6 +1776,8 @@ fn should_persist_window_position(is_minimized: bool) -> bool {
 /// first placed beside the overlay; an already visible one keeps its position and
 /// only scrolls to the section and takes focus.
 fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
+    // e.g. the popover's `Weekly plan ↗`: settings takes focus, the popover goes.
+    lane_popover::close(app, true);
     let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) else {
         return;
     };
@@ -1917,13 +1884,12 @@ fn settings_window_position_beside_overlay(
 #[cfg(test)]
 mod tests {
     use super::{
-        anchored_position, apply_launch_at_login_change, clamp_peek_extra_height,
-        display_provider_from_menu_id, is_pace_settings_menu_id, overlay_dimensions,
-        overlay_resize_anchor, overlay_size_from_menu_id, peeked_overlay_dimensions,
+        anchored_position, apply_launch_at_login_change, display_provider_from_menu_id,
+        is_pace_settings_menu_id, overlay_dimensions, overlay_size_from_menu_id,
         settings_window_position_beside_overlay, should_hide_main_window,
         should_persist_window_position, top_anchored_position, validated_overlay_menu_position,
         OverlayAppearance, OverlayAppearancePhase, OverlayAppearancePreviewController,
-        OverlayMenuPosition, OverlayPeekState, ResizeAnchor,
+        OverlayMenuPosition,
     };
     use crate::settings::OverlaySize;
     use crate::usage::{
@@ -2457,76 +2423,5 @@ mod tests {
             12,
         );
         assert_eq!(oversized, PhysicalPosition::new(380, 0));
-    }
-
-    #[test]
-    fn lane_peek_adds_height_to_large_only_within_its_caps() {
-        let short = usage_window("five-hours", 300);
-        let weekly = usage_window("weekly", 7 * 24 * 60);
-        let layout = codex_layout(vec![short.clone(), weekly], false);
-        // Base Large height is 136px: each drawer height is added as is.
-        for (drawer, height) in [
-            (174.0, 310.0),
-            (226.0, 362.0),
-            (270.0, 406.0),
-            (322.0, 458.0),
-        ] {
-            assert_eq!(
-                peeked_overlay_dimensions(OverlaySize::Large, &layout, None, drawer),
-                (360.0, height)
-            );
-        }
-        assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &layout, None, 0.0),
-            overlay_dimensions(OverlaySize::Large, &layout, None)
-        );
-        assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Middle, &layout, None, 322.0),
-            overlay_dimensions(OverlaySize::Middle, &layout, None)
-        );
-        let twelve_short = codex_layout(vec![short; 12], false);
-        assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &twelve_short, None, 322.0),
-            (360.0, 520.0)
-        );
-        assert_eq!(
-            peeked_overlay_dimensions(OverlaySize::Large, &layout, Some(200.0), 322.0),
-            (360.0, 200.0)
-        );
-        assert_eq!(clamp_peek_extra_height(None), 0.0);
-        assert_eq!(clamp_peek_extra_height(Some(f64::NAN)), 0.0);
-        assert_eq!(clamp_peek_extra_height(Some(-5.0)), 0.0);
-        assert_eq!(clamp_peek_extra_height(Some(174.0)), 174.0);
-        assert_eq!(clamp_peek_extra_height(Some(322.0)), 322.0);
-        assert_eq!(clamp_peek_extra_height(Some(500.0)), 340.0);
-    }
-
-    #[test]
-    fn drawer_resizes_keep_the_overlay_position_without_inward_clamping() {
-        assert_eq!(
-            overlay_resize_anchor(true, false),
-            ResizeAnchor::KeepPosition
-        );
-        assert_eq!(
-            overlay_resize_anchor(true, true),
-            ResizeAnchor::KeepPosition
-        );
-        assert_eq!(overlay_resize_anchor(false, true), ResizeAnchor::TopEdge);
-        assert_eq!(
-            overlay_resize_anchor(false, false),
-            ResizeAnchor::NearestEdge
-        );
-
-        let mut peek = OverlayPeekState::default();
-        assert!(!peek.is_open());
-        peek.set_extra_height(322.0);
-        assert!(peek.is_open());
-        assert_eq!(peek.extra_height, 322.0);
-        peek.set_extra_height(174.0);
-        assert!(peek.is_open());
-        assert_eq!(peek.extra_height, 174.0);
-        peek.set_extra_height(-10.0);
-        assert!(!peek.is_open());
-        assert_eq!(peek.extra_height, 0.0);
     }
 }
