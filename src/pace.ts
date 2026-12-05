@@ -1,4 +1,5 @@
-import { locale, text } from "./i18n";
+import { localDateFormatter } from "./dateFormatting";
+import { text } from "./i18n";
 import type {
   Language,
   PacePlanBreakdownView,
@@ -11,6 +12,19 @@ import { isLunaReserve, usageTone } from "./usage";
 /* ------------------------------------------------------------------ */
 /* Duration and time formatting                                        */
 /* ------------------------------------------------------------------ */
+
+const formatWeekday = localDateFormatter({ weekday: "short" });
+const formatHour = localDateFormatter({ hour: "numeric" });
+const formatClockTime = localDateFormatter({
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+const format24HourTime = localDateFormatter({
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
 
 export function formatObservedDuration(
   seconds: number | null | undefined,
@@ -79,23 +93,19 @@ export function formatClockHour(timestamp: number, language: Language) {
     const hours = date.getHours();
     return minutes === 0 ? `${hours}시` : `${hours}시 ${minutes}분`;
   }
-  return new Intl.DateTimeFormat("en-US", {
-    hour: "numeric",
-    minute: minutes === 0 ? undefined : "2-digit",
-  }).format(date);
+  return minutes === 0
+    ? formatHour(date, language)
+    : formatClockTime(date, language);
 }
 
 /** "토 21:00" / "Sat 9:00 PM". */
 export function formatWeekdayTime(timestamp: number, language: Language) {
   const date = new Date(timestamp * 1_000);
-  const weekday = new Intl.DateTimeFormat(locale(language), {
-    weekday: "short",
-  }).format(date);
-  const time = new Intl.DateTimeFormat(locale(language), {
-    hour: language === "ko" ? "2-digit" : "numeric",
-    minute: "2-digit",
-    hour12: language !== "ko",
-  }).format(date);
+  const weekday = formatWeekday(date, language);
+  const time =
+    language === "ko"
+      ? format24HourTime(date, language)
+      : formatClockTime(date, language);
   return `${weekday} ${time}`;
 }
 
@@ -109,9 +119,7 @@ export function formatSegmentRange(
 }
 
 export function weekdayLabel(timestamp: number, language: Language) {
-  return new Intl.DateTimeFormat(locale(language), { weekday: "short" }).format(
-    new Date(timestamp * 1_000),
-  );
+  return formatWeekday(new Date(timestamp * 1_000), language);
 }
 
 /* ------------------------------------------------------------------ */

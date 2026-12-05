@@ -32,8 +32,8 @@ import {
   type StatusLineProfileView,
   type StatusLineStatus,
 } from "./types";
-import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
-import { providerDisplayName, shortGroupLabel } from "./usage";
+import { DEFAULT_LANGUAGE, text } from "./i18n";
+import { formatResetTime, providerDisplayName, shortGroupLabel } from "./usage";
 import { ProviderIcon } from "./ProviderIcon";
 import "./base.css";
 import "./SettingsApp.css";
@@ -431,12 +431,7 @@ function formatStatusLineReceivedAt(
   if (timestamp === null) {
     return text(language, "수신 기록 없음", "No data received yet");
   }
-  return new Intl.DateTimeFormat(locale(language), {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(timestamp * 1_000));
+  return formatResetTime(timestamp, language);
 }
 
 function weekdayWeightsValid(weights: number[]) {
