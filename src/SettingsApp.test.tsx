@@ -15,7 +15,6 @@ import SettingsApp, { normalizeWeekdayWeights } from "./SettingsApp";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
-  hide: vi.fn(),
   open: vi.fn(),
   isPermissionGranted: vi.fn(),
   requestPermission: vi.fn(),
@@ -31,9 +30,6 @@ vi.mock("@tauri-apps/api/event", () => ({
       return Promise.resolve(() => mocks.listeners.delete(name));
     },
   ),
-}));
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ hide: mocks.hide }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -138,13 +134,11 @@ describe("요일별 강도 계산", () => {
 describe("설정 창", () => {
   beforeEach(() => {
     mocks.invoke.mockReset();
-    mocks.hide.mockReset();
     mocks.open.mockReset();
     mocks.isPermissionGranted.mockReset();
     mocks.requestPermission.mockReset();
     mocks.listeners.clear();
     mocks.sessionId = 0;
-    mocks.hide.mockResolvedValue(undefined);
     mocks.isPermissionGranted.mockResolvedValue(false);
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
       window.setTimeout(() => callback(performance.now()), 0),
@@ -509,7 +503,7 @@ describe("설정 창", () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "계속 편집" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(mocks.hide).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings_window");
 
     fireEvent.click(screen.getByRole("button", { name: "설정 닫기" }));
     fireEvent.click(screen.getByRole("button", { name: "변경사항 폐기" }));
@@ -520,7 +514,7 @@ describe("설정 창", () => {
       }),
     );
     expect(slider).toHaveValue("100");
-    expect(mocks.hide).toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledWith("close_settings_window");
   });
 
   it("네이티브 닫기와 Esc도 동일한 미저장 확인 흐름을 사용한다", async () => {
@@ -538,7 +532,7 @@ describe("설정 창", () => {
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   });
 
-  it("닫기 확인에서 저장하면 새 세션을 정리한 뒤 창을 숨긴다", async () => {
+  it("닫기 확인에서 저장하면 새 세션을 정리한 뒤 창을 파괴한다", async () => {
     const slider = await renderLoadedSettings();
     fireEvent.change(slider, { target: { value: "65" } });
     fireEvent.click(screen.getByRole("button", { name: "설정 닫기" }));
@@ -549,7 +543,12 @@ describe("설정 창", () => {
         sessionId: 2,
       }),
     );
-    expect(mocks.hide).toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledWith("close_settings_window");
+  });
+
+  it("마운트 레이아웃 커밋 시 settings_window_ready를 호출한다", async () => {
+    await renderLoadedSettings();
+    expect(mocks.invoke).toHaveBeenCalledWith("settings_window_ready");
   });
 
   it("설정 창을 다시 열면 미저장 초안 대신 최신 저장값을 불러온다", async () => {
@@ -640,7 +639,9 @@ describe("설정 창", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "설정 닫기" }));
-    await waitFor(() => expect(mocks.hide).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("close_settings_window"),
+    );
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
@@ -757,7 +758,7 @@ describe("설정 창", () => {
     fireEvent.keyDown(englishCombobox, { key: "Escape" });
     expect(englishCombobox).toHaveAttribute("aria-expanded", "false");
     expect(englishCombobox).toHaveTextContent("English");
-    expect(mocks.hide).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings_window");
 
     fireEvent.keyDown(englishCombobox, { key: "Enter" });
     fireEvent.keyDown(englishCombobox, { key: "Tab" });
