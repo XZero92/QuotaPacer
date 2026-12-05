@@ -224,6 +224,7 @@ export interface EditableProviderSettings {
   executablePath: string | null;
   notificationsEnabled: boolean;
   oauthConsent?: boolean;
+  hiddenScopes?: string[];
 }
 
 export interface EditableSettings {
@@ -243,7 +244,12 @@ export interface ProviderDiscoveryInfo {
   connection: ConnectionState;
   issueCode: UsageIssueCode | null;
   errorMessage: string | null;
+  availableScopes?: string[];
+  hasBaseWindows?: boolean;
 }
+
+/** Settings sections the overlay can deep-link to (`show_pace_settings`). */
+export type SettingsSection = "weekly-plan" | "services";
 
 export interface SettingsSession {
   sessionId: number;

@@ -26,13 +26,16 @@ import {
   type PaceSettings,
   type ProviderDiscoveryInfo,
   type ProviderId,
+  type SettingsSection,
   type SettingsSession,
   type StatusLineIpcIssue,
   type StatusLineProfileView,
   type StatusLineStatus,
 } from "./types";
 import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
-import { providerDisplayName } from "./usage";
+import { providerDisplayName, shortGroupLabel } from "./usage";
+import { ProviderIcon } from "./ProviderIcon";
+import "./base.css";
 import "./SettingsApp.css";
 
 const KOREAN_DAY_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
@@ -72,6 +75,7 @@ const DEFAULT_PROVIDERS: EditableProviderSettings[] = REGISTERED_PROVIDERS.map(
     executablePath: null,
     notificationsEnabled: false,
     oauthConsent: false,
+    hiddenScopes: [],
   }),
 );
 const DEFAULT_EDITABLE_SETTINGS: EditableSettings = {
@@ -91,6 +95,27 @@ const LANGUAGE_OPTIONS: ReadonlyArray<{
 
 type PermissionStatus = "checking" | "granted" | "denied";
 
+function compareScopeNames(left: string, right: string) {
+  const leftLower = left.toLowerCase();
+  const rightLower = right.toLowerCase();
+  if (leftLower < rightLower) return -1;
+  if (leftLower > rightLower) return 1;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function normalizeHiddenScopes(
+  scopes: readonly string[] | undefined,
+): string[] {
+  const unique = new Set<string>();
+  for (const raw of scopes ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) unique.add(trimmed);
+  }
+  return [...unique].sort(compareScopeNames);
+}
+
 function normalizeProviders(
   providers: EditableProviderSettings[] | undefined,
 ): EditableProviderSettings[] {
@@ -105,6 +130,7 @@ function normalizeProviders(
       executablePath: existing?.executablePath ?? null,
       notificationsEnabled: existing?.notificationsEnabled ?? false,
       oauthConsent: existing?.oauthConsent ?? false,
+      hiddenScopes: normalizeHiddenScopes(existing?.hiddenScopes),
     };
   });
 }
@@ -122,12 +148,18 @@ function settingsEqual(left: EditableSettings, right: EditableSettings) {
     ) &&
     leftProviders.every((entry, index) => {
       const other = rightProviders[index];
+      const leftHidden = entry.hiddenScopes ?? [];
+      const rightHidden = other.hiddenScopes ?? [];
       return (
         entry.provider === other.provider &&
         entry.enabled === other.enabled &&
         entry.executablePath === other.executablePath &&
         entry.notificationsEnabled === other.notificationsEnabled &&
-        (entry.oauthConsent ?? false) === (other.oauthConsent ?? false)
+        (entry.oauthConsent ?? false) === (other.oauthConsent ?? false) &&
+        leftHidden.length === rightHidden.length &&
+        leftHidden.every(
+          (scope, scopeIndex) => scope === rightHidden[scopeIndex],
+        )
       );
     })
   );
@@ -452,6 +484,10 @@ function weekdayWeightLabel(
   if (weight === 5) return text(language, "보통", "Medium");
   if (weight <= 8) return text(language, "높음", "High");
   return text(language, "매우 높음", "Very high");
+}
+
+function isSettingsSection(value: unknown): value is SettingsSection {
+  return value === "weekly-plan" || value === "services";
 }
 
 function SettingsApp() {
@@ -806,6 +842,31 @@ function SettingsApp() {
     refreshPermission,
   ]);
 
+  // Deep link from the overlay (e.g. the lane drawer's weekly plan link). A
+  // request sent before this page loaded waits in Rust until taken here.
+  useEffect(() => {
+    let frame = 0;
+    const reveal = (section: unknown) => {
+      if (!isSettingsSection(section)) return;
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        document
+          .getElementById(`settings-section-${section}`)
+          ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      });
+    };
+    void invoke<string | null>("take_settings_section")
+      .then(reveal)
+      .catch(() => undefined);
+    const unlistenFocus = listen<string>("ui://settings-focus", (event) =>
+      reveal(event.payload),
+    );
+    return () => {
+      window.cancelAnimationFrame(frame);
+      void unlistenFocus.then((unlisten) => unlisten());
+    };
+  }, []);
+
   useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
@@ -964,6 +1025,21 @@ function SettingsApp() {
     oauthConsent: boolean,
   ) => {
     updateProviderDraft(provider, (entry) => ({ ...entry, oauthConsent }));
+    setMessage("");
+  };
+
+  const toggleProviderScopeVisible = (
+    provider: ProviderId,
+    scope: string,
+    visible: boolean,
+  ) => {
+    updateProviderDraft(provider, (entry) => {
+      const current = normalizeHiddenScopes(entry.hiddenScopes);
+      const next = visible
+        ? current.filter((item) => item !== scope)
+        : normalizeHiddenScopes([...current, scope]);
+      return { ...entry, hiddenScopes: next };
+    });
     setMessage("");
   };
 
@@ -1151,22 +1227,28 @@ function SettingsApp() {
 
   return (
     <main className="settings-page">
-      <header data-tauri-drag-region>
+      <header className="settings-header" data-tauri-drag-region>
         <div data-tauri-drag-region>
           <p data-tauri-drag-region>QuotaPacer</p>
           <h1 data-tauri-drag-region>{text(language, "설정", "Settings")}</h1>
         </div>
         <button
-          className="icon-button"
+          className="settings-close"
           type="button"
           aria-label={text(language, "설정 닫기", "Close settings")}
+          title={text(language, "닫기", "Close")}
           onClick={requestClose}
         >
-          ×
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
         </button>
       </header>
 
-      <div className="settings-content" onScroll={closeLanguageListbox}>
+      <div
+        className="settings-content qp-scroll"
+        onScroll={closeLanguageListbox}
+      >
         <section>
           <div className="setting-row language-setting">
             <div>
@@ -1326,7 +1408,7 @@ function SettingsApp() {
           </div>
         </section>
 
-        <section>
+        <section id="settings-section-weekly-plan">
           <div className="weekly-plan-heading">
             <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
             <strong>{text(language, "합계", "Total")} 100.0%</strong>
@@ -1540,6 +1622,7 @@ function SettingsApp() {
         </section>
 
         <section
+          id="settings-section-services"
           aria-label={text(language, "서비스 연결", "Connected services")}
         >
           <div className="services-heading">
@@ -1574,12 +1657,39 @@ function SettingsApp() {
                 Boolean(discovery?.initialScanCompleted) &&
                 Boolean(discovery?.detected) &&
                 Boolean(discovery?.compatible);
+              const observedScopes = normalizeHiddenScopes(
+                discovery?.availableScopes,
+              );
+              const hasBaseWindows = Boolean(discovery?.hasBaseWindows);
+              const persistedHidden = normalizeHiddenScopes(
+                persistedEntry?.hiddenScopes,
+              );
+              const draftHidden = normalizeHiddenScopes(
+                draftEntry.hiddenScopes,
+              );
+              const allScopes = normalizeHiddenScopes([
+                ...observedScopes,
+                ...persistedHidden,
+                ...draftHidden,
+              ]);
+              const showScopes =
+                allScopes.length >= 2 ||
+                (allScopes.length === 1 &&
+                  (hasBaseWindows ||
+                    persistedHidden.length > 0 ||
+                    draftHidden.length > 0));
+              const visibleObservedCount = observedScopes.filter(
+                (scope) => !draftHidden.includes(scope),
+              ).length;
 
               return (
                 <div className="provider-card" key={provider}>
                   <div className="provider-card-header">
                     <div className="provider-card-title">
-                      <h3>{name}</h3>
+                      <h3>
+                        <ProviderIcon provider={provider} size={16} />
+                        {name}
+                      </h3>
                       <span className={`provider-badge tone-${badge.tone}`}>
                         {badge.label}
                       </span>
@@ -1876,6 +1986,94 @@ function SettingsApp() {
                         )}
                       </div>
                     )}
+
+                  {showScopes && (
+                    <div className="provider-card-row provider-scopes-section">
+                      <div className="provider-scopes-copy">
+                        <span className="provider-row-label">
+                          {text(language, "표시할 모델", "Visible models")}
+                        </span>
+                        <p className="provider-consent-help">
+                          {text(
+                            language,
+                            "숨긴 모델은 오버레이, 페이스 상세, 알림에서 모두 제외됩니다.",
+                            "Hidden models are excluded from the overlay, pace details, and notifications.",
+                          )}
+                        </p>
+                      </div>
+                      <div
+                        className="provider-scope-list"
+                        role="group"
+                        aria-label={text(
+                          language,
+                          `${name} 표시할 모델`,
+                          `${name} visible models`,
+                        )}
+                      >
+                        {allScopes.map((scope) => {
+                          const visible = !draftHidden.includes(scope);
+                          const isObserved = observedScopes.includes(scope);
+                          const locked =
+                            visible &&
+                            isObserved &&
+                            !hasBaseWindows &&
+                            visibleObservedCount <= 1;
+                          const displayLabel = shortGroupLabel(scope) || scope;
+                          const optionTitle = locked
+                            ? text(
+                                language,
+                                "마지막으로 표시 중인 모델은 숨길 수 없습니다.",
+                                "The last visible model cannot be hidden.",
+                              )
+                            : scope !== displayLabel
+                              ? scope
+                              : undefined;
+                          return (
+                            <label
+                              key={scope}
+                              className={`provider-scope-option ${visible ? "is-checked" : ""} ${locked ? "is-locked" : ""}`}
+                              title={optionTitle}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={visible}
+                                disabled={
+                                  formBusy || sessionId === null || locked
+                                }
+                                aria-label={text(
+                                  language,
+                                  `${name} ${displayLabel} 표시`,
+                                  `Show ${name} ${displayLabel}`,
+                                )}
+                                onChange={(event) => {
+                                  if (locked) return;
+                                  toggleProviderScopeVisible(
+                                    provider,
+                                    scope,
+                                    event.target.checked,
+                                  );
+                                }}
+                              />
+                              <span
+                                className="provider-scope-check"
+                                aria-hidden="true"
+                              >
+                                {visible ? "✓" : ""}
+                              </span>
+                              <span className="provider-scope-name">
+                                {displayLabel}
+                              </span>
+                              {!isObserved && (
+                                <small className="provider-scope-note">
+                                  {text(language, "미관측", "Not observed")}
+                                </small>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="provider-card-row">
                     <span className="provider-row-label">

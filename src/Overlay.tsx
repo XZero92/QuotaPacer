@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,7 @@ import {
 } from "./pace";
 import { PaceGauge } from "./PaceGauge";
 import { ProviderIcon } from "./ProviderIcon";
+import { laneDrawerHeightFor } from "./LaneDrawer";
 import type {
   ExtraUsageStatus,
   LargeLayoutRow,
@@ -36,6 +38,7 @@ import type {
   PaceWindowView,
   ProviderId,
   ProviderUsageState,
+  SettingsSection,
   UsageViewState,
   UsageWindow,
 } from "./types";
@@ -50,6 +53,7 @@ import {
   formatWindowLabel,
   hiddenProvidersWithExhaustionRisk,
   isLunaReserve,
+  laneWindowLabel,
   localizedConnectionTitle,
   localizedIssueDetail,
   preferredCompactWindow,
@@ -85,9 +89,24 @@ export interface ConsentActions {
   grant: () => Promise<void>;
 }
 
+/** Where the Large lane popover should open (see `show_lane_popover`). */
+export interface LanePopoverRequest {
+  windowId: string;
+  /** Lane rect in the overlay's client area (logical px). */
+  anchor: { top: number; bottom: number };
+  /** Drawer height (174 / 226 / 270 / 322). */
+  height: number;
+}
+
 export interface OverlayActions {
   openSettings: () => void;
-  openPaceDetail: () => void;
+  /** Opens settings scrolled to one section. */
+  openSettingsSection: (section: SettingsSection) => void;
+  /** Large only: opens/closes the lane popover for a window lane. */
+  togglePeek?: (windowId: string) => void;
+  /** Large only: places the popover against the open lane (sent on open and
+   * whenever the lane moves, e.g. the board scrolls). */
+  showLanePopover?: (request: LanePopoverRequest) => void;
   openMenu: (position: OverlayMenuPosition) => void;
   toggleProvider: (provider: ProviderId, visible: boolean) => void;
   recoveryForProvider: (
@@ -108,6 +127,8 @@ export interface OverlayProps {
   actions: OverlayActions;
   /** Preview-only: render hover affordances (⋯) as if hovered. */
   forceHover?: boolean;
+  /** Large lane whose popover is open (see `peekableWindowIds`). */
+  peekWindowId?: string | null;
 }
 
 const stopPointer = (event: React.PointerEvent) => event.stopPropagation();
@@ -191,26 +212,6 @@ export function MoreMenuButton({
         <circle cx="2" cy="2" r="1.5" />
         <circle cx="8" cy="2" r="1.5" />
         <circle cx="14" cy="2" r="1.5" />
-      </svg>
-    </button>
-  );
-}
-
-function PaceDetailButton({ onOpen }: { onOpen: () => void }) {
-  const language = useLanguage();
-  const label = text(language, "페이스 상세 열기", "Open pace details");
-  return (
-    <button
-      type="button"
-      className="icon-button pace-detail-button"
-      aria-label={label}
-      title={label}
-      onPointerDown={stopPointer}
-      onClick={onOpen}
-    >
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M2.5 13.5h11" />
-        <path d="M4.5 11V7.5M8 11V4.5M11.5 11V8.5" />
       </svg>
     </button>
   );
@@ -388,18 +389,6 @@ function statusDetail(
 }
 
 /** Lane/cell label: AGY lanes carry the short model group ("Gemini · 5시간"). */
-function laneWindowLabel(window: UsageWindow, language: "ko" | "en") {
-  const duration = formatWindowDuration(window.windowDurationMins, language);
-  if (isLunaReserve(window)) return `Luna Reserve`;
-  if (
-    (window.scope === "modelGroup" || window.scope === "model") &&
-    window.scopeLabel
-  ) {
-    return `${shortGroupLabel(window.scopeLabel)} · ${duration}`;
-  }
-  return duration;
-}
-
 /* ================================================================== */
 /* Empty guide                                                         */
 /* ================================================================== */
@@ -1315,6 +1304,8 @@ function LaneShell({
   valueTone,
   gauge,
   ariaLabel,
+  accessory,
+  windowId,
 }: {
   className?: string;
   label: ReactNode;
@@ -1326,17 +1317,23 @@ function LaneShell({
   valueTone: string;
   gauge: ReactNode;
   ariaLabel: string;
+  /** Trailing control on the first row (the lane popover chevron). */
+  accessory?: ReactNode;
+  /** Lets the board find the lane to anchor the popover to. */
+  windowId?: string;
 }) {
   return (
     <article
       className={`board-lane ${className}`}
       aria-label={ariaLabel}
       title={title}
+      data-window-id={windowId}
     >
       <div className="lane-line">
         <strong className="lane-label">{label}</strong>
         {verdict && <VerdictText verdict={verdict} />}
         <strong className={`lane-value tone-text-${valueTone}`}>{value}</strong>
+        {accessory}
       </div>
       <div className="lane-gauge-line">
         {gauge}
@@ -1348,18 +1345,66 @@ function LaneShell({
   );
 }
 
+/** Lanes with a reset-based forecast can open the lane popover. */
+function isPeekableRow(row: LargeLayoutRow) {
+  return row.kind === "short" || row.kind === "detail";
+}
+
+/** Window ids whose Large lane can open the lane popover right now. */
+export function peekableWindowIds(usage: UsageViewState): Set<string> {
+  const ids = new Set<string>();
+  for (const section of usage.layout.large.sections) {
+    for (const row of section.rows) {
+      if (isPeekableRow(row) && row.windowId) ids.add(row.windowId);
+    }
+  }
+  return ids;
+}
+
+function PeekToggle({
+  label,
+  expanded,
+  onToggle,
+}: {
+  label: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const language = useLanguage();
+  const name = text(language, "자세히 보기", "Show details");
+  return (
+    <button
+      type="button"
+      className={`peek-toggle ${expanded ? "is-expanded" : ""}`}
+      aria-expanded={expanded}
+      aria-label={`${label} ${name}`}
+      title={name}
+      onPointerDown={stopPointer}
+      onClick={onToggle}
+    >
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M3 4.5 6 7.5 9 4.5" />
+      </svg>
+    </button>
+  );
+}
+
 function WindowLane({
   row,
   window,
   pace,
   updatedAt,
   extraUsage,
+  peekExpanded = false,
+  onTogglePeek,
 }: {
   row: LargeLayoutRow;
   window: UsageWindow;
   pace: PaceWindowView | undefined;
   updatedAt: number | null;
   extraUsage?: ExtraUsageStatus | null;
+  peekExpanded?: boolean;
+  onTogglePeek?: () => void;
 }) {
   const language = useLanguage();
   const label = laneWindowLabel(window, language);
@@ -1461,7 +1506,8 @@ function WindowLane({
 
   return (
     <LaneShell
-      className={`lane-${row.kind}`}
+      className={`lane-${row.kind} ${peekExpanded ? "is-peek-open" : ""}`}
+      windowId={window.id}
       label={label}
       title={ariaLabel}
       verdict={verdict}
@@ -1471,6 +1517,15 @@ function WindowLane({
       valueTone={model.tone}
       ariaLabel={ariaLabel}
       gauge={<PaceGauge model={model} size="regular" />}
+      accessory={
+        onTogglePeek && isPeekableRow(row) ? (
+          <PeekToggle
+            label={label}
+            expanded={peekExpanded}
+            onToggle={onTogglePeek}
+          />
+        ) : null
+      }
     />
   );
 }
@@ -1614,12 +1669,14 @@ function LargeOverlay({
   savedDisplayProviders,
   togglePending,
   actions,
+  peekWindowId = null,
 }: {
   usage: UsageViewState;
   pace: PaceViewState;
   savedDisplayProviders: ProviderId[];
   togglePending: boolean;
   actions: OverlayActions;
+  peekWindowId?: string | null;
 }) {
   const language = useLanguage();
   const layout = usage.layout.large;
@@ -1650,6 +1707,40 @@ function LargeOverlay({
   useEffect(() => {
     updateScrollState();
   }, [updateScrollState, layout.contentHeight, layout.height]);
+
+  // The popover is a separate window drawn over this column, right under (or
+  // above) the open lane; the overlay itself never changes size for it.
+  const drawerHeight = peekWindowId
+    ? laneDrawerHeightFor(usage, pace, peekWindowId)
+    : 0;
+  const showLanePopover = actions.showLanePopover;
+  const placePopover = useCallback(
+    (reveal: boolean) => {
+      if (!peekWindowId || drawerHeight <= 0 || !showLanePopover) return;
+      const lane = [
+        ...(scrollRef.current?.querySelectorAll<HTMLElement>(
+          "[data-window-id]",
+        ) ?? []),
+      ].find((element) => element.dataset.windowId === peekWindowId);
+      if (!lane) return;
+      // Near the 520px cap the board scrolls: bring the lane into view first.
+      if (reveal) lane.scrollIntoView?.({ block: "nearest" });
+      const rect = lane.getBoundingClientRect();
+      showLanePopover({
+        windowId: peekWindowId,
+        anchor: { top: rect.top, bottom: rect.bottom },
+        height: drawerHeight,
+      });
+    },
+    [drawerHeight, peekWindowId, showLanePopover],
+  );
+  useLayoutEffect(() => {
+    placePopover(true);
+  }, [placePopover, layout.contentHeight, layout.height]);
+  const onBoardScroll = useCallback(() => {
+    updateScrollState();
+    placePopover(false);
+  }, [placePopover, updateScrollState]);
 
   if (layout.isEmptyGuide || layout.sections.length === 0) {
     return <EmptyGuide size="large" actions={actions} />;
@@ -1698,7 +1789,6 @@ function LargeOverlay({
           )}
         </div>
         <div className="board-header-actions">
-          <PaceDetailButton onOpen={actions.openPaceDetail} />
           <MoreMenuButton onOpen={actions.openMenu} />
         </div>
       </header>
@@ -1707,7 +1797,7 @@ function LargeOverlay({
         className={`board-body ${scrollable ? "is-scrollable" : ""} ${
           scrollState.bottom ? "has-more-below" : ""
         } ${scrollState.top ? "has-more-above" : ""}`}
-        onScroll={updateScrollState}
+        onScroll={onBoardScroll}
       >
         {layout.sections.map((section) => {
           const providerState = providersById.get(section.provider);
@@ -1764,6 +1854,7 @@ function LargeOverlay({
                   ? windowsById.get(row.windowId)
                   : undefined;
                 if (!window) return null;
+                const togglePeek = actions.togglePeek;
                 return (
                   <WindowLane
                     key={window.id}
@@ -1772,6 +1863,10 @@ function LargeOverlay({
                     pace={paceByWindow.get(window.id)}
                     updatedAt={updatedAt}
                     extraUsage={providerState.extraUsage}
+                    peekExpanded={window.id === peekWindowId}
+                    onTogglePeek={
+                      togglePeek ? () => togglePeek(window.id) : undefined
+                    }
                   />
                 );
               })}
@@ -1797,7 +1892,10 @@ export function overlayDimensions(size: OverlaySize, usage: UsageViewState) {
     return { width: layout.small.width, height: layout.small.height };
   if (size === "middle")
     return { width: layout.middle.width, height: layout.middle.height };
-  return { width: layout.large.width, height: layout.large.height };
+  return {
+    width: layout.large.width,
+    height: layout.large.height,
+  };
 }
 
 export function OverlaySurface({
@@ -1807,6 +1905,7 @@ export function OverlaySurface({
   savedDisplayProviders,
   togglePending = false,
   actions,
+  peekWindowId = null,
 }: OverlayProps) {
   if (size === "small") {
     return <SmallOverlay usage={usage} pace={pace} actions={actions} />;
@@ -1821,6 +1920,7 @@ export function OverlaySurface({
       savedDisplayProviders={savedDisplayProviders}
       togglePending={togglePending}
       actions={actions}
+      peekWindowId={peekWindowId}
     />
   );
 }

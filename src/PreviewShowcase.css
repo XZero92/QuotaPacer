@@ -15,10 +15,6 @@ html.preview-view #root {
   color: var(--text-1);
 }
 
-.preview-page.is-detail {
-  padding: 24px;
-}
-
 .preview-header h1 {
   margin: 0;
   font-size: 22px;
@@ -85,15 +81,32 @@ html.preview-view #root {
   cursor: default;
 }
 
-.preview-detail {
-  width: 640px;
-  overflow: hidden;
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 10px;
-  box-shadow: 0 18px 50px rgb(0 0 0 / 45%);
+/* Lane popover: drawn over the overlay like the real owned window (opaque,
+   DWM-like shadow), in the overlay's lane column. */
+.preview-stage {
+  position: relative;
 }
 
-.preview-detail.is-fixed {
-  height: 680px;
-  overflow-y: auto;
+.preview-popover {
+  position: absolute;
+  z-index: 3;
+  border-radius: 8px;
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 50%),
+    0 0 0 1px rgb(0 0 0 / 40%);
+}
+
+.preview-workarea-edge {
+  position: absolute;
+  right: -10px;
+  left: -10px;
+  border-top: 1px dashed var(--danger);
+}
+
+.preview-workarea-edge span {
+  position: absolute;
+  top: 2px;
+  right: 10px;
+  color: var(--danger);
+  font-size: 10px;
 }

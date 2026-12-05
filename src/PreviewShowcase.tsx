@@ -1,18 +1,25 @@
 /**
  * Browser-only visual harness. Opened with `npm run dev` + `?preview=showcase`
- * (or `detail`, `detail-en`). Renders the real overlay and detail components with
- * fixture data at the exact pixel sizes the Rust projection would give the windows.
+ * (the settings window is `settings` / `settings-en`, see SettingsPreview).
+ * Renders the real overlay components with fixture data at the exact pixel sizes the Rust projection would give the windows.
  * Never loaded inside Tauri (main.tsx decides before touching any Tauri API).
  */
-import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { LanguageProvider } from "./i18n";
 import {
+  type LanePopoverRequest,
   overlayDimensions,
   OverlaySurface,
   type OverlayActions,
   type OverlaySize,
 } from "./Overlay";
-import { PaceDetailView } from "./PaceDetail";
+import { LaneDrawerFor, laneDrawerHeightFor } from "./LaneDrawer";
 import {
   CLI_MISSING_VIEW,
   CONSENT_VIEW,
@@ -35,18 +42,43 @@ import type {
   ProviderId,
   UsageViewState,
 } from "./types";
+import "./base.css";
+import "./atoms.css";
 import "./App.css";
-import "./PaceDetail.css";
+import "./LaneDrawer.css";
 import "./PreviewShowcase.css";
 
 const noop = () => undefined;
+
+/** Popover width and lane-column inset, as Rust places the window. */
+const POPOVER_WIDTH = 344;
+const POPOVER_INSET = 8;
+const POPOVER_GAP = 2;
+
+interface LaneAnchor {
+  top: number;
+  bottom: number;
+}
+
+/** Browser twin of Rust `lane_popover_position` (vertical part): under the
+ * lane, or above it when it would cross the (simulated) work area bottom. */
+function previewPopoverTop(
+  anchor: LaneAnchor,
+  height: number,
+  workAreaBottom?: number,
+) {
+  const below = anchor.bottom + POPOVER_GAP;
+  if (workAreaBottom === undefined || below + height <= workAreaBottom)
+    return below;
+  return anchor.top - POPOVER_GAP - height;
+}
 
 function previewActions(
   onToggle?: (provider: ProviderId, visible: boolean) => void,
 ): OverlayActions {
   return {
     openSettings: noop,
-    openPaceDetail: noop,
+    openSettingsSection: noop,
     openMenu: noop,
     toggleProvider: onToggle ?? noop,
     recoveryForProvider: (providerState) =>
@@ -77,6 +109,8 @@ function Frame({
   hover = false,
   saved,
   interactive = false,
+  peek,
+  workAreaBottom,
 }: {
   title: string;
   note?: string;
@@ -87,7 +121,14 @@ function Frame({
   hover?: boolean;
   saved?: ProviderId[];
   interactive?: boolean;
+  /** Large: window id whose lane popover starts open (toggles stay live). */
+  peek?: string;
+  /** Simulated work area bottom, in px below the overlay top (shows the flip). */
+  workAreaBottom?: number;
 }) {
+  const [peekId, setPeekId] = useState<string | null>(peek ?? null);
+  const overlayRef = useRef<HTMLElement>(null);
+  const [anchor, setAnchor] = useState<LaneAnchor | null>(null);
   const [savedDisplay, setSavedDisplay] = useState<ProviderId[]>(
     saved ?? usage.layout.displayProviders,
   );
@@ -96,9 +137,9 @@ function Frame({
     // Re-project with the toggled display set, exactly like Rust would.
     return mainView(savedDisplay);
   }, [interactive, savedDisplay, usage]);
-  const actions = useMemo(
-    () =>
-      previewActions(
+  const actions = useMemo<OverlayActions>(
+    () => ({
+      ...previewActions(
         interactive
           ? (provider, visible) =>
               setSavedDisplay((current) =>
@@ -108,21 +149,66 @@ function Frame({
               )
           : undefined,
       ),
+      togglePeek: (windowId: string) =>
+        setPeekId((current) => (current === windowId ? null : windowId)),
+      // Same measurement the app sends to Rust, made relative to the overlay.
+      showLanePopover: (request: LanePopoverRequest) => {
+        const origin = overlayRef.current?.getBoundingClientRect().top ?? 0;
+        const next = {
+          top: request.anchor.top - origin,
+          bottom: request.anchor.bottom - origin,
+        };
+        setAnchor((current) =>
+          current?.top === next.top && current.bottom === next.bottom
+            ? current
+            : next,
+        );
+      },
+    }),
     [interactive],
   );
+  const peekWindowId = size === "large" ? peekId : null;
+  // The overlay never changes size: the popover is drawn over it.
   const { width, height } = overlayDimensions(size, view);
+  const popoverHeight = peekWindowId
+    ? laneDrawerHeightFor(view, pace, peekWindowId)
+    : 0;
+  const popoverTop =
+    peekWindowId && anchor && popoverHeight > 0
+      ? previewPopoverTop(anchor, popoverHeight, workAreaBottom)
+      : null;
+  // Room for a popover that flips above the overlay or runs past its bottom.
+  const lift = popoverTop === null ? 0 : Math.max(0, -popoverTop);
+  const stageHeight =
+    lift +
+    Math.max(
+      height,
+      popoverTop === null ? 0 : popoverTop + popoverHeight,
+      workAreaBottom ?? 0,
+    );
   return (
     <figure className="preview-frame">
       <figcaption>
         <strong>{title}</strong>
         <span>
           {width}×{height}
+          {popoverTop !== null
+            ? ` · popover ${POPOVER_WIDTH}×${popoverHeight} ${popoverTop < 0 ? "above" : "below"}`
+            : ""}
           {note ? ` · ${note}` : ""}
         </span>
       </figcaption>
       <LanguageProvider language={language}>
-        <div className="preview-stage">
+        <div
+          className="preview-stage"
+          style={
+            popoverTop === null && workAreaBottom === undefined
+              ? undefined
+              : { height: stageHeight, paddingTop: lift }
+          }
+        >
           <main
+            ref={overlayRef}
             className={`overlay size-${size} is-size-ready ${hover ? "force-hover" : ""}`}
             style={
               {
@@ -137,8 +223,35 @@ function Frame({
               pace={pace}
               savedDisplayProviders={savedDisplay}
               actions={actions}
+              peekWindowId={peekWindowId}
             />
           </main>
+          {workAreaBottom !== undefined && (
+            <div
+              className="preview-workarea-edge"
+              style={{ top: lift + workAreaBottom }}
+            >
+              <span>work area bottom</span>
+            </div>
+          )}
+          {peekWindowId && popoverTop !== null && (
+            <div
+              className="preview-popover lane-popover"
+              style={{
+                top: lift + popoverTop,
+                left: POPOVER_INSET,
+                width: POPOVER_WIDTH,
+                height: popoverHeight,
+              }}
+            >
+              <LaneDrawerFor
+                usage={view}
+                pace={pace}
+                windowId={peekWindowId}
+                onOpenWeeklyPlan={noop}
+              />
+            </div>
+          )}
         </div>
       </LanguageProvider>
     </figure>
@@ -154,48 +267,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function DetailFrame({
-  language,
-  fixedHeight,
-}: {
-  language: Language;
-  fixedHeight?: boolean;
-}) {
-  return (
-    <figure className="preview-frame">
-      <figcaption>
-        <strong>
-          pace-detail · {language === "ko" ? "한국어" : "English"}
-        </strong>
-        <span>640 × {fixedHeight ? "680" : "full height"}</span>
-      </figcaption>
-      <LanguageProvider language={language}>
-        <div
-          className={`preview-detail detail-scroll ${fixedHeight ? "is-fixed" : ""}`}
-        >
-          <PaceDetailView
-            usage={mainView()}
-            pace={MAIN_PACE}
-            onOpenSettings={noop}
-          />
-        </div>
-      </LanguageProvider>
-    </figure>
-  );
-}
-
-export default function PreviewShowcase({ mode }: { mode: string }) {
-  if (mode === "detail" || mode === "detail-en") {
-    return (
-      <div className="preview-page is-detail">
-        <DetailFrame
-          language={mode === "detail-en" ? "en" : "ko"}
-          fixedHeight
-        />
-      </div>
-    );
-  }
-
+export default function PreviewShowcase() {
   const three = mainView();
   const two = mainView(["codex", "claude_code"]);
   const one = mainView(["codex"]);
@@ -295,6 +367,92 @@ export default function PreviewShowcase({ mode }: { mode: string }) {
           size="large"
           usage={SCROLL_VIEW}
           pace={SCROLL_PACE}
+        />
+      </Section>
+
+      <Section title="Large · lane popover (over the overlay, size unchanged)">
+        <Frame
+          title="Popover · 5h"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          peek="codex/codex:primary"
+        />
+        <Frame
+          title="Popover · 5h runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/five_hour"
+        />
+        <Frame
+          title="Popover · 7d"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          peek="codex/codex:secondary"
+        />
+        <Frame
+          title="Popover · 7d runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/seven_day"
+        />
+        <Frame
+          title="Popover · near the bottom → above the lane"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          peek="claude_code/seven_day"
+          workAreaBottom={200}
+          note="flipped, lane stays visible"
+        />
+        <Frame
+          title="Popover · 3 providers (board 520)"
+          size="large"
+          usage={three}
+          pace={MAIN_PACE}
+          peek="claude_code/seven_day"
+        />
+        <Frame
+          title="Popover · session reported 7d"
+          size="large"
+          usage={SESSION_VIEW}
+          pace={SESSION_PACE}
+          peek="claude_code/seven_day"
+        />
+        <Frame
+          title="Popover · EN 5h"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          language="en"
+          peek="codex/codex:primary"
+        />
+        <Frame
+          title="Popover · EN 5h runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          language="en"
+          peek="claude_code/five_hour"
+        />
+        <Frame
+          title="Popover · EN 7d"
+          size="large"
+          usage={one}
+          pace={MAIN_PACE}
+          language="en"
+          peek="codex/codex:secondary"
+        />
+        <Frame
+          title="Popover · EN 7d runs out"
+          size="large"
+          usage={claudeOnly}
+          pace={MAIN_PACE}
+          language="en"
+          peek="claude_code/seven_day"
         />
       </Section>
 
@@ -508,11 +666,6 @@ export default function PreviewShowcase({ mode }: { mode: string }) {
           usage={MIXED_SMALL_VIEW}
           pace={MIXED_SMALL_PACE}
         />
-      </Section>
-
-      <Section title="pace-detail window">
-        <DetailFrame language="ko" />
-        <DetailFrame language="en" />
       </Section>
     </div>
   );

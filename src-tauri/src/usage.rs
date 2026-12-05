@@ -1,4 +1,4 @@
-use crate::settings::effective_display_providers;
+use crate::settings::{effective_display_providers, normalize_hidden_scopes};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -686,6 +686,103 @@ fn compare_large_regular_windows(left: &UsageWindow, right: &UsageWindow) -> Ord
         .then_with(|| compare_windows(left, right))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderScopeInfo {
+    pub available_scopes: Vec<String>,
+    pub has_base_windows: bool,
+}
+
+/// Returns the user-hideable scope label for a regular window, if any.
+/// Fallback reserve windows and unlabeled base account windows are never hideable.
+pub fn hideable_scope_label(window: &UsageWindow) -> Option<&str> {
+    if window.role != UsageWindowRole::Regular {
+        return None;
+    }
+    window
+        .scope_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+}
+
+pub fn collect_provider_scope_info(windows: &[UsageWindow]) -> ProviderScopeInfo {
+    let mut available_scopes = Vec::new();
+    let mut has_base_windows = false;
+    for window in windows {
+        if window.role != UsageWindowRole::Regular {
+            continue;
+        }
+        if let Some(label) = hideable_scope_label(window) {
+            available_scopes.push(label.to_string());
+        } else {
+            has_base_windows = true;
+        }
+    }
+    ProviderScopeInfo {
+        available_scopes: normalize_hidden_scopes(&available_scopes),
+        has_base_windows,
+    }
+}
+
+/// Filters hidden model/category scopes out of `raw`.
+/// If hiding would remove every regular window when at least one regular window exists,
+/// falls back to keeping the raw state intact (mirroring `effective_display_providers`).
+pub fn filter_provider_state(
+    raw: &ProviderUsageState,
+    hidden_scopes: &[String],
+) -> ProviderUsageState {
+    if hidden_scopes.is_empty() || raw.windows.is_empty() {
+        return raw.clone();
+    }
+    let had_regular = raw
+        .windows
+        .iter()
+        .any(|window| window.role == UsageWindowRole::Regular);
+    let filtered_windows = raw
+        .windows
+        .iter()
+        .filter(|window| {
+            !hideable_scope_label(window)
+                .is_some_and(|label| hidden_scopes.iter().any(|hidden| hidden.trim() == label))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let has_regular = filtered_windows
+        .iter()
+        .any(|window| window.role == UsageWindowRole::Regular);
+    if had_regular && !has_regular {
+        return raw.clone();
+    }
+
+    let fallback_active = if raw.fallback_active {
+        filtered_windows.iter().any(|window| {
+            window.role == UsageWindowRole::FallbackReserve
+                && window
+                    .remaining_percent
+                    .is_some_and(|percent| percent > 0.0)
+        }) && filtered_windows.iter().any(|window| {
+            window.role == UsageWindowRole::Regular
+                && window
+                    .remaining_percent
+                    .is_some_and(|percent| percent <= 0.0)
+        })
+    } else {
+        false
+    };
+    let featured_window_id = raw
+        .featured_window_id
+        .as_ref()
+        .filter(|id| filtered_windows.iter().any(|window| &window.id == *id))
+        .cloned()
+        .or_else(|| filtered_windows.first().map(|window| window.id.clone()));
+
+    let mut filtered = raw.clone();
+    filtered.windows = filtered_windows;
+    filtered.fallback_active = fallback_active;
+    filtered.featured_window_id = featured_window_id;
+    filtered
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageViewState {
@@ -1157,5 +1254,159 @@ mod tests {
             json["layout"]["large"]["sections"][0]["rows"][0]["windowIds"],
             serde_json::json!(["codex/codex:primary"])
         );
+    }
+
+    #[test]
+    fn filter_provider_state_hides_selected_antigravity_group_and_falls_back_when_all_hidden() {
+        let gemini_5h = regular_window(
+            ProviderId::Antigravity,
+            "gemini-5h",
+            Some(300),
+            78.0,
+            Some(2_000_000),
+        );
+        let mut tp_5h = regular_window(ProviderId::Antigravity, "3p-5h", Some(300), 100.0, None);
+        tp_5h.scope_label = Some("Claude and GPT models".to_string());
+        let mut tp_weekly = regular_window(
+            ProviderId::Antigravity,
+            "3p-weekly",
+            Some(10_080),
+            100.0,
+            None,
+        );
+        tp_weekly.scope_label = Some("Claude and GPT models".to_string());
+
+        let raw = ProviderUsageState::successful(
+            ProviderId::Antigravity,
+            vec![gemini_5h.clone(), tp_5h.clone(), tp_weekly.clone()],
+            false,
+            None,
+            Some(tp_5h.id.clone()),
+            1_000_000,
+            None,
+            None,
+        );
+
+        let scope_info = collect_provider_scope_info(&raw.windows);
+        assert!(!scope_info.has_base_windows);
+        assert_eq!(
+            scope_info.available_scopes,
+            vec![
+                "Claude and GPT models".to_string(),
+                "Gemini Models".to_string()
+            ]
+        );
+
+        let filtered = filter_provider_state(&raw, &["Claude and GPT models".to_string()]);
+        assert_eq!(filtered.windows.len(), 1);
+        assert_eq!(filtered.windows[0].id, gemini_5h.id);
+        assert_eq!(
+            filtered.featured_window_id.as_deref(),
+            Some(gemini_5h.id.as_str())
+        );
+
+        // Layout projection reflects filtered windows: no unusedGroup footnote remains.
+        let layout = project_overlay_layout(&[filtered], &ProviderId::REGISTERED);
+        assert_eq!(layout.large.sections[0].rows.len(), 1);
+        assert_eq!(layout.large.sections[0].rows[0].kind, LargeRowKind::Short);
+
+        // Hiding every observed group falls back to keeping all windows.
+        let fallback = filter_provider_state(
+            &raw,
+            &[
+                "Claude and GPT models".to_string(),
+                "Gemini Models".to_string(),
+            ],
+        );
+        assert_eq!(fallback.windows.len(), 3);
+    }
+
+    #[test]
+    fn filter_provider_state_supports_claude_models_and_codex_labeled_buckets_but_keeps_reserve() {
+        let claude_5h = regular_window(
+            ProviderId::ClaudeCode,
+            "five_hour",
+            Some(300),
+            70.0,
+            Some(2_000_000),
+        );
+        let mut claude_sonnet = regular_window(
+            ProviderId::ClaudeCode,
+            "weekly:sonnet",
+            Some(10_080),
+            40.0,
+            Some(2_500_000),
+        );
+        claude_sonnet.scope = ScopeKind::Model;
+        claude_sonnet.scope_label = Some("Sonnet".to_string());
+        let claude_raw = ProviderUsageState::successful(
+            ProviderId::ClaudeCode,
+            vec![claude_sonnet.clone(), claude_5h.clone()],
+            false,
+            None,
+            Some(claude_5h.id.clone()),
+            1_000_000,
+            None,
+            None,
+        );
+        let claude_info = collect_provider_scope_info(&claude_raw.windows);
+        assert!(claude_info.has_base_windows);
+        assert_eq!(claude_info.available_scopes, vec!["Sonnet".to_string()]);
+
+        let claude_filtered = filter_provider_state(&claude_raw, &["Sonnet".to_string()]);
+        assert_eq!(claude_filtered.windows.len(), 1);
+        assert_eq!(claude_filtered.windows[0].id, claude_5h.id);
+
+        let codex_base = regular_window(
+            ProviderId::Codex,
+            "codex:primary",
+            Some(300),
+            80.0,
+            Some(2_000_000),
+        );
+        let mut codex_spark = regular_window(
+            ProviderId::Codex,
+            "spark:primary",
+            Some(300),
+            0.0,
+            Some(2_000_000),
+        );
+        codex_spark.scope_label = Some("Spark".to_string());
+        let codex_reserve = reserve_window("gpt-reserve:primary", 50.0);
+        let codex_raw = ProviderUsageState::successful(
+            ProviderId::Codex,
+            vec![
+                codex_spark.clone(),
+                codex_base.clone(),
+                codex_reserve.clone(),
+            ],
+            true,
+            None,
+            Some(codex_spark.id.clone()),
+            1_000_000,
+            None,
+            None,
+        );
+        let codex_info = collect_provider_scope_info(&codex_raw.windows);
+        assert!(codex_info.has_base_windows);
+        // Reserve ("gpt-reserve") is not exposed as a hideable model scope.
+        assert_eq!(codex_info.available_scopes, vec!["Spark".to_string()]);
+
+        // Hiding Spark removes it, keeps Reserve even if "gpt-reserve" is passed,
+        // and clears fallback_active because the remaining regular window still has capacity.
+        let codex_filtered = filter_provider_state(
+            &codex_raw,
+            &["Spark".to_string(), "gpt-reserve".to_string()],
+        );
+        assert_eq!(codex_filtered.windows.len(), 2);
+        assert!(codex_filtered
+            .windows
+            .iter()
+            .any(|window| window.id == codex_base.id));
+        assert!(codex_filtered
+            .windows
+            .iter()
+            .any(|window| window.id == codex_reserve.id));
+        assert!(!codex_filtered.fallback_active);
     }
 }

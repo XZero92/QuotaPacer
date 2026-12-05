@@ -1,3 +1,4 @@
+mod lane_popover;
 mod pace;
 mod provider;
 mod settings;
@@ -5,6 +6,7 @@ mod statusline;
 mod usage;
 mod usage_service;
 
+use lane_popover::{LaneAnchor, LanePopover, LanePopoverContent, PopoverSide};
 use pace::{PaceService, PaceViewState};
 use provider::CliInfo;
 use serde::{Deserialize, Serialize};
@@ -40,11 +42,19 @@ struct AppState {
     /// user changes the display set from inside the overlay (header chips, context
     /// menu) so the header they just clicked does not jump away from the pointer.
     top_anchor_until: Mutex<Option<Instant>>,
+    /// Settings section to reveal, read once by the settings webview on mount so a
+    /// deep link sent before the page finished loading is not lost.
+    settings_section: Mutex<Option<String>>,
     exiting: AtomicBool,
 }
 
 const TOP_ANCHOR_WINDOW: Duration = Duration::from_secs(2);
 
+const SETTINGS_WINDOW_LABEL: &str = "settings";
+const SETTINGS_WINDOW_WIDTH: f64 = 520.0;
+const SETTINGS_WINDOW_HEIGHT: f64 = 660.0;
+/// Logical gap between the overlay and the settings window placed beside it.
+const SETTINGS_WINDOW_GAP: f64 = 12.0;
 impl AppState {
     fn arm_top_anchor(&self) {
         if let Ok(mut deadline) = self.top_anchor_until.lock() {
@@ -103,6 +113,8 @@ struct ProviderDiscoveryInfo {
     connection: ConnectionState,
     issue_code: Option<UsageIssueCode>,
     error_message: Option<String>,
+    available_scopes: Vec<String>,
+    has_base_windows: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -360,11 +372,9 @@ struct OverlayMenus {
     context_providers: ProviderMenuItems,
     tray_toggle: MenuItem<Wry>,
     tray_refresh: MenuItem<Wry>,
-    tray_pace_detail: MenuItem<Wry>,
     tray_settings: MenuItem<Wry>,
     tray_quit: MenuItem<Wry>,
     context_refresh: MenuItem<Wry>,
-    context_pace_detail: MenuItem<Wry>,
     context_settings: MenuItem<Wry>,
     context_hide: MenuItem<Wry>,
     context_quit: MenuItem<Wry>,
@@ -409,16 +419,12 @@ impl OverlayMenus {
             .set_text(menu_text(language, "표시/숨기기", "Show/Hide"))?;
         self.tray_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
-        self.tray_pace_detail
-            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.tray_settings
             .set_text(menu_text(language, "설정", "Settings"))?;
         self.tray_quit
             .set_text(menu_text(language, "종료", "Quit"))?;
         self.context_refresh
             .set_text(menu_text(language, "새로고침", "Refresh"))?;
-        self.context_pace_detail
-            .set_text(menu_text(language, "페이스 상세…", "Pace details…"))?;
         self.context_settings
             .set_text(menu_text(language, "설정…", "Settings…"))?;
         self.context_hide
@@ -486,14 +492,19 @@ fn clear_pace_history(state: State<'_, AppState>) -> Result<(), String> {
     state.pace.clear_history(&state.usage.state())
 }
 
+/// Opens settings, optionally scrolled to one section (e.g. `"weekly-plan"`).
 #[tauri::command]
-fn show_pace_settings(app: tauri::AppHandle) {
-    show_settings_window(&app);
+fn show_pace_settings(app: tauri::AppHandle, section: Option<String>) {
+    show_settings_window(&app, section);
 }
 
 #[tauri::command]
-fn show_pace_detail(app: tauri::AppHandle) {
-    show_pace_detail_window(&app);
+fn take_settings_section(state: State<'_, AppState>) -> Option<String> {
+    state
+        .settings_section
+        .lock()
+        .ok()
+        .and_then(|mut section| section.take())
 }
 
 #[tauri::command]
@@ -540,6 +551,7 @@ fn apply_display_provider_toggle(
         state.arm_top_anchor();
     }
     state.usage.set_display_providers(saved.clone());
+    lane_popover::close(app, true);
     let _ = app.emit("ui://display-providers-changed", saved.clone());
     Ok(saved)
 }
@@ -667,6 +679,7 @@ fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
         .map(|provider| {
             let saved = state.settings.provider(provider);
             let live = usage.provider(provider);
+            let scope_info = state.usage.provider_scope_info(provider);
             let explicit = saved.executable_path.as_deref().map(PathBuf::from);
             let probe = state.usage.inspect_cli(provider, explicit);
             let (detected, compatible, version, detected_path) = match probe {
@@ -685,6 +698,8 @@ fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
                     .unwrap_or(ConnectionState::Disabled),
                 issue_code: live.and_then(|entry| entry.issue_code),
                 error_message: live.and_then(|entry| entry.error_message.clone()),
+                available_scopes: scope_info.available_scopes,
+                has_base_windows: scope_info.has_base_windows,
             }
         })
         .collect()
@@ -896,6 +911,7 @@ fn save_editable_settings(
 
     let mut changed_notification_providers = Vec::new();
     let mut providers_changed = false;
+    let mut hidden_scopes_changed = false;
     for (provider, previous) in previous_providers {
         let current = state.settings.provider(provider);
         if previous.enabled != current.enabled
@@ -905,9 +921,17 @@ fn save_editable_settings(
             providers_changed = true;
             state.usage.config_changed(provider);
         }
-        if previous.notifications_enabled != current.notifications_enabled {
+        if previous.hidden_scopes != current.hidden_scopes {
+            hidden_scopes_changed = true;
+            changed_notification_providers.push(provider);
+        } else if previous.notifications_enabled != current.notifications_enabled {
             changed_notification_providers.push(provider);
         }
+    }
+    if hidden_scopes_changed {
+        state
+            .usage
+            .set_hidden_scopes(state.settings.hidden_scopes_map());
     }
 
     state.pace.settings_changed(
@@ -926,6 +950,7 @@ fn save_editable_settings(
         let enabled = enabled_providers_from_settings(&state.settings);
         let saved_display = state.settings.display_providers();
         let _ = menus.sync_providers(&enabled, &saved_display);
+        lane_popover::close(&app, true);
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
     emit_language_update(&app, saved.language);
@@ -980,7 +1005,7 @@ fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdat
 
 fn emit_language_update(app: &tauri::AppHandle, language: Language) {
     let _ = app.emit_to("main", "ui://language-changed", language);
-    let _ = app.emit_to("pace-detail", "ui://language-changed", language);
+    let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://language-changed", language);
 }
 
 #[tauri::command]
@@ -1005,6 +1030,42 @@ fn set_overlay_layout(
 ) -> Result<(), String> {
     let usage = state.usage.state();
     resize_overlay_window(&window, size, &usage.layout, state.top_anchor_active())
+}
+
+/// Opens (or moves/swaps) the Large lane popover under the clicked lane. Async so
+/// creating the popover window on first use cannot deadlock the main thread.
+#[tauri::command]
+async fn show_lane_popover(
+    app: tauri::AppHandle,
+    window_id: String,
+    anchor: LaneAnchor,
+    height: f64,
+) -> Result<(), String> {
+    lane_popover::show(&app, window_id, anchor, height)
+}
+
+/// The popover webview rendered `request_id`; place and show it.
+#[tauri::command]
+fn lane_popover_ready(app: tauri::AppHandle, request_id: u64, height: f64) -> Result<(), String> {
+    lane_popover::ready(&app, request_id, height)
+}
+
+/// Read by the popover webview on mount (a show sent before it loaded is not lost).
+#[tauri::command]
+fn get_lane_popover_request(app: tauri::AppHandle) -> Option<LanePopoverContent> {
+    lane_popover::content(&app)
+}
+
+/// The overlay closed its open lane (chevron, `Esc`, drag, lane gone).
+#[tauri::command]
+fn hide_lane_popover(app: tauri::AppHandle) {
+    lane_popover::close(&app, false);
+}
+
+/// The popover closed itself (`Esc` inside it): the overlay clears its lane.
+#[tauri::command]
+fn close_lane_popover(app: tauri::AppHandle) {
+    lane_popover::close(&app, true);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1063,6 +1124,7 @@ pub fn run() {
                 statusline,
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
+                settings_section: Mutex::new(None),
                 exiting: AtomicBool::new(false),
             });
 
@@ -1075,6 +1137,7 @@ pub fn run() {
                 settings.language(),
             )?;
             app.manage(menus);
+            app.manage(LanePopover::default());
             if let Some(window) = app.get_webview_window("main") {
                 let max_work_area_height =
                     window.current_monitor().ok().flatten().map(|monitor| {
@@ -1098,12 +1161,23 @@ pub fn run() {
                 let _ = app.emit_to("main", "ui://language-changed", settings.language());
                 let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
             }
-            if let Some(window) = app.get_webview_window("settings") {
+            if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
                 install_settings_window_handlers(&window);
             }
-            if let Some(window) = app.get_webview_window("pace-detail") {
-                install_hide_on_close_handler(&window);
-            }
+            let popover_app = app.handle().clone();
+            std::thread::Builder::new()
+                .name("lane-popover-prewarm".to_string())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let exiting = popover_app
+                        .try_state::<AppState>()
+                        .map(|state| state.exiting.load(Ordering::SeqCst))
+                        .unwrap_or(true);
+                    if !exiting {
+                        lane_popover::prewarm(&popover_app);
+                    }
+                })
+                .ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1112,7 +1186,12 @@ pub fn run() {
             get_language,
             clear_pace_history,
             show_pace_settings,
-            show_pace_detail,
+            take_settings_section,
+            show_lane_popover,
+            lane_popover_ready,
+            get_lane_popover_request,
+            hide_lane_popover,
+            close_lane_popover,
             refresh_usage,
             get_display_providers,
             set_display_provider_visible,
@@ -1257,11 +1336,6 @@ fn setup_menus(
     let tray_refresh =
         MenuItemBuilder::with_id("tray-refresh", menu_text(language, "새로고침", "Refresh"))
             .build(app)?;
-    let tray_pace_detail = MenuItemBuilder::with_id(
-        "tray-pace-detail",
-        menu_text(language, "페이스 상세…", "Pace details…"),
-    )
-    .build(app)?;
     let tray_pace_settings = MenuItemBuilder::with_id(
         "tray-pace-settings",
         menu_text(language, "설정", "Settings"),
@@ -1275,7 +1349,6 @@ fn setup_menus(
             &tray_refresh,
             &tray_size_menu,
             &tray_provider_menu,
-            &tray_pace_detail,
             &tray_pace_settings,
             &tray_quit,
         ])
@@ -1293,11 +1366,6 @@ fn setup_menus(
     let context_refresh = MenuItemBuilder::with_id(
         "context-refresh",
         menu_text(language, "새로고침", "Refresh"),
-    )
-    .build(app)?;
-    let context_pace_detail = MenuItemBuilder::with_id(
-        "context-pace-detail",
-        menu_text(language, "페이스 상세…", "Pace details…"),
     )
     .build(app)?;
     let context_pace_settings = MenuItemBuilder::with_id(
@@ -1318,12 +1386,7 @@ fn setup_menus(
     let context = MenuBuilder::new(app)
         .items(&[&context_size_menu, &context_provider_menu])
         .separator()
-        .items(&[
-            &context_refresh,
-            &context_pace_detail,
-            &context_pace_settings,
-            &context_hide,
-        ])
+        .items(&[&context_refresh, &context_pace_settings, &context_hide])
         .separator()
         .item(&context_quit)
         .build()?;
@@ -1344,11 +1407,9 @@ fn setup_menus(
         context_providers,
         tray_toggle,
         tray_refresh,
-        tray_pace_detail,
         tray_settings: tray_pace_settings,
         tray_quit,
         context_refresh,
-        context_pace_detail,
         context_settings: context_pace_settings,
         context_hide,
         context_quit,
@@ -1372,9 +1433,9 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
                 state.usage.refresh();
             }
         }
-        id if is_pace_settings_menu_id(id) => show_settings_window(app),
-        id if is_pace_detail_menu_id(id) => show_pace_detail_window(app),
+        id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
+            lane_popover::close(app, true);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
             }
@@ -1386,10 +1447,6 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
 
 fn is_pace_settings_menu_id(id: &str) -> bool {
     matches!(id, "tray-pace-settings" | "context-pace-settings")
-}
-
-fn is_pace_detail_menu_id(id: &str) -> bool {
-    matches!(id, "tray-pace-detail" | "context-pace-detail")
 }
 
 fn overlay_size_from_menu_id(id: &str) -> Option<OverlaySize> {
@@ -1448,6 +1505,7 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
     if let Some(menus) = app.try_state::<OverlayMenus>() {
         let _ = menus.sync(size);
     }
+    lane_popover::close(app, true);
     if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
         let _ = resize_overlay_window(&window, size, &layout, false);
     }
@@ -1603,12 +1661,21 @@ fn install_window_handlers(window: &WebviewWindow) {
                 .unwrap_or(false);
             if !should_exit {
                 api.prevent_close();
+                lane_popover::close(&handle, true);
                 let _ = window_for_event.hide();
             }
         }
-        WindowEvent::Moved(position)
-            if should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) =>
-        {
+        WindowEvent::Focused(focused) => {
+            lane_popover::on_focus_changed(&handle, PopoverSide::Main, *focused);
+        }
+        WindowEvent::Moved(position) => {
+            // The popover is drawn against the overlay's lanes: dragging closes it.
+            if lane_popover::is_open(&handle) {
+                lane_popover::close(&handle, true);
+            }
+            if !should_persist_window_position(window_for_event.is_minimized().unwrap_or(false)) {
+                return;
+            }
             if let Some(state) = handle.try_state::<AppState>() {
                 let _ = state.settings.set_window_position(StoredPosition {
                     x: position.x,
@@ -1617,23 +1684,6 @@ fn install_window_handlers(window: &WebviewWindow) {
             }
         }
         _ => {}
-    });
-}
-
-fn install_hide_on_close_handler(window: &WebviewWindow) {
-    let handle = window.app_handle().clone();
-    let window_for_event = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            let should_exit = handle
-                .try_state::<AppState>()
-                .map(|state| state.exiting.load(Ordering::SeqCst))
-                .unwrap_or(false);
-            if !should_exit {
-                api.prevent_close();
-                let _ = window_for_event.hide();
-            }
-        }
     });
 }
 
@@ -1691,6 +1741,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
         let is_visible = window.is_visible().unwrap_or(false);
         let is_minimized = window.is_minimized().unwrap_or(false);
         if should_hide_main_window(is_visible, is_minimized) {
+            lane_popover::close(app, true);
             let _ = window.hide();
         } else {
             reveal_main_window(app, &window);
@@ -1721,43 +1772,124 @@ fn should_persist_window_position(is_minimized: bool) -> bool {
     !is_minimized
 }
 
-fn show_pace_detail_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("pace-detail") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        if let Some(state) = app.try_state::<AppState>() {
-            let _ = window.emit_to(
-                "pace-detail",
-                "ui://language-changed",
-                state.settings.language(),
-            );
-            let _ = window.emit_to("pace-detail", "usage://view-changed", state.usage.state());
-            let _ = window.emit_to("pace-detail", "pace://state-changed", state.pace.state());
+/// Opens the settings window, optionally revealing one section. A hidden window is
+/// first placed beside the overlay; an already visible one keeps its position and
+/// only scrolls to the section and takes focus.
+fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
+    // e.g. the popover's `Weekly plan ↗`: settings takes focus, the popover goes.
+    lane_popover::close(app, true);
+    let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) else {
+        return;
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut pending) = state.settings_section.lock() {
+            *pending = section.clone();
         }
+    }
+    let was_visible = window.is_visible().unwrap_or(false);
+    if !was_visible {
+        position_settings_window_beside_overlay(app, &window);
+    }
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    if let Some(section) = section {
+        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-focus", section);
+    }
+    if !was_visible {
+        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-opened", ());
     }
 }
 
-fn show_settings_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("settings") {
-        let was_visible = window.is_visible().unwrap_or(false);
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        if !was_visible {
-            let _ = app.emit_to("settings", "ui://settings-opened", ());
+fn position_settings_window_beside_overlay(app: &tauri::AppHandle, settings: &WebviewWindow) {
+    let overlay = app.get_webview_window("main").filter(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+    });
+    let monitor = overlay
+        .as_ref()
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .or_else(|| settings.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let work_position = monitor.work_area().position;
+    let work_size = monitor.work_area().size;
+    let scale = monitor.scale_factor();
+
+    // 520×660 by default, but never taller than the work area (e.g. 1080p @150%).
+    let height = SETTINGS_WINDOW_HEIGHT.min(work_size.height as f64 / scale);
+    let target = LogicalSize::new(SETTINGS_WINDOW_WIDTH, height);
+    let _ = settings.set_min_size(Some(target));
+    let _ = settings.set_size(target);
+
+    let Ok(settings_size) = settings.outer_size() else {
+        return;
+    };
+    let overlay_rect =
+        overlay.and_then(|window| Some((window.outer_position().ok()?, window.outer_size().ok()?)));
+    let gap = (SETTINGS_WINDOW_GAP * scale).round() as i32;
+    let _ = settings.set_position(settings_window_position_beside_overlay(
+        overlay_rect,
+        work_position,
+        work_size,
+        settings_size,
+        gap,
+    ));
+}
+
+/// Places the settings window on the side of the overlay with more horizontal room,
+/// top-aligned with it, fully inside the work area. Without a visible overlay it is
+/// centered in the work area.
+fn settings_window_position_beside_overlay(
+    overlay: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    work_position: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+    window_size: PhysicalSize<u32>,
+    gap: i32,
+) -> PhysicalPosition<i32> {
+    let work_left = i64::from(work_position.x);
+    let work_top = i64::from(work_position.y);
+    let work_width = i64::from(work_size.width);
+    let work_height = i64::from(work_size.height);
+    let window_width = i64::from(window_size.width);
+    let window_height = i64::from(window_size.height);
+    let gap = i64::from(gap);
+
+    let (x, y) = match overlay {
+        Some((position, size)) => {
+            let overlay_left = i64::from(position.x);
+            let overlay_right = overlay_left + i64::from(size.width);
+            let room_left = overlay_left - work_left;
+            let room_right = work_left + work_width - overlay_right;
+            let x = if room_right >= room_left {
+                overlay_right + gap
+            } else {
+                overlay_left - gap - window_width
+            };
+            (x, i64::from(position.y))
         }
-    }
+        None => (
+            work_left + (work_width - window_width) / 2,
+            work_top + (work_height - window_height) / 2,
+        ),
+    };
+    let max_left = (work_left + work_width - window_width).max(work_left);
+    let max_top = (work_top + work_height - window_height).max(work_top);
+    PhysicalPosition::new(
+        x.clamp(work_left, max_left) as i32,
+        y.clamp(work_top, max_top) as i32,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         anchored_position, apply_launch_at_login_change, display_provider_from_menu_id,
-        is_pace_detail_menu_id, is_pace_settings_menu_id, overlay_dimensions,
-        overlay_size_from_menu_id, should_hide_main_window, should_persist_window_position,
-        top_anchored_position, validated_overlay_menu_position, OverlayAppearance,
-        OverlayAppearancePhase, OverlayAppearancePreviewController, OverlayMenuPosition,
+        is_pace_settings_menu_id, overlay_dimensions, overlay_size_from_menu_id,
+        settings_window_position_beside_overlay, should_hide_main_window,
+        should_persist_window_position, top_anchored_position, validated_overlay_menu_position,
+        OverlayAppearance, OverlayAppearancePhase, OverlayAppearancePreviewController,
+        OverlayMenuPosition,
     };
     use crate::settings::OverlaySize;
     use crate::usage::{
@@ -2021,9 +2153,7 @@ mod tests {
         assert!(is_pace_settings_menu_id("tray-pace-settings"));
         assert!(is_pace_settings_menu_id("context-pace-settings"));
         assert!(!is_pace_settings_menu_id("tray-refresh"));
-        assert!(is_pace_detail_menu_id("tray-pace-detail"));
-        assert!(is_pace_detail_menu_id("context-pace-detail"));
-        assert!(!is_pace_detail_menu_id("tray-pace-settings"));
+        assert!(!is_pace_settings_menu_id("tray-pace-detail"));
     }
 
     #[test]
@@ -2204,5 +2334,94 @@ mod tests {
     fn minimized_overlay_position_is_not_persisted() {
         assert!(!should_persist_window_position(true));
         assert!(should_persist_window_position(false));
+    }
+
+    #[test]
+    fn settings_window_opens_on_the_roomier_side_of_the_overlay() {
+        let work_position = PhysicalPosition::new(0, 0);
+        let work_size = PhysicalSize::new(1920, 1040);
+        let window = PhysicalSize::new(520, 660);
+        // Overlay hugging the right edge: open to its left.
+        let left = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(1544, 16), PhysicalSize::new(360, 200))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(left, PhysicalPosition::new(1544 - 12 - 520, 16));
+        // Overlay near the left edge: open to its right.
+        let right = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(20, 100), PhysicalSize::new(300, 72))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(right, PhysicalPosition::new(20 + 300 + 12, 100));
+    }
+
+    #[test]
+    fn settings_window_stays_inside_the_work_area_vertically_and_horizontally() {
+        let work_position = PhysicalPosition::new(-1920, 40);
+        let work_size = PhysicalSize::new(1920, 1000);
+        let window = PhysicalSize::new(520, 660);
+        // Overlay near the bottom: top-aligned would overflow, so clamp up.
+        let bottom = settings_window_position_beside_overlay(
+            Some((
+                PhysicalPosition::new(-400, 900),
+                PhysicalSize::new(360, 120),
+            )),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(
+            bottom,
+            PhysicalPosition::new(-400 - 12 - 520, 40 + 1000 - 660)
+        );
+        // Overlay above the work area top: clamp down to the top.
+        let top = settings_window_position_beside_overlay(
+            Some((PhysicalPosition::new(-1900, 0), PhysicalSize::new(98, 56))),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(top, PhysicalPosition::new(-1900 + 98 + 12, 40));
+        // A huge overlay leaves no room on either side: clamp to the work area.
+        let squeezed = settings_window_position_beside_overlay(
+            Some((
+                PhysicalPosition::new(-1910, 50),
+                PhysicalSize::new(1900, 400),
+            )),
+            work_position,
+            work_size,
+            window,
+            12,
+        );
+        assert_eq!(squeezed, PhysicalPosition::new(-520, 50));
+    }
+
+    #[test]
+    fn settings_window_is_centered_without_a_visible_overlay() {
+        let centered = settings_window_position_beside_overlay(
+            None,
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1040),
+            PhysicalSize::new(520, 660),
+            12,
+        );
+        assert_eq!(centered, PhysicalPosition::new(700, 190));
+        // Taller than the work area: pinned to its origin.
+        let oversized = settings_window_position_beside_overlay(
+            None,
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1280, 600),
+            PhysicalSize::new(520, 660),
+            12,
+        );
+        assert_eq!(oversized, PhysicalPosition::new(380, 0));
     }
 }

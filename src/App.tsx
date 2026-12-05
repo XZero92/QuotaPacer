@@ -21,6 +21,7 @@ import {
   type PaceViewState,
   type ProviderId,
   type ProviderUsageState,
+  type SettingsSection,
   type UsageViewState,
 } from "./types";
 import { DEFAULT_LANGUAGE, isLanguage, LanguageProvider, text } from "./i18n";
@@ -33,12 +34,16 @@ import {
 import {
   type CliRecoveryActions,
   type ConsentActions,
+  type LanePopoverRequest,
   type OverlayActions,
   type OverlayMenuPosition,
   type OverlaySize,
   overlayDimensions,
   OverlaySurface,
+  peekableWindowIds,
 } from "./Overlay";
+import "./base.css";
+import "./atoms.css";
 import "./App.css";
 
 const INITIAL_PACE_STATE: PaceViewState = {
@@ -76,6 +81,7 @@ function App() {
   const [usage, setUsage] = useState<UsageViewState>(INITIAL_USAGE_STATE);
   const [pace, setPace] = useState<PaceViewState>(INITIAL_PACE_STATE);
   const [sizeMode, setSizeMode] = useState<OverlaySize>("middle");
+  const [peekWindowId, setPeekWindowId] = useState<string | null>(null);
   const [savedDisplayProviders, setSavedDisplayProviders] = useState<
     ProviderId[]
   >([...REGISTERED_PROVIDERS]);
@@ -128,6 +134,8 @@ function App() {
       event.preventDefault();
       event.stopPropagation();
       draggingRef.current = true;
+      // The lane popover is drawn against the lanes: a drag closes it first.
+      setPeekWindowId(null);
       void getCurrentWindow()
         .startDragging()
         .catch(() => undefined)
@@ -270,7 +278,12 @@ function App() {
   const actions = useMemo<OverlayActions>(
     () => ({
       openSettings: () => void invoke("show_pace_settings"),
-      openPaceDetail: () => void invoke("show_pace_detail"),
+      openSettingsSection: (section: SettingsSection) =>
+        void invoke("show_pace_settings", { section }),
+      togglePeek: (windowId: string) =>
+        setPeekWindowId((current) => (current === windowId ? null : windowId)),
+      showLanePopover: (request: LanePopoverRequest) =>
+        void invoke("show_lane_popover", { ...request }),
       openMenu: (position: OverlayMenuPosition) =>
         void invoke("show_overlay_context_menu", { position }),
       toggleProvider,
@@ -366,6 +379,7 @@ function App() {
       }),
       listen<OverlaySize>("ui://overlay-size-changed", (event) => {
         if (isOverlaySize(event.payload)) {
+          setPeekWindowId(null);
           setSizeMode(event.payload);
           setSizeReady(true);
         }
@@ -384,6 +398,9 @@ function App() {
         if (isProviderList(event.payload))
           setSavedDisplayProviders(event.payload);
       }),
+      // The popover closed on its own (light dismiss, Esc inside it, hidden or
+      // resized overlay, settings opened): clear the open lane.
+      listen("ui://lane-popover-closed", () => setPeekWindowId(null)),
     ];
     return () => {
       active = false;
@@ -398,6 +415,39 @@ function App() {
     document.documentElement.lang = language;
   }, [language]);
 
+  // The lane popover only exists for a Large lane that is still shown.
+  const activePeek =
+    sizeMode === "large" &&
+    peekWindowId !== null &&
+    peekableWindowIds(usage).has(peekWindowId)
+      ? peekWindowId
+      : null;
+
+  // A lane that vanished (or a size change) clears the open lane.
+  useEffect(() => {
+    if (peekWindowId !== null && activePeek === null) setPeekWindowId(null);
+  }, [activePeek, peekWindowId]);
+
+  // Closing the lane on this side (chevron, Esc, drag, lane gone) hides the
+  // popover window; opening is sent by the board once it measured the lane.
+  const shownPeekRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (shownPeekRef.current !== null && activePeek === null) {
+      void invoke("hide_lane_popover");
+    }
+    shownPeekRef.current = activePeek;
+  }, [activePeek]);
+
+  useEffect(() => {
+    if (!activePeek) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPeekWindowId(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [activePeek]);
+
+  // The overlay never changes size for the popover.
   const dimensions = overlayDimensions(sizeMode, usage);
   const layoutKey = `${sizeMode}:${dimensions.width}x${dimensions.height}`;
   useEffect(() => {
@@ -429,6 +479,7 @@ function App() {
           savedDisplayProviders={savedDisplayProviders}
           togglePending={togglePending}
           actions={actions}
+          peekWindowId={activePeek}
         />
       </main>
     </LanguageProvider>

@@ -1,87 +1,12 @@
 /* ==================================================================
-   QuotaPacer overlay — design tokens
+   QuotaPacer overlay — window styles (tokens live in base.css)
    ================================================================== */
-
-:root {
-  /* Surfaces: a cool graphite, slightly lifted from pure black so the
-     overlay reads as a calm instrument panel on any wallpaper. */
-  --surface: #121419;
-  --surface-2: #181b21;
-  --surface-3: #20242c;
-  --hairline: rgb(255 255 255 / 7%);
-  --hairline-strong: rgb(255 255 255 / 12%);
-
-  --text-1: #f2f4f7;
-  --text-2: #a9b0ba;
-  --text-3: #727a86;
-
-  /* Pace semantics */
-  --safe: #5fe0a6;
-  --safe-soft: rgb(95 224 166 / 24%);
-  --warn: #f2c14e;
-  --warn-soft: rgb(242 193 78 / 16%);
-  --borrow-1: #e7c35a;
-  --borrow-2: #f2a14f;
-  --borrow-3: #ec7b45;
-  --danger: #ff6b6e;
-  --danger-soft: rgb(255 107 110 / 16%);
-  --track: #272b33;
-  --plan: #eef1f6;
-  --focus: rgb(95 224 166 / 70%);
-
-  /* Provider marks are single-colour (currentColor): bright when shown,
-     muted when hidden, dimmed when stale. Never a brand tint. */
-  --icon-on: var(--text-1);
-  --icon-off: var(--text-3);
-
-  --radius-card: 14px;
-  --radius-small: 15px;
-
-  font-family:
-    "Pretendard Variable",
-    Pretendard,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    Roboto,
-    "Helvetica Neue",
-    "Apple SD Gothic Neo",
-    "Noto Sans KR",
-    "Malgun Gothic",
-    sans-serif;
-  color: var(--text-1);
-  background: transparent;
-  font-synthesis: none;
-  font-variant-numeric: tabular-nums;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
-
-* {
-  box-sizing: border-box;
-}
 
 html,
 body,
 #root {
-  width: 100%;
-  height: 100%;
-  margin: 0;
   overflow: hidden;
   background: transparent;
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 /* ==================================================================
@@ -117,188 +42,10 @@ body,
   box-shadow: inset 0 1px rgb(255 255 255 / 5%);
 }
 
-/* ==================================================================
-   Shared atoms
-   ================================================================== */
-
-.provider-icon {
-  display: inline-block;
-  flex: 0 0 auto;
-  color: var(--icon-on);
-  vertical-align: middle;
-}
-
-.provider-icon.is-fallback {
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  line-height: 1;
-}
-
-.is-stale .provider-icon {
-  opacity: 0.55;
-}
-
-.sep {
-  color: var(--text-3);
-  flex: 0 0 auto;
-}
-
-.tone-text-normal {
-  color: var(--text-1);
-}
-
-.tone-text-warning {
-  color: var(--warn);
-}
-
-.tone-text-danger {
-  color: var(--danger);
-}
-
-.verdict {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 4px;
-  font-weight: 650;
-  white-space: nowrap;
-}
-
-.verdict-ok {
-  color: var(--safe);
-}
-
-.verdict-muted {
-  color: var(--text-2);
-  font-weight: 560;
-}
-
-.verdict-warn {
-  color: var(--warn);
-}
-
-.verdict-danger {
-  color: var(--danger);
-}
-
-.verdict-alert {
-  display: inline-grid;
-  width: 13px;
-  height: 13px;
-  flex: 0 0 13px;
-  place-items: center;
-  color: var(--surface);
-  font-size: 9px;
-  font-style: normal;
-  font-weight: 900;
-  line-height: 1;
-  background: currentColor;
-  border-radius: 50%;
-}
-
-.verdict-warn .verdict-alert {
-  background: var(--warn);
-  color: var(--surface);
-}
-
-.verdict-danger .verdict-alert {
-  background: var(--danger);
-  color: var(--surface);
-}
-
-.verdict-glyph {
-  display: inline-block;
-  min-width: 9px;
-  flex: 0 0 auto;
-  font-style: normal;
-  font-weight: 800;
-  line-height: 1;
-  text-align: center;
-}
-
-.verdict-glyph.glyph-observe {
-  letter-spacing: -0.04em;
-}
-
-.verdict-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.extra-usage-chip {
-  display: inline-block;
-  max-width: 112px;
-  overflow: hidden;
-  padding: 2px 7px;
-  color: #c9d3ff;
-  font-size: 10.5px;
-  font-weight: 650;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: rgb(158 169 255 / 13%);
-  border: 1px solid rgb(158 169 255 / 22%);
-  border-radius: 999px;
-}
-
-.extra-usage-chip.status-limitReached {
-  color: #ffc2c3;
-  background: var(--danger-soft);
-  border-color: rgb(255 107 110 / 30%);
-}
-
-.extra-usage-chip.status-spendManaged {
-  color: var(--text-2);
-  background: rgb(255 255 255 / 5%);
-  border-color: var(--hairline-strong);
-}
-
-.session-consent-hint {
-  display: inline-block;
-  min-width: 0;
-  max-width: 150px;
-  overflow: hidden;
-  color: var(--text-3);
-  font-size: 10.5px;
-  font-weight: 560;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.freshness {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--warn);
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.freshness i {
-  display: block;
-  width: 6px;
-  height: 6px;
-  background: var(--safe);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px rgb(95 224 166 / 12%);
-}
-
-.freshness.is-stale i {
-  background: var(--warn);
-  box-shadow: 0 0 0 3px rgb(242 193 78 / 12%);
-}
-
-.freshness small {
-  font-size: inherit;
-}
-
 /* Buttons */
 
-.more-menu-button,
-.icon-button {
+.overlay .more-menu-button,
+.overlay .icon-button {
   display: grid;
   width: 28px;
   height: 28px;
@@ -315,19 +62,19 @@ body,
     opacity 120ms ease;
 }
 
-.more-menu-button {
+.overlay .more-menu-button {
   position: absolute;
   z-index: 5;
 }
 
-.more-menu-button svg {
+.overlay .more-menu-button svg {
   width: 16px;
   height: 4px;
   overflow: visible;
   fill: currentColor;
 }
 
-.icon-button svg {
+.overlay .icon-button svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -336,31 +83,31 @@ body,
   stroke-width: 1.6;
 }
 
-.more-menu-button:hover,
-.icon-button:hover {
+.overlay .more-menu-button:hover,
+.overlay .icon-button:hover {
   color: #d0d5dc;
   background: rgb(255 255 255 / 8%);
 }
 
-.more-menu-button:active,
-.icon-button:active {
+.overlay .more-menu-button:active,
+.overlay .icon-button:active {
   color: #eef1f4;
   background: rgb(255 255 255 / 12%);
 }
 
-.more-menu-button:focus-visible,
-.icon-button:focus-visible,
-.provider-chip:focus-visible,
-.soft-button:focus-visible,
-.primary-button:focus-visible,
-.ghost-button:focus-visible {
+.overlay .more-menu-button:focus-visible,
+.overlay .icon-button:focus-visible,
+.overlay .provider-chip:focus-visible,
+.overlay .soft-button:focus-visible,
+.overlay .primary-button:focus-visible,
+.overlay .ghost-button:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
-.soft-button,
-.primary-button,
-.ghost-button {
+.overlay .soft-button,
+.overlay .primary-button,
+.overlay .ghost-button {
   height: 26px;
   padding: 0 10px;
   color: var(--text-1);
@@ -374,29 +121,29 @@ body,
   border-radius: 8px;
 }
 
-.soft-button:hover:not(:disabled),
-.ghost-button:hover:not(:disabled) {
+.overlay .soft-button:hover:not(:disabled),
+.overlay .ghost-button:hover:not(:disabled) {
   background: rgb(255 255 255 / 11%);
 }
 
-.primary-button {
+.overlay .primary-button {
   color: #0d1f17;
   background: var(--safe);
   border-color: transparent;
 }
 
-.primary-button:hover:not(:disabled) {
+.overlay .primary-button:hover:not(:disabled) {
   background: #7ae9b8;
 }
 
-.ghost-button {
+.overlay .ghost-button {
   color: var(--text-2);
   background: transparent;
 }
 
-.soft-button:disabled,
-.primary-button:disabled,
-.ghost-button:disabled {
+.overlay .soft-button:disabled,
+.overlay .primary-button:disabled,
+.overlay .ghost-button:disabled {
   cursor: wait;
   opacity: 0.6;
 }
@@ -409,155 +156,6 @@ body,
   border: 2px solid var(--surface);
   border-radius: 50%;
   box-shadow: 0 0 0 1px rgb(255 107 110 / 40%);
-}
-
-/* ==================================================================
-   Unified pace gauge (remaining axis: 0% left → 100% right)
-   ================================================================== */
-
-.pace-gauge {
-  --gauge-h: 6px;
-  --gauge-fill: var(--safe);
-  position: relative;
-  width: 100%;
-  height: var(--gauge-h);
-  min-width: 0;
-}
-
-.pace-gauge.gauge-hair {
-  --gauge-h: 3px;
-}
-
-.pace-gauge.gauge-thin {
-  --gauge-h: 5px;
-}
-
-.pace-gauge.gauge-large {
-  --gauge-h: 12px;
-}
-
-.pace-gauge.tone-warning {
-  --gauge-fill: var(--warn);
-}
-
-.pace-gauge.tone-danger {
-  --gauge-fill: var(--danger);
-}
-
-.gauge-track {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  background: var(--track);
-  border-radius: calc(var(--gauge-h) / 2);
-}
-
-.gauge-safe,
-.gauge-hatch,
-.gauge-borrow,
-.gauge-hollow {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-}
-
-.gauge-safe {
-  left: 0;
-  background: var(--gauge-fill);
-  border-radius: calc(var(--gauge-h) / 2) 0 0 calc(var(--gauge-h) / 2);
-}
-
-/* Projected consumption: stripes on a tinted base, eroding from the
-   current-remaining edge toward 0%. */
-.gauge-hatch {
-  --hatch: var(--gauge-fill);
-  background:
-    repeating-linear-gradient(
-      -45deg,
-      var(--hatch) 0 1.5px,
-      transparent 1.5px 4px
-    ),
-    color-mix(in srgb, var(--hatch) 22%, transparent);
-}
-
-.gauge-hatch.hatch-provisional {
-  opacity: 0.55;
-}
-
-.gauge-hatch.hatch-risk {
-  --hatch: var(--danger);
-  background:
-    repeating-linear-gradient(-45deg, var(--hatch) 0 2px, transparent 2px 4px),
-    color-mix(in srgb, var(--hatch) 30%, transparent);
-}
-
-.pace-gauge.gauge-large .gauge-hatch {
-  background:
-    repeating-linear-gradient(-45deg, var(--hatch) 0 2px, transparent 2px 6px),
-    color-mix(in srgb, var(--hatch) 22%, transparent);
-}
-
-/* "Borrowed" span between the current remaining and the plan marker. */
-.gauge-borrow {
-  background: color-mix(
-    in srgb,
-    var(--borrow, var(--borrow-1)) 34%,
-    transparent
-  );
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--borrow, var(--borrow-1)) 45%, transparent);
-}
-
-.gauge-borrow.stage-near,
-.gauge-borrow.stage-borrow1 {
-  --borrow: var(--borrow-1);
-}
-
-.gauge-borrow.stage-borrow2 {
-  --borrow: var(--borrow-2);
-}
-
-.gauge-borrow.stage-borrow3 {
-  --borrow: var(--borrow-3);
-}
-
-.gauge-hollow {
-  left: 0;
-  border: 1px solid var(--gauge-fill);
-  border-radius: calc(var(--gauge-h) / 2);
-  background: color-mix(in srgb, var(--gauge-fill) 10%, transparent);
-}
-
-.pace-gauge.is-hollow .gauge-track {
-  background: rgb(255 255 255 / 4%);
-}
-
-.gauge-risk-cap {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 3px;
-  background: var(--danger);
-  box-shadow: 0 0 6px rgb(255 107 110 / 70%);
-}
-
-.gauge-plan {
-  position: absolute;
-  z-index: 2;
-  top: -3px;
-  bottom: -3px;
-  left: var(--plan-at);
-  width: 2px;
-  margin-left: -1px;
-  background: var(--plan);
-  border-radius: 1px;
-  box-shadow: 0 0 0 1px rgb(18 20 25 / 85%);
-}
-
-.pace-gauge.gauge-large .gauge-plan {
-  top: -4px;
-  bottom: -4px;
 }
 
 /* ==================================================================
@@ -1000,7 +598,7 @@ body,
   white-space: nowrap;
 }
 
-.strip-action {
+.overlay .strip-action {
   height: 22px;
   padding: 0 7px;
   font-size: 10.5px;
@@ -1143,7 +741,7 @@ body,
   -webkit-line-clamp: 2;
 }
 
-.lane-action {
+.overlay .lane-action {
   height: 22px;
   padding: 0 6px;
   font-size: 10.5px;
@@ -1701,4 +1299,59 @@ body,
   height: 30px;
   padding: 0 16px;
   font-size: 12.5px;
+}
+/* ==================================================================
+   Large · lane popover toggle. The drawer itself is drawn by the
+   separate lane-popover window (LaneDrawer.css), over this column.
+   ================================================================== */
+
+.overlay .peek-toggle {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin-left: -3px;
+  padding: 0;
+  flex: 0 0 18px;
+  place-items: center;
+  color: var(--text-3);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  transition:
+    color 120ms ease,
+    background 120ms ease;
+}
+
+.peek-toggle svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  transition: transform 140ms ease;
+}
+
+.overlay .peek-toggle:hover,
+.overlay .peek-toggle.is-expanded {
+  color: var(--text-1);
+  background: rgb(255 255 255 / 8%);
+}
+
+.peek-toggle.is-expanded svg {
+  transform: rotate(180deg);
+}
+
+.overlay .peek-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* The lane whose popover is open stays marked: the popover is drawn right
+   under (or above) it, and this tint ties the two together. */
+.overlay .board-lane.is-peek-open {
+  background: rgb(255 255 255 / 4.5%);
+  box-shadow: inset 2px 0 var(--safe);
 }

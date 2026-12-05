@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PaceViewState,
   PaceWindowView,
@@ -597,7 +597,7 @@ describe("QuotaPacer 오버레이", () => {
     expect(borrow).toHaveStyle({ left: "74%", width: "6%" });
   });
 
-  it("단일 provider는 블록 헤더를 생략하고 메타를 상단 헤더로 승격하며 상세 버튼을 연다", async () => {
+  it("단일 provider는 블록 헤더를 생략하고 메타를 상단 헤더로 승격하며 별도 상세 버튼은 두지 않는다", async () => {
     mockStartup({
       size: "large",
       usage: makeUsageView(
@@ -612,8 +612,12 @@ describe("QuotaPacer 오버레이", () => {
       container.querySelector(".board-header .freshness.is-stale"),
     ).toBeInTheDocument();
     expect(container.querySelector(".provider-chips")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "페이스 상세 열기" }));
-    expect(mocks.invoke).toHaveBeenCalledWith("show_pace_detail");
+    expect(
+      screen.queryByRole("button", { name: "페이스 상세 열기" }),
+    ).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll(".board-header-actions button"),
+    ).toHaveLength(1);
   });
 
   it("Reserve 활성 중에는 Reserve 레인과 소진된 일반 창 각주만 남긴다", async () => {
@@ -871,5 +875,185 @@ describe("QuotaPacer 오버레이", () => {
 
   it("fixture는 세 provider 모두 켜진 상태다", () => {
     expect(MAIN_PROVIDERS.every((provider) => provider.enabled)).toBe(true);
+  });
+
+  describe("Large 레인 팝오버 (메인 위 겹침)", () => {
+    // Lanes report a fixed rect so the anchor sent to Rust is checkable.
+    const LANE_RECT = { top: 84, bottom: 128 };
+
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          const lane = (this as HTMLElement).dataset?.windowId !== undefined;
+          const top = lane ? LANE_RECT.top : 0;
+          const bottom = lane ? LANE_RECT.bottom : 0;
+          return {
+            top,
+            bottom,
+            left: 0,
+            right: 0,
+            x: 0,
+            y: top,
+            width: 0,
+            height: bottom - top,
+            toJSON: () => ({}),
+          } as DOMRect;
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function popoverToggles() {
+      return screen.getAllByRole("button", { name: /자세히 보기$/ });
+    }
+
+    function overlayHeight(container: HTMLElement) {
+      const overlay = container.querySelector("main") as HTMLElement;
+      return overlay.style.getPropertyValue("--overlay-height");
+    }
+
+    function invoked(command: string) {
+      return mocks.invoke.mock.calls.filter(([name]) => name === command);
+    }
+
+    async function renderBoard(
+      opacity = 100,
+      usage = mainView(),
+      pace = MAIN_PACE,
+    ) {
+      mockStartup({ size: "large", usage, pace });
+      const base = mocks.invoke.getMockImplementation()!;
+      mocks.invoke.mockImplementation(
+        (command: string, args?: Record<string, unknown>) =>
+          command === "get_effective_overlay_appearance"
+            ? Promise.resolve({
+                appearance: { overlayOpacity: opacity },
+                phase: "committed",
+                updateId: 0,
+              })
+            : base(command, args),
+      );
+      const view = render(<App />);
+      await screen.findByRole("region", { name: "QuotaPacer 페이스 보드" });
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("set_overlay_layout", {
+          size: "large",
+        }),
+      );
+      return view;
+    }
+
+    it("셰브론은 메인 창 크기를 바꾸지 않고 레인 rect·windowId·고정 높이를 show_lane_popover로 보낸다", async () => {
+      const { container } = await renderBoard(
+        100,
+        mainView(["codex", "claude_code"]),
+      );
+      const height = overlayHeight(container);
+      const cases: Array<[number, string, number]> = [
+        [0, "codex/codex:primary", 174], // 5h, on pace
+        [1, "codex/codex:secondary", 270], // 7d, on pace
+        [2, "claude_code/five_hour", 226], // 5h, runs out before reset
+        [3, "claude_code/seven_day", 322], // 7d, runs out before reset
+      ];
+      for (const [index, windowId, drawerHeight] of cases) {
+        fireEvent.click(popoverToggles()[index]);
+        await waitFor(() =>
+          expect(mocks.invoke).toHaveBeenCalledWith("show_lane_popover", {
+            windowId,
+            anchor: LANE_RECT,
+            height: drawerHeight,
+          }),
+        );
+        // The drawer lives in the popover window, never inside the overlay.
+        expect(container.querySelector(".lane-drawer")).toBeNull();
+        expect(overlayHeight(container)).toBe(height);
+        const lane = container.querySelector(
+          `[data-window-id="${windowId}"]`,
+        ) as HTMLElement;
+        expect(lane).toHaveClass("is-peek-open");
+        expect(popoverToggles()[index]).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+      }
+      // Switching lanes swaps the popover; it never hides in between, and the
+      // overlay is never resized for it.
+      expect(invoked("hide_lane_popover")).toHaveLength(0);
+      expect(
+        invoked("set_overlay_layout").every(
+          ([, args]) => !("extraHeight" in (args as object)),
+        ),
+      ).toBe(true);
+      expect(container.querySelectorAll(".is-peek-open")).toHaveLength(1);
+
+      fireEvent.click(popoverToggles()[3]);
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("hide_lane_popover"),
+      );
+      expect(container.querySelector(".is-peek-open")).toBeNull();
+    });
+
+    it("Esc·드래그 시작·크기 변경·Rust의 닫힘 알림으로 열린 레인을 닫는다", async () => {
+      const { container } = await renderBoard();
+      const isOpen = () => container.querySelector(".is-peek-open") !== null;
+      const hides = () => invoked("hide_lane_popover").length;
+
+      fireEvent.click(popoverToggles()[0]);
+      expect(isOpen()).toBe(true);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(isOpen()).toBe(false);
+      await waitFor(() => expect(hides()).toBe(1));
+
+      fireEvent.click(popoverToggles()[0]);
+      fireEvent.pointerDown(container.querySelector("main") as HTMLElement, {
+        button: 0,
+      });
+      expect(mocks.startDragging).toHaveBeenCalled();
+      expect(isOpen()).toBe(false);
+      await waitFor(() => expect(hides()).toBe(2));
+
+      fireEvent.click(popoverToggles()[0]);
+      emit("ui://overlay-size-changed", "middle");
+      emit("ui://overlay-size-changed", "large");
+      expect(isOpen()).toBe(false);
+
+      // Light dismiss, Esc inside the popover, hiding the overlay or opening
+      // settings all close it on the Rust side, which tells the overlay.
+      fireEvent.click(popoverToggles()[0]);
+      expect(isOpen()).toBe(true);
+      emit("ui://lane-popover-closed", null);
+      expect(isOpen()).toBe(false);
+      expect(popoverToggles()[0]).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("열린 레인이 스냅샷에서 사라지면 닫고 팝오버를 숨긴다", async () => {
+      const { container } = await renderBoard();
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^주간 자세히 보기$/ })[1],
+      );
+      expect(
+        container.querySelector('[data-window-id="claude_code/seven_day"]'),
+      ).toHaveClass("is-peek-open");
+      emit("usage://view-changed", mainView(["codex"]));
+      await waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("hide_lane_popover"),
+      );
+      expect(container.querySelector(".is-peek-open")).toBeNull();
+    });
+
+    it("팝오버가 열려도 포커스와 상관없이 메인 투명도는 사용자 설정값을 유지한다", async () => {
+      const { container } = await renderBoard(50);
+      const overlay = container.querySelector("main") as HTMLElement;
+      const opacity = () => overlay.style.getPropertyValue("--overlay-opacity");
+      expect(opacity()).toBe("0.5");
+      fireEvent.click(popoverToggles()[0]);
+      fireEvent.focus(window);
+      expect(opacity()).toBe("0.5");
+      fireEvent.blur(window);
+      expect(opacity()).toBe("0.5");
+    });
   });
 });
