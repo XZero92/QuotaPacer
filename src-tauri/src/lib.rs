@@ -24,9 +24,10 @@ use tauri::menu::{
     SubmenuBuilder,
 };
 use tauri::tray::TrayIconBuilder;
+use tauri::webview::Color;
 use tauri::{
     Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State,
-    WebviewWindow, WindowEvent, Wry,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{Builder as AutostartBuilder, ManagerExt};
 use usage::{ConnectionState, OverlayLayoutProjection, ProviderId, UsageIssueCode, UsageViewState};
@@ -42,9 +43,8 @@ struct AppState {
     /// user changes the display set from inside the overlay (header chips, context
     /// menu) so the header they just clicked does not jump away from the pointer.
     top_anchor_until: Mutex<Option<Instant>>,
-    /// Settings section to reveal, read once by the settings webview on mount so a
-    /// deep link sent before the page finished loading is not lost.
-    settings_section: Mutex<Option<String>>,
+    /// Lazy settings window lifecycle, race coordination, and pending deep-link section.
+    settings_window: Mutex<SettingsWindowController>,
     exiting: AtomicBool,
 }
 
@@ -55,6 +55,8 @@ const SETTINGS_WINDOW_WIDTH: f64 = 520.0;
 const SETTINGS_WINDOW_HEIGHT: f64 = 660.0;
 /// Logical gap between the overlay and the settings window placed beside it.
 const SETTINGS_WINDOW_GAP: f64 = 12.0;
+/// `--surface` (`#121419`): painted before the page loads so the first frame never flashes white.
+const SETTINGS_SURFACE: Color = Color(0x12, 0x14, 0x19, 0xff);
 impl AppState {
     fn arm_top_anchor(&self) {
         if let Ok(mut deadline) = self.top_anchor_until.lock() {
@@ -208,6 +210,19 @@ impl OverlayAppearancePreviewController {
             .then(|| self.next_update(persisted_appearance, OverlayAppearancePhase::Reverted))
     }
 
+    fn cancel_active(
+        &mut self,
+        persisted_appearance: OverlayAppearance,
+    ) -> (Option<OverlayAppearanceUpdate>, bool) {
+        let Some(active) = self.active.take() else {
+            return (None, false);
+        };
+        let reverted = active
+            .has_preview
+            .then(|| self.next_update(persisted_appearance, OverlayAppearancePhase::Reverted));
+        (reverted, active.latest_language_revision > 0)
+    }
+
     fn is_active(&self, session_id: u64) -> bool {
         self.active
             .map(|active| active.session_id == session_id)
@@ -266,6 +281,336 @@ impl OverlayAppearancePreviewController {
             appearance,
             phase,
             update_id: self.latest_update_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingSettingsOpen {
+    section: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+enum SettingsWindowPhase {
+    #[default]
+    Closed,
+    Creating {
+        generation: u64,
+        cancel_requested: bool,
+    },
+    AwaitingReady {
+        generation: u64,
+    },
+    Open {
+        generation: u64,
+    },
+    Closing {
+        generation: u64,
+        reopen: Option<PendingSettingsOpen>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SettingsOpenAction {
+    Ignore,
+    Noop,
+    Create { generation: u64 },
+    FocusExisting { section: Option<String> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsBuildAction {
+    None,
+    WaitForReady,
+    DestroyImmediately,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsReadyAction {
+    None,
+    ShowAndFocus,
+    Destroy { generation: u64 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsCloseAction {
+    None,
+    HideAndDestroy { generation: u64 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsNativeCloseAction {
+    AllowClose,
+    DelegateToFrontend,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SettingsDestroyedAction {
+    None,
+    Create { generation: u64 },
+}
+
+#[derive(Debug, Default)]
+struct SettingsWindowController {
+    phase: SettingsWindowPhase,
+    next_generation: u64,
+    pending_section: Option<String>,
+}
+
+impl SettingsWindowController {
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        self.next_generation
+    }
+
+    fn request_open(&mut self, section: Option<String>, exiting: bool) -> SettingsOpenAction {
+        if exiting {
+            return SettingsOpenAction::Ignore;
+        }
+        match &mut self.phase {
+            SettingsWindowPhase::Closed => {
+                let generation = self.next_generation();
+                self.pending_section = section;
+                self.phase = SettingsWindowPhase::Creating {
+                    generation,
+                    cancel_requested: false,
+                };
+                SettingsOpenAction::Create { generation }
+            }
+            SettingsWindowPhase::Creating {
+                cancel_requested, ..
+            } => {
+                *cancel_requested = false;
+                self.pending_section = section;
+                SettingsOpenAction::Noop
+            }
+            SettingsWindowPhase::AwaitingReady { .. } => {
+                self.pending_section = section;
+                SettingsOpenAction::Noop
+            }
+            SettingsWindowPhase::Open { .. } => {
+                self.pending_section = section.clone();
+                SettingsOpenAction::FocusExisting { section }
+            }
+            SettingsWindowPhase::Closing { reopen, .. } => {
+                *reopen = Some(PendingSettingsOpen { section });
+                SettingsOpenAction::Noop
+            }
+        }
+    }
+
+    fn take_section(&mut self) -> Option<String> {
+        self.pending_section.take()
+    }
+
+    fn on_build_finished(
+        &mut self,
+        generation: u64,
+        succeeded: bool,
+        exiting: bool,
+    ) -> SettingsBuildAction {
+        if !succeeded {
+            if matches!(
+                self.phase,
+                SettingsWindowPhase::Creating { generation: g, .. } if g == generation
+            ) {
+                self.phase = SettingsWindowPhase::Closed;
+            }
+            return SettingsBuildAction::None;
+        }
+        match self.phase {
+            SettingsWindowPhase::Creating {
+                generation: g,
+                cancel_requested,
+            } if g == generation => {
+                if cancel_requested || exiting {
+                    self.phase = SettingsWindowPhase::Closing {
+                        generation: g,
+                        reopen: None,
+                    };
+                    SettingsBuildAction::DestroyImmediately
+                } else {
+                    self.phase = SettingsWindowPhase::AwaitingReady { generation: g };
+                    SettingsBuildAction::WaitForReady
+                }
+            }
+            // `settings_window_ready` already ran before this thread reacquired the lock.
+            SettingsWindowPhase::Open { generation: g }
+            | SettingsWindowPhase::Closing { generation: g, .. }
+                if g == generation =>
+            {
+                SettingsBuildAction::None
+            }
+            _ => SettingsBuildAction::DestroyImmediately,
+        }
+    }
+
+    fn on_ready(&mut self, exiting: bool) -> SettingsReadyAction {
+        match self.phase {
+            SettingsWindowPhase::Creating {
+                generation,
+                cancel_requested,
+            } => {
+                if cancel_requested || exiting {
+                    self.phase = SettingsWindowPhase::Closing {
+                        generation,
+                        reopen: None,
+                    };
+                    SettingsReadyAction::Destroy { generation }
+                } else {
+                    self.phase = SettingsWindowPhase::Open { generation };
+                    SettingsReadyAction::ShowAndFocus
+                }
+            }
+            SettingsWindowPhase::AwaitingReady { generation } => {
+                if exiting {
+                    self.phase = SettingsWindowPhase::Closing {
+                        generation,
+                        reopen: None,
+                    };
+                    SettingsReadyAction::Destroy { generation }
+                } else {
+                    self.phase = SettingsWindowPhase::Open { generation };
+                    SettingsReadyAction::ShowAndFocus
+                }
+            }
+            SettingsWindowPhase::Open { .. }
+            | SettingsWindowPhase::Closing { .. }
+            | SettingsWindowPhase::Closed => SettingsReadyAction::None,
+        }
+    }
+
+    fn request_close(&mut self) -> SettingsCloseAction {
+        match &mut self.phase {
+            SettingsWindowPhase::Closed | SettingsWindowPhase::Closing { .. } => {
+                SettingsCloseAction::None
+            }
+            SettingsWindowPhase::Creating {
+                cancel_requested, ..
+            } => {
+                *cancel_requested = true;
+                SettingsCloseAction::None
+            }
+            SettingsWindowPhase::AwaitingReady { generation }
+            | SettingsWindowPhase::Open { generation } => {
+                let generation = *generation;
+                self.phase = SettingsWindowPhase::Closing {
+                    generation,
+                    reopen: None,
+                };
+                SettingsCloseAction::HideAndDestroy { generation }
+            }
+        }
+    }
+
+    fn on_native_close_requested(
+        &mut self,
+        generation: u64,
+        exiting: bool,
+    ) -> SettingsNativeCloseAction {
+        if exiting {
+            match self.phase {
+                SettingsWindowPhase::Creating { generation: g, .. }
+                | SettingsWindowPhase::AwaitingReady { generation: g }
+                | SettingsWindowPhase::Open { generation: g }
+                    if g == generation =>
+                {
+                    self.phase = SettingsWindowPhase::Closing {
+                        generation: g,
+                        reopen: None,
+                    };
+                }
+                SettingsWindowPhase::Closing {
+                    generation: g,
+                    ref mut reopen,
+                } if g == generation => {
+                    *reopen = None;
+                }
+                _ => {}
+            }
+            return SettingsNativeCloseAction::AllowClose;
+        }
+        match &mut self.phase {
+            SettingsWindowPhase::Open { generation: g } if *g == generation => {
+                SettingsNativeCloseAction::DelegateToFrontend
+            }
+            SettingsWindowPhase::Creating {
+                generation: g,
+                cancel_requested,
+            } if *g == generation => {
+                *cancel_requested = true;
+                SettingsNativeCloseAction::AllowClose
+            }
+            SettingsWindowPhase::AwaitingReady { generation: g } if *g == generation => {
+                let g = *g;
+                self.phase = SettingsWindowPhase::Closing {
+                    generation: g,
+                    reopen: None,
+                };
+                SettingsNativeCloseAction::AllowClose
+            }
+            _ => SettingsNativeCloseAction::AllowClose,
+        }
+    }
+
+    fn on_destroyed(&mut self, generation: u64, exiting: bool) -> SettingsDestroyedAction {
+        match std::mem::take(&mut self.phase) {
+            SettingsWindowPhase::Closing {
+                generation: g,
+                reopen,
+            } if g == generation => {
+                if let (Some(pending), false) = (reopen, exiting) {
+                    let next_gen = self.next_generation();
+                    self.pending_section = pending.section;
+                    self.phase = SettingsWindowPhase::Creating {
+                        generation: next_gen,
+                        cancel_requested: false,
+                    };
+                    SettingsDestroyedAction::Create {
+                        generation: next_gen,
+                    }
+                } else {
+                    self.phase = SettingsWindowPhase::Closed;
+                    SettingsDestroyedAction::None
+                }
+            }
+            SettingsWindowPhase::Creating { generation: g, .. }
+            | SettingsWindowPhase::AwaitingReady { generation: g }
+            | SettingsWindowPhase::Open { generation: g }
+                if g == generation =>
+            {
+                self.phase = SettingsWindowPhase::Closed;
+                SettingsDestroyedAction::None
+            }
+            other => {
+                self.phase = other;
+                SettingsDestroyedAction::None
+            }
+        }
+    }
+
+    fn reset_if_missing_open_window(
+        &mut self,
+        section: Option<String>,
+        exiting: bool,
+    ) -> SettingsOpenAction {
+        if matches!(self.phase, SettingsWindowPhase::Open { .. }) {
+            self.phase = SettingsWindowPhase::Closed;
+        }
+        self.request_open(section, exiting)
+    }
+
+    fn on_app_exit(&mut self) {
+        match &mut self.phase {
+            SettingsWindowPhase::Creating {
+                cancel_requested, ..
+            } => {
+                *cancel_requested = true;
+            }
+            SettingsWindowPhase::Closing { reopen, .. } => {
+                *reopen = None;
+            }
+            _ => {}
         }
     }
 }
@@ -501,10 +846,62 @@ fn show_pace_settings(app: tauri::AppHandle, section: Option<String>) {
 #[tauri::command]
 fn take_settings_section(state: State<'_, AppState>) -> Option<String> {
     state
-        .settings_section
+        .settings_window
         .lock()
         .ok()
-        .and_then(|mut section| section.take())
+        .and_then(|mut controller| controller.take_section())
+}
+
+/// Called from React `useLayoutEffect` once the settings shell and dark CSS
+/// have committed, so the lazily created window is positioned and shown without
+/// flashing an unstyled frame.
+#[tauri::command]
+fn settings_window_ready(app: tauri::AppHandle, window: WebviewWindow) {
+    if window.label() != SETTINGS_WINDOW_LABEL {
+        return;
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let exiting = state.exiting.load(Ordering::SeqCst);
+    let action = state
+        .settings_window
+        .lock()
+        .map(|mut controller| controller.on_ready(exiting))
+        .unwrap_or(SettingsReadyAction::None);
+    match action {
+        SettingsReadyAction::None => {}
+        SettingsReadyAction::ShowAndFocus => {
+            position_settings_window_beside_overlay(&app, &window);
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        SettingsReadyAction::Destroy { generation } => {
+            destroy_settings_window(&app, &window, generation);
+        }
+    }
+}
+
+/// Closes and destroys the settings window after the frontend finishes any
+/// unsaved-changes confirmation, save, or session cancellation.
+#[tauri::command]
+fn close_settings_window(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
+    if window.label() != SETTINGS_WINDOW_LABEL {
+        return Err("설정 창에서만 호출할 수 있습니다.".to_string());
+    }
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let action = state
+        .settings_window
+        .lock()
+        .map(|mut controller| controller.request_close())
+        .unwrap_or(SettingsCloseAction::None);
+    if let SettingsCloseAction::HideAndDestroy { generation } = action {
+        destroy_settings_window(&app, &window, generation);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1093,12 +1490,12 @@ pub fn run() {
             let statusline =
                 StatusLineManager::new(config_dir.clone()).with_on_change(move |manager| {
                     let settings_visible = statusline_app
-                        .get_webview_window("settings")
+                        .get_webview_window(SETTINGS_WINDOW_LABEL)
                         .and_then(|window| window.is_visible().ok())
                         .unwrap_or(false);
                     if settings_visible {
                         let _ = statusline_app.emit_to(
-                            "settings",
+                            SETTINGS_WINDOW_LABEL,
                             "statusline://updated",
                             manager.list_profiles(),
                         );
@@ -1124,7 +1521,7 @@ pub fn run() {
                 statusline,
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
-                settings_section: Mutex::new(None),
+                settings_window: Mutex::new(SettingsWindowController::default()),
                 exiting: AtomicBool::new(false),
             });
 
@@ -1161,9 +1558,6 @@ pub fn run() {
                 let _ = app.emit_to("main", "ui://language-changed", settings.language());
                 let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
             }
-            if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
-                install_settings_window_handlers(&window);
-            }
             let popover_app = app.handle().clone();
             std::thread::Builder::new()
                 .name("lane-popover-prewarm".to_string())
@@ -1187,6 +1581,8 @@ pub fn run() {
             clear_pace_history,
             show_pace_settings,
             take_settings_section,
+            settings_window_ready,
+            close_settings_window,
             show_lane_popover,
             lane_popover_ready,
             get_lane_popover_request,
@@ -1490,6 +1886,9 @@ fn toggle_display_provider_from_menu(
 fn quit_app(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.exiting.store(true, Ordering::SeqCst);
+        if let Ok(mut controller) = state.settings_window.lock() {
+            controller.on_app_exit();
+        }
         state.usage.shutdown();
     }
     app.exit(0);
@@ -1687,14 +2086,134 @@ fn install_window_handlers(window: &WebviewWindow) {
     });
 }
 
-fn install_settings_window_handlers(window: &WebviewWindow) {
+fn install_settings_window_handlers(window: &WebviewWindow, generation: u64) {
     let handle = window.app_handle().clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            let _ = handle.emit_to("settings", "ui://settings-close-requested", ());
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let Some(state) = handle.try_state::<AppState>() else {
+                return;
+            };
+            let exiting = state.exiting.load(Ordering::SeqCst);
+            let action = state
+                .settings_window
+                .lock()
+                .map(|mut controller| controller.on_native_close_requested(generation, exiting))
+                .unwrap_or(SettingsNativeCloseAction::AllowClose);
+            if action == SettingsNativeCloseAction::DelegateToFrontend {
+                api.prevent_close();
+                let _ = handle.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-close-requested", ());
+            }
         }
+        WindowEvent::Destroyed => {
+            handle_settings_window_destroyed(&handle, generation);
+        }
+        _ => {}
     });
+}
+
+fn destroy_settings_window(app: &tauri::AppHandle, window: &WebviewWindow, generation: u64) {
+    let _ = window.hide();
+    if window.destroy().is_err() && app.get_webview_window(SETTINGS_WINDOW_LABEL).is_none() {
+        handle_settings_window_destroyed(app, generation);
+    }
+}
+
+fn handle_settings_window_destroyed(app: &tauri::AppHandle, generation: u64) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let persisted_appearance = OverlayAppearance::from(state.settings.overlay_appearance());
+    let persisted_language = state.settings.language();
+    let (reverted, had_language_preview) = state
+        .appearance_preview
+        .lock()
+        .map(|mut preview| preview.cancel_active(persisted_appearance))
+        .unwrap_or((None, false));
+    if let Some(update) = reverted {
+        emit_appearance_update(app, update);
+    }
+    if had_language_preview {
+        emit_language_update(app, persisted_language);
+    }
+
+    let exiting = state.exiting.load(Ordering::SeqCst);
+    let action = state
+        .settings_window
+        .lock()
+        .map(|mut controller| controller.on_destroyed(generation, exiting))
+        .unwrap_or(SettingsDestroyedAction::None);
+    if let SettingsDestroyedAction::Create {
+        generation: next_generation,
+    } = action
+    {
+        spawn_settings_window_creation(app, next_generation);
+    }
+}
+
+fn spawn_settings_window_creation(app: &tauri::AppHandle, generation: u64) {
+    let app_for_thread = app.clone();
+    let spawn_result = std::thread::Builder::new()
+        .name("settings-window-create".to_string())
+        .spawn(move || {
+            let Some(state) = app_for_thread.try_state::<AppState>() else {
+                return;
+            };
+            if state.exiting.load(Ordering::SeqCst) {
+                if let Ok(mut controller) = state.settings_window.lock() {
+                    controller.on_build_finished(generation, false, true);
+                }
+                return;
+            }
+            let Some(config) = app_for_thread
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == SETTINGS_WINDOW_LABEL)
+            else {
+                if let Ok(mut controller) = state.settings_window.lock() {
+                    controller.on_build_finished(generation, false, false);
+                }
+                return;
+            };
+            let result =
+                WebviewWindowBuilder::from_config(&app_for_thread, config).and_then(|builder| {
+                    builder
+                        .visible(false)
+                        .background_color(SETTINGS_SURFACE)
+                        .build()
+                });
+            let exiting = state.exiting.load(Ordering::SeqCst);
+            match result {
+                Ok(window) => {
+                    install_settings_window_handlers(&window, generation);
+                    let action = state
+                        .settings_window
+                        .lock()
+                        .map(|mut controller| {
+                            controller.on_build_finished(generation, true, exiting)
+                        })
+                        .unwrap_or(SettingsBuildAction::DestroyImmediately);
+                    if action == SettingsBuildAction::DestroyImmediately {
+                        destroy_settings_window(&app_for_thread, &window, generation);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[QuotaPacer] settings window creation failed: {error}");
+                    if let Ok(mut controller) = state.settings_window.lock() {
+                        controller.on_build_finished(generation, false, exiting);
+                    }
+                }
+            }
+        });
+    if spawn_result.is_err() {
+        if let Some(state) = app.try_state::<AppState>() {
+            let exiting = state.exiting.load(Ordering::SeqCst);
+            if let Ok(mut controller) = state.settings_window.lock() {
+                controller.on_build_finished(generation, false, exiting);
+            }
+        }
+    }
 }
 
 fn position_window(window: &WebviewWindow, settings: &SettingsStore) {
@@ -1772,32 +2291,57 @@ fn should_persist_window_position(is_minimized: bool) -> bool {
     !is_minimized
 }
 
-/// Opens the settings window, optionally revealing one section. A hidden window is
-/// first placed beside the overlay; an already visible one keeps its position and
-/// only scrolls to the section and takes focus.
+/// Opens the settings window, lazily creating it if needed and optionally
+/// revealing one section. An already open window keeps its position and only
+/// scrolls to the section and takes focus.
 fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
     // e.g. the popover's `Weekly plan ↗`: settings takes focus, the popover goes.
     lane_popover::close(app, true);
-    let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) else {
+    let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut pending) = state.settings_section.lock() {
-            *pending = section.clone();
+    let exiting = state.exiting.load(Ordering::SeqCst);
+    let action = state
+        .settings_window
+        .lock()
+        .map(|mut controller| controller.request_open(section.clone(), exiting))
+        .unwrap_or(SettingsOpenAction::Ignore);
+    match action {
+        SettingsOpenAction::Ignore | SettingsOpenAction::Noop => {}
+        SettingsOpenAction::Create { generation } => {
+            spawn_settings_window_creation(app, generation);
         }
-    }
-    let was_visible = window.is_visible().unwrap_or(false);
-    if !was_visible {
-        position_settings_window_beside_overlay(app, &window);
-    }
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    if let Some(section) = section {
-        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-focus", section);
-    }
-    if !was_visible {
-        let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-opened", ());
+        SettingsOpenAction::FocusExisting { section } => {
+            if let Some(window) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+                let was_visible = window.is_visible().unwrap_or(false);
+                if !was_visible {
+                    position_settings_window_beside_overlay(app, &window);
+                }
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+                if let Some(section) = section {
+                    let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-focus", section);
+                }
+                if !was_visible {
+                    let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://settings-opened", ());
+                }
+            } else {
+                let retry = state
+                    .settings_window
+                    .lock()
+                    .map(|mut controller| {
+                        controller.reset_if_missing_open_window(
+                            section,
+                            state.exiting.load(Ordering::SeqCst),
+                        )
+                    })
+                    .unwrap_or(SettingsOpenAction::Ignore);
+                if let SettingsOpenAction::Create { generation } = retry {
+                    spawn_settings_window_creation(app, generation);
+                }
+            }
+        }
     }
 }
 
@@ -1889,7 +2433,9 @@ mod tests {
         settings_window_position_beside_overlay, should_hide_main_window,
         should_persist_window_position, top_anchored_position, validated_overlay_menu_position,
         OverlayAppearance, OverlayAppearancePhase, OverlayAppearancePreviewController,
-        OverlayMenuPosition,
+        OverlayMenuPosition, SettingsBuildAction, SettingsCloseAction, SettingsDestroyedAction,
+        SettingsNativeCloseAction, SettingsOpenAction, SettingsReadyAction,
+        SettingsWindowController, SettingsWindowPhase,
     };
     use crate::settings::OverlaySize;
     use crate::usage::{
@@ -2423,5 +2969,198 @@ mod tests {
             12,
         );
         assert_eq!(oversized, PhysicalPosition::new(380, 0));
+    }
+
+    #[test]
+    fn settings_window_is_not_created_at_startup_in_tauri_config() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let settings = config["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|window| window["label"] == "settings")
+            .unwrap();
+        assert_eq!(settings["create"].as_bool(), Some(false));
+        assert_eq!(settings["visible"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn settings_lifecycle_coalesces_rapid_opens_and_keeps_latest_section() {
+        let mut controller = SettingsWindowController::default();
+
+        assert_eq!(
+            controller.request_open(Some("weekly-plan".into()), false),
+            SettingsOpenAction::Create { generation: 1 }
+        );
+        // Rapid second open while Creating must not create a second window.
+        assert_eq!(
+            controller.request_open(Some("services".into()), false),
+            SettingsOpenAction::Noop
+        );
+        assert_eq!(
+            controller.on_build_finished(1, true, false),
+            SettingsBuildAction::WaitForReady
+        );
+        // Another open while AwaitingReady updates the pending deep-link section.
+        assert_eq!(
+            controller.request_open(Some("weekly-plan".into()), false),
+            SettingsOpenAction::Noop
+        );
+        assert_eq!(
+            controller.on_ready(false),
+            SettingsReadyAction::ShowAndFocus
+        );
+        // React StrictMode double-invoke is idempotent.
+        assert_eq!(controller.on_ready(false), SettingsReadyAction::None);
+        assert_eq!(controller.take_section().as_deref(), Some("weekly-plan"));
+
+        // Opening again while already Open focuses the existing window.
+        assert_eq!(
+            controller.request_open(Some("services".into()), false),
+            SettingsOpenAction::FocusExisting {
+                section: Some("services".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn settings_lifecycle_handles_ready_before_build_finished_race() {
+        let mut controller = SettingsWindowController::default();
+        assert_eq!(
+            controller.request_open(None, false),
+            SettingsOpenAction::Create { generation: 1 }
+        );
+        assert_eq!(
+            controller.on_ready(false),
+            SettingsReadyAction::ShowAndFocus
+        );
+        assert_eq!(
+            controller.on_build_finished(1, true, false),
+            SettingsBuildAction::None
+        );
+        assert_eq!(
+            controller.phase,
+            SettingsWindowPhase::Open { generation: 1 }
+        );
+    }
+
+    #[test]
+    fn settings_lifecycle_handles_close_during_creation_and_reopen_during_closing() {
+        let mut controller = SettingsWindowController::default();
+        assert_eq!(
+            controller.request_open(Some("weekly-plan".into()), false),
+            SettingsOpenAction::Create { generation: 1 }
+        );
+        // Closing while creating cancels the build and destroys as soon as it finishes.
+        assert_eq!(controller.request_close(), SettingsCloseAction::None);
+        assert_eq!(
+            controller.on_build_finished(1, true, false),
+            SettingsBuildAction::DestroyImmediately
+        );
+        // Re-opening while destroying queues a fresh creation after Destroyed fires.
+        assert_eq!(
+            controller.request_open(Some("services".into()), false),
+            SettingsOpenAction::Noop
+        );
+        // Stale generation destroyed event is ignored.
+        assert_eq!(
+            controller.on_destroyed(99, false),
+            SettingsDestroyedAction::None
+        );
+        assert_eq!(
+            controller.on_destroyed(1, false),
+            SettingsDestroyedAction::Create { generation: 2 }
+        );
+        assert_eq!(controller.take_section().as_deref(), Some("services"));
+
+        // Native close while Open delegates to frontend; while Creating allows close.
+        assert_eq!(
+            controller.on_build_finished(2, true, false),
+            SettingsBuildAction::WaitForReady
+        );
+        assert_eq!(
+            controller.on_ready(false),
+            SettingsReadyAction::ShowAndFocus
+        );
+        assert_eq!(
+            controller.on_native_close_requested(2, false),
+            SettingsNativeCloseAction::DelegateToFrontend
+        );
+        assert_eq!(
+            controller.request_close(),
+            SettingsCloseAction::HideAndDestroy { generation: 2 }
+        );
+        // Duplicate close request while Closing does not clear a queued reopen.
+        assert_eq!(
+            controller.request_open(Some("weekly-plan".into()), false),
+            SettingsOpenAction::Noop
+        );
+        assert_eq!(controller.request_close(), SettingsCloseAction::None);
+        assert_eq!(
+            controller.on_destroyed(2, false),
+            SettingsDestroyedAction::Create { generation: 3 }
+        );
+    }
+
+    #[test]
+    fn settings_lifecycle_blocks_and_cancels_work_during_app_exit() {
+        let mut controller = SettingsWindowController::default();
+        assert_eq!(
+            controller.request_open(None, true),
+            SettingsOpenAction::Ignore
+        );
+
+        assert_eq!(
+            controller.request_open(None, false),
+            SettingsOpenAction::Create { generation: 1 }
+        );
+        controller.on_app_exit();
+        assert_eq!(
+            controller.on_build_finished(1, true, true),
+            SettingsBuildAction::DestroyImmediately
+        );
+        assert_eq!(
+            controller.on_destroyed(1, true),
+            SettingsDestroyedAction::None
+        );
+        assert_eq!(controller.phase, SettingsWindowPhase::Closed);
+
+        // Exiting while Open lets native close through without delegating to React.
+        assert_eq!(
+            controller.request_open(None, false),
+            SettingsOpenAction::Create { generation: 2 }
+        );
+        assert_eq!(
+            controller.on_build_finished(2, true, false),
+            SettingsBuildAction::WaitForReady
+        );
+        assert_eq!(
+            controller.on_ready(false),
+            SettingsReadyAction::ShowAndFocus
+        );
+        assert_eq!(
+            controller.on_native_close_requested(2, true),
+            SettingsNativeCloseAction::AllowClose
+        );
+        assert_eq!(
+            controller.on_destroyed(2, true),
+            SettingsDestroyedAction::None
+        );
+        assert_eq!(controller.phase, SettingsWindowPhase::Closed);
+    }
+
+    #[test]
+    fn appearance_preview_cancel_active_reverts_unsaved_previews_on_destroy() {
+        let persisted = appearance(100);
+        let mut controller = OverlayAppearancePreviewController::default();
+        let (session, _) = controller.begin(persisted);
+        controller.preview(session, 1, 55).unwrap();
+        assert!(controller.preview_language(session, 1));
+
+        let (reverted, had_language) = controller.cancel_active(persisted);
+        assert_eq!(reverted.unwrap().phase, OverlayAppearancePhase::Reverted);
+        assert!(had_language);
+        assert_eq!(controller.cancel_active(persisted), (None, false));
     }
 }

@@ -2,13 +2,13 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   isPermissionGranted,
@@ -32,8 +32,8 @@ import {
   type StatusLineProfileView,
   type StatusLineStatus,
 } from "./types";
-import { DEFAULT_LANGUAGE, locale, text } from "./i18n";
-import { providerDisplayName, shortGroupLabel } from "./usage";
+import { DEFAULT_LANGUAGE, text } from "./i18n";
+import { formatResetTime, providerDisplayName, shortGroupLabel } from "./usage";
 import { ProviderIcon } from "./ProviderIcon";
 import "./base.css";
 import "./SettingsApp.css";
@@ -431,12 +431,7 @@ function formatStatusLineReceivedAt(
   if (timestamp === null) {
     return text(language, "수신 기록 없음", "No data received yet");
   }
-  return new Intl.DateTimeFormat(locale(language), {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(timestamp * 1_000));
+  return formatResetTime(timestamp, language);
 }
 
 function weekdayWeightsValid(weights: number[]) {
@@ -793,7 +788,7 @@ function SettingsApp() {
       setInspectedVersions({});
       setCloseDialogOpen(false);
       setMessage("");
-      await getCurrentWindow().hide();
+      await invoke("close_settings_window");
     } catch (error) {
       setMessage(String(error));
     }
@@ -841,6 +836,12 @@ function SettingsApp() {
     loadSession,
     refreshPermission,
   ]);
+
+  useLayoutEffect(() => {
+    // The settings shell and dark surface CSS have committed; show the lazily
+    // created window now without waiting on throttled timers or CLI discovery.
+    void invoke("settings_window_ready").catch(() => undefined);
+  }, []);
 
   // Deep link from the overlay (e.g. the lane drawer's weekly plan link). A
   // request sent before this page loaded waits in Rust until taken here.
@@ -1197,7 +1198,7 @@ function SettingsApp() {
         });
         sessionIdRef.current = null;
         setSessionId(null);
-        await getCurrentWindow().hide();
+        await invoke("close_settings_window");
       }
     } catch (error) {
       setMessage(String(error));

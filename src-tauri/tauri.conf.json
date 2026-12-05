@@ -31,6 +31,7 @@
       {
         "label": "settings",
         "title": "QuotaPacer 설정",
+        "create": false,
         "width": 520,
         "height": 660,
         "minWidth": 520,

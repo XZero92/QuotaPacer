@@ -12,7 +12,8 @@ import {
   type UsageViewState,
   type UsageWindow,
 } from "./types";
-import { locale, text } from "./i18n";
+import { localDateFormatter } from "./dateFormatting";
+import { text } from "./i18n";
 
 export const EMPTY_LAYOUT: OverlayLayoutProjection = {
   enabledProviders: [],
@@ -350,18 +351,20 @@ export function formatCompactWindowDuration(
   return text(language, `${minutes}분`, `${minutes}m`);
 }
 
+const formatDateAndTime = localDateFormatter({
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
 export function formatResetTime(
   timestamp: number | null,
   language: Language = "ko",
 ) {
   if (timestamp === null)
     return text(language, "리셋 시각 미정", "Reset time unknown");
-  return new Intl.DateTimeFormat(locale(language), {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(timestamp * 1_000));
+  return formatDateAndTime(new Date(timestamp * 1_000), language);
 }
 
 export function usageTone(remainingPercent: number | null | undefined) {
