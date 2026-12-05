@@ -12,9 +12,12 @@ use crate::usage::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -53,7 +56,9 @@ impl ProviderAdapter for CodexAdapter {
         let executable = self
             .resolve_executable(explicit.as_deref())
             .map_err(|failure| failure.message)?;
-        validate_compatible_cli(&executable).map_err(|failure| failure.message)
+        let (cli, _) =
+            resolve_and_validate_compatible_cli(&executable).map_err(|failure| failure.message)?;
+        Ok(cli)
     }
 
     fn run(&self, mut ctx: ProviderRunContext) {
@@ -182,10 +187,17 @@ fn connect(
     explicit_path: Option<&Path>,
 ) -> Result<(RpcProcess, CodexSnapshot), ProviderFailure> {
     let executable = adapter.resolve_executable(explicit_path)?;
-    let cli = validate_compatible_cli(&executable)?;
+    let (cli, target) = resolve_and_validate_compatible_cli(&executable)?;
 
-    let mut rpc = RpcProcess::spawn(&executable)
-        .map_err(|message| rpc_failure(UsageIssueCode::QueryFailed, message))?;
+    let mut rpc = match RpcProcess::spawn(&target) {
+        Ok(rpc) => rpc,
+        Err(_) if target.is_native_override() => {
+            let fallback = CodexLaunchTarget::direct(&executable);
+            RpcProcess::spawn(&fallback)
+                .map_err(|message| rpc_failure(UsageIssueCode::QueryFailed, message))?
+        }
+        Err(message) => return Err(rpc_failure(UsageIssueCode::QueryFailed, message)),
+    };
     if !cli.meets_recommended_version {
         rpc.compatibility_warning_code = Some(UsageIssueCode::RecommendedVersionWarning);
         rpc.compatibility_warning = Some(format!(
@@ -386,8 +398,327 @@ pub fn is_luna_reserve_active(windows: &[UsageWindow]) -> bool {
     })
 }
 
-fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
-    let mut version_cmd = build_command(executable, &["--version"]);
+/// Upper bound when reading small npm shim scripts (`.cmd`/`.bat`/`.ps1`).
+const MAX_SHIM_BYTES: u64 = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CodexPlatformSpec {
+    target_triple: &'static str,
+    platform_package: &'static str,
+    binary_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CodexLaunchTarget {
+    /// Original shim or configured executable path reported in `CliInfo.path`.
+    display_path: PathBuf,
+    /// Actual executable invoked for version checks, `--help`, and `app-server`.
+    executable: PathBuf,
+    /// Canonical `@openai/codex` package root when bypassing the npm JS wrapper.
+    managed_package_root: Option<PathBuf>,
+    /// Legacy `vendor/<target-triple>/path` directory to prepend to `PATH` if present.
+    prepend_path_dir: Option<PathBuf>,
+}
+
+impl CodexLaunchTarget {
+    fn direct(path: &Path) -> Self {
+        Self {
+            display_path: path.to_path_buf(),
+            executable: path.to_path_buf(),
+            managed_package_root: None,
+            prepend_path_dir: None,
+        }
+    }
+
+    fn is_native_override(&self) -> bool {
+        self.managed_package_root.is_some()
+    }
+}
+
+/// Mirrors `node_modules/@openai/codex/bin/codex.js`'s platform/arch table.
+fn codex_platform_spec(os: &str, arch: &str) -> Option<CodexPlatformSpec> {
+    match (os, arch) {
+        ("linux" | "android", "x86_64") => Some(CodexPlatformSpec {
+            target_triple: "x86_64-unknown-linux-musl",
+            platform_package: "@openai/codex-linux-x64",
+            binary_name: "codex",
+        }),
+        ("linux" | "android", "aarch64") => Some(CodexPlatformSpec {
+            target_triple: "aarch64-unknown-linux-musl",
+            platform_package: "@openai/codex-linux-arm64",
+            binary_name: "codex",
+        }),
+        ("macos", "x86_64") => Some(CodexPlatformSpec {
+            target_triple: "x86_64-apple-darwin",
+            platform_package: "@openai/codex-darwin-x64",
+            binary_name: "codex",
+        }),
+        ("macos", "aarch64") => Some(CodexPlatformSpec {
+            target_triple: "aarch64-apple-darwin",
+            platform_package: "@openai/codex-darwin-arm64",
+            binary_name: "codex",
+        }),
+        ("windows", "x86_64") => Some(CodexPlatformSpec {
+            target_triple: "x86_64-pc-windows-msvc",
+            platform_package: "@openai/codex-win32-x64",
+            binary_name: "codex.exe",
+        }),
+        ("windows", "aarch64") => Some(CodexPlatformSpec {
+            target_triple: "aarch64-pc-windows-msvc",
+            platform_package: "@openai/codex-win32-arm64",
+            binary_name: "codex.exe",
+        }),
+        _ => None,
+    }
+}
+
+fn normalize_canonical_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+                if !stripped.starts_with(r"UNC\") {
+                    return PathBuf::from(stripped);
+                }
+            }
+        }
+    }
+    path
+}
+
+fn canonicalize_normalized(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok().map(normalize_canonical_path)
+}
+
+fn read_small_text_file(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_SHIM_BYTES {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn contains_non_npm_shim_marker(lower_content: &str) -> bool {
+    lower_content.contains(".pnpm")
+        || lower_content.contains("volta")
+        || lower_content.contains(".bun/install/global")
+        || lower_content.contains(r".bun\install\global")
+}
+
+fn shim_references_npm_codex_js(extension: &str, content: &str) -> bool {
+    let normalized = content.replace('/', "\\").to_ascii_lowercase();
+    if contains_non_npm_shim_marker(&normalized) {
+        return false;
+    }
+    match extension {
+        "cmd" | "bat" => [
+            r"%dp0%\node_modules\@openai\codex\bin\codex.js",
+            r"%dp0%node_modules\@openai\codex\bin\codex.js",
+            r"%~dp0\node_modules\@openai\codex\bin\codex.js",
+            r"%~dp0node_modules\@openai\codex\bin\codex.js",
+        ]
+        .iter()
+        .any(|needle| normalized.contains(needle)),
+        "ps1" => normalized.contains(r"$basedir\node_modules\@openai\codex\bin\codex.js"),
+        _ => false,
+    }
+}
+
+fn package_root_from_codex_js_path(codex_js: &Path) -> Option<PathBuf> {
+    let parts = codex_js
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let len = parts.len();
+    if len < 5 {
+        return None;
+    }
+    if parts[len - 5] != "node_modules"
+        || parts[len - 4] != "@openai"
+        || parts[len - 3] != "codex"
+        || parts[len - 2] != "bin"
+        || parts[len - 1] != "codex.js"
+    {
+        return None;
+    }
+    codex_js.parent()?.parent().map(Path::to_path_buf)
+}
+
+fn is_non_npm_managed_package(package_root: &Path, shim_dir: Option<&Path>) -> bool {
+    let root_lower = package_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if root_lower.contains("/.pnpm/") || root_lower.contains("/.bun/install/global") {
+        return true;
+    }
+
+    let mut search_roots = vec![package_root];
+    if let Some(dir) = shim_dir {
+        if dir != package_root {
+            search_roots.push(dir);
+        }
+    }
+
+    for start in search_roots {
+        let mut current = Some(start);
+        while let Some(dir) = current {
+            let node_modules = dir.join("node_modules");
+            if node_modules.join(".modules.yaml").exists() {
+                let candidate = node_modules.join("@openai").join("codex");
+                if canonicalize_normalized(&candidate).as_deref() == Some(package_root) {
+                    return true;
+                }
+            }
+            if dir.file_name().and_then(|name| name.to_str()) == Some("packages")
+                && dir.join("@openai").join("codex.json").is_file()
+            {
+                return true;
+            }
+            current = dir.parent();
+        }
+    }
+    false
+}
+
+fn verify_npm_codex_package_root(
+    candidate_root: &Path,
+    shim_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let package_root = canonicalize_normalized(candidate_root)?;
+    if !package_root.join("bin").join("codex.js").is_file() {
+        return None;
+    }
+    let pkg_json_text = fs::read_to_string(package_root.join("package.json")).ok()?;
+    let pkg_json: Value = serde_json::from_str(&pkg_json_text).ok()?;
+    if pkg_json.get("name").and_then(Value::as_str) != Some("@openai/codex") {
+        return None;
+    }
+    if is_non_npm_managed_package(&package_root, shim_dir) {
+        return None;
+    }
+    Some(package_root)
+}
+
+fn resolve_codex_package_root_from_shim(shim_path: &Path) -> Option<PathBuf> {
+    let shim_dir = shim_path.parent();
+    if fs::symlink_metadata(shim_path)
+        .ok()
+        .is_some_and(|metadata| metadata.file_type().is_symlink())
+    {
+        let resolved_js = canonicalize_normalized(shim_path)?;
+        let candidate_root = package_root_from_codex_js_path(&resolved_js)?;
+        return verify_npm_codex_package_root(&candidate_root, shim_dir);
+    }
+
+    let extension = shim_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())?;
+    if !matches!(extension.as_str(), "cmd" | "bat" | "ps1") {
+        return None;
+    }
+    let content = read_small_text_file(shim_path)?;
+    if !shim_references_npm_codex_js(&extension, &content) {
+        return None;
+    }
+    let candidate_root = shim_dir?.join("node_modules").join("@openai").join("codex");
+    verify_npm_codex_package_root(&candidate_root, shim_dir)
+}
+
+/// Mirrors Node's `require.resolve("${platformPackage}/package.json")` from
+/// `codex_package_root`, falling back to legacy `<codex_package_root>/vendor`.
+fn resolve_vendor_root(codex_package_root: &Path, platform_package: &str) -> PathBuf {
+    let mut parts = platform_package.split('/');
+    let first = parts.next().unwrap_or(platform_package);
+    let second = parts.next();
+
+    let mut current = Some(codex_package_root);
+    while let Some(dir) = current {
+        let mut pkg_dir = dir.join("node_modules").join(first);
+        if let Some(sub) = second {
+            pkg_dir = pkg_dir.join(sub);
+        }
+        if pkg_dir.join("package.json").is_file() {
+            return pkg_dir.join("vendor");
+        }
+        current = dir.parent();
+    }
+    codex_package_root.join("vendor")
+}
+
+fn resolve_npm_native_target_from_package_root(
+    display_path: &Path,
+    package_root: PathBuf,
+    os: &str,
+    arch: &str,
+) -> Option<CodexLaunchTarget> {
+    let spec = codex_platform_spec(os, arch)?;
+    let vendor_root = resolve_vendor_root(&package_root, spec.platform_package);
+    let arch_root = vendor_root.join(spec.target_triple);
+    let binary_path = arch_root.join("bin").join(spec.binary_name);
+    if !binary_path.is_file() {
+        return None;
+    }
+    let executable = canonicalize_normalized(&binary_path).unwrap_or(binary_path);
+    let legacy_path_dir = arch_root.join("path");
+    let prepend_path_dir = legacy_path_dir
+        .is_dir()
+        .then(|| canonicalize_normalized(&legacy_path_dir).unwrap_or(legacy_path_dir));
+
+    Some(CodexLaunchTarget {
+        display_path: display_path.to_path_buf(),
+        executable,
+        managed_package_root: Some(package_root),
+        prepend_path_dir,
+    })
+}
+
+fn resolve_npm_native_target_for(
+    display_path: &Path,
+    os: &str,
+    arch: &str,
+) -> Option<CodexLaunchTarget> {
+    let package_root = resolve_codex_package_root_from_shim(display_path)?;
+    resolve_npm_native_target_from_package_root(display_path, package_root, os, arch)
+}
+
+fn resolve_launch_target(display_path: &Path) -> CodexLaunchTarget {
+    resolve_npm_native_target_for(display_path, env::consts::OS, env::consts::ARCH)
+        .unwrap_or_else(|| CodexLaunchTarget::direct(display_path))
+}
+
+fn prepend_path_env(path_dir: &Path, existing_path: Option<OsString>) -> Option<OsString> {
+    let mut entries = vec![path_dir.to_path_buf()];
+    if let Some(existing) = existing_path {
+        entries.extend(env::split_paths(&existing));
+    }
+    env::join_paths(entries).ok()
+}
+
+fn build_codex_command(target: &CodexLaunchTarget, arguments: &[&str]) -> Command {
+    let mut command = build_command(&target.executable, arguments);
+    if let Some(package_root) = &target.managed_package_root {
+        command.env_remove("CODEX_MANAGED_BY_NPM");
+        command.env_remove("CODEX_MANAGED_BY_BUN");
+        command.env_remove("CODEX_MANAGED_BY_PNPM");
+        command.env_remove("CODEX_MANAGED_BY_VITE_PLUS");
+        command.env("CODEX_MANAGED_BY_NPM", "1");
+        command.env("CODEX_MANAGED_PACKAGE_ROOT", package_root);
+    }
+    if let Some(path_dir) = &target.prepend_path_dir {
+        if let Some(joined) = prepend_path_env(path_dir, env::var_os("PATH")) {
+            command.env("PATH", joined);
+        }
+    }
+    command
+}
+
+fn validate_target(target: &CodexLaunchTarget) -> Result<CliInfo, String> {
+    let mut version_cmd = build_codex_command(target, &["--version"]);
     let version_output = output_command(&mut version_cmd, "codex --version")
         .map_err(|error| format!("Codex CLI를 실행할 수 없습니다: {error}"))?;
     if !version_output.status.success() {
@@ -402,12 +733,12 @@ fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
         .trim()
         .to_string();
     let parsed = parse_codex_version(&version_text);
-    let mut help_cmd = build_command(executable, &["app-server", "--help"]);
+    let mut help_cmd = build_codex_command(target, &["app-server", "--help"]);
     let help_output = output_command(&mut help_cmd, "codex app-server --help")
         .map_err(|error| format!("Codex app-server 지원 여부를 확인할 수 없습니다: {error}"))?;
 
     Ok(CliInfo {
-        path: executable.to_string_lossy().into_owned(),
+        path: target.display_path.to_string_lossy().into_owned(),
         version: version_text,
         meets_recommended_version: parsed
             .map(|version| version >= RECOMMENDED_VERSION)
@@ -416,8 +747,8 @@ fn validate_cli(executable: &Path) -> Result<CliInfo, String> {
     })
 }
 
-fn validate_compatible_cli(executable: &Path) -> Result<CliInfo, ProviderFailure> {
-    let cli = validate_cli(executable).map_err(|message| ProviderFailure {
+fn validate_compatible_target(target: &CodexLaunchTarget) -> Result<CliInfo, ProviderFailure> {
+    let cli = validate_target(target).map_err(|message| ProviderFailure {
         connection: ConnectionState::CliUnsupported,
         issue_code: UsageIssueCode::CliAppServerUnsupported,
         message,
@@ -430,6 +761,21 @@ fn validate_compatible_cli(executable: &Path) -> Result<CliInfo, ProviderFailure
         });
     }
     Ok(cli)
+}
+
+fn resolve_and_validate_compatible_cli(
+    display_path: &Path,
+) -> Result<(CliInfo, CodexLaunchTarget), ProviderFailure> {
+    let primary = resolve_launch_target(display_path);
+    match validate_compatible_target(&primary) {
+        Ok(cli) => Ok((cli, primary)),
+        Err(_) if primary.is_native_override() => {
+            let fallback = CodexLaunchTarget::direct(display_path);
+            let cli = validate_compatible_target(&fallback)?;
+            Ok((cli, fallback))
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 fn parse_codex_version(value: &str) -> Option<(u64, u64, u64)> {
@@ -454,8 +800,8 @@ struct RpcProcess {
 }
 
 impl RpcProcess {
-    fn spawn(executable: &Path) -> Result<Self, String> {
-        let mut command = build_command(executable, &["app-server", "--stdio"]);
+    fn spawn(target: &CodexLaunchTarget) -> Result<Self, String> {
+        let mut command = build_codex_command(target, &["app-server", "--stdio"]);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -942,6 +1288,546 @@ input.on("line", (line) => {{
 
         assert_eq!(windows[0].id, "codex/server-assigned-reserve:primary");
         assert_eq!(windows[0].role, UsageWindowRole::FallbackReserve);
+    }
+
+    #[test]
+    fn maps_codex_platform_specs_for_windows_macos_and_linux_musl() {
+        assert_eq!(
+            codex_platform_spec("windows", "x86_64"),
+            Some(CodexPlatformSpec {
+                target_triple: "x86_64-pc-windows-msvc",
+                platform_package: "@openai/codex-win32-x64",
+                binary_name: "codex.exe",
+            })
+        );
+        assert_eq!(
+            codex_platform_spec("windows", "aarch64"),
+            Some(CodexPlatformSpec {
+                target_triple: "aarch64-pc-windows-msvc",
+                platform_package: "@openai/codex-win32-arm64",
+                binary_name: "codex.exe",
+            })
+        );
+        assert_eq!(
+            codex_platform_spec("macos", "x86_64"),
+            Some(CodexPlatformSpec {
+                target_triple: "x86_64-apple-darwin",
+                platform_package: "@openai/codex-darwin-x64",
+                binary_name: "codex",
+            })
+        );
+        assert_eq!(
+            codex_platform_spec("macos", "aarch64"),
+            Some(CodexPlatformSpec {
+                target_triple: "aarch64-apple-darwin",
+                platform_package: "@openai/codex-darwin-arm64",
+                binary_name: "codex",
+            })
+        );
+        assert_eq!(
+            codex_platform_spec("linux", "x86_64"),
+            Some(CodexPlatformSpec {
+                target_triple: "x86_64-unknown-linux-musl",
+                platform_package: "@openai/codex-linux-x64",
+                binary_name: "codex",
+            })
+        );
+        assert_eq!(
+            codex_platform_spec("linux", "aarch64"),
+            Some(CodexPlatformSpec {
+                target_triple: "aarch64-unknown-linux-musl",
+                platform_package: "@openai/codex-linux-arm64",
+                binary_name: "codex",
+            })
+        );
+        assert_eq!(codex_platform_spec("freebsd", "x86_64"), None);
+    }
+
+    fn unique_npm_test_dir(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "quota-pacer-codex-npm-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_npm_codex_package(prefix: &Path) -> PathBuf {
+        let pkg_root = prefix.join("node_modules").join("@openai").join("codex");
+        fs::create_dir_all(pkg_root.join("bin")).unwrap();
+        fs::write(
+            pkg_root.join("package.json"),
+            r#"{"name":"@openai/codex","version":"0.172.0","bin":{"codex":"bin/codex.js"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            pkg_root.join("bin").join("codex.js"),
+            "#!/usr/bin/env node\n",
+        )
+        .unwrap();
+        pkg_root
+    }
+
+    fn write_windows_npm_shims(prefix: &Path) -> (PathBuf, PathBuf) {
+        let cmd_shim = prefix.join("codex.cmd");
+        fs::write(
+            &cmd_shim,
+            "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        let ps1_shim = prefix.join("codex.ps1");
+        fs::write(
+            &ps1_shim,
+            "#!/usr/bin/env pwsh\n& \"node\" \"$basedir/node_modules/@openai/codex/bin/codex.js\" $args\n",
+        )
+        .unwrap();
+        (cmd_shim, ps1_shim)
+    }
+
+    #[test]
+    fn resolves_npm_windows_cmd_and_ps1_shims_to_nested_and_hoisted_platform_packages() {
+        // Nested platform package (`node_modules/@openai/codex/node_modules/@openai/codex-win32-x64`)
+        let dir = unique_npm_test_dir("win-nested");
+        let pkg_root = write_npm_codex_package(&dir);
+        let (cmd_shim, ps1_shim) = write_windows_npm_shims(&dir);
+        let nested_pkg = pkg_root
+            .join("node_modules")
+            .join("@openai")
+            .join("codex-win32-x64");
+        let bin_dir = nested_pkg
+            .join("vendor")
+            .join("x86_64-pc-windows-msvc")
+            .join("bin");
+        let legacy_path_dir = nested_pkg
+            .join("vendor")
+            .join("x86_64-pc-windows-msvc")
+            .join("path");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&legacy_path_dir).unwrap();
+        fs::write(
+            nested_pkg.join("package.json"),
+            r#"{"name":"@openai/codex-win32-x64"}"#,
+        )
+        .unwrap();
+        let native_bin = bin_dir.join("codex.exe");
+        fs::write(&native_bin, b"stub").unwrap();
+
+        let expected_bin = canonicalize_normalized(&native_bin).unwrap();
+        let expected_root = canonicalize_normalized(&pkg_root).unwrap();
+        let expected_path_dir = canonicalize_normalized(&legacy_path_dir).unwrap();
+
+        for shim in [&cmd_shim, &ps1_shim] {
+            let resolved = resolve_npm_native_target_for(shim, "windows", "x86_64").unwrap();
+            assert_eq!(resolved.display_path, *shim);
+            assert_eq!(resolved.executable, expected_bin);
+            assert_eq!(
+                resolved.managed_package_root.as_deref(),
+                Some(expected_root.as_path())
+            );
+            assert_eq!(
+                resolved.prepend_path_dir.as_deref(),
+                Some(expected_path_dir.as_path())
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+
+        // Hoisted sibling platform package (`node_modules/@openai/codex-win32-x64`)
+        let dir = unique_npm_test_dir("win-hoisted");
+        let pkg_root = write_npm_codex_package(&dir);
+        let (cmd_shim, _) = write_windows_npm_shims(&dir);
+        let hoisted_pkg = dir
+            .join("node_modules")
+            .join("@openai")
+            .join("codex-win32-x64");
+        let bin_dir = hoisted_pkg
+            .join("vendor")
+            .join("x86_64-pc-windows-msvc")
+            .join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(
+            hoisted_pkg.join("package.json"),
+            r#"{"name":"@openai/codex-win32-x64"}"#,
+        )
+        .unwrap();
+        let native_bin = bin_dir.join("codex.exe");
+        fs::write(&native_bin, b"stub").unwrap();
+
+        let resolved = resolve_npm_native_target_for(&cmd_shim, "windows", "x86_64").unwrap();
+        assert_eq!(resolved.display_path, cmd_shim);
+        assert_eq!(
+            resolved.executable,
+            canonicalize_normalized(&native_bin).unwrap()
+        );
+        assert_eq!(
+            resolved.managed_package_root,
+            canonicalize_normalized(&pkg_root)
+        );
+        assert_eq!(resolved.prepend_path_dir, None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resolves_legacy_local_vendor_and_skips_missing_or_unrecognized_installs() {
+        // Legacy `@openai/codex/vendor/<triple>/bin/codex.exe` fallback
+        let dir = unique_npm_test_dir("legacy-vendor");
+        let pkg_root = write_npm_codex_package(&dir);
+        let (cmd_shim, _) = write_windows_npm_shims(&dir);
+        let legacy_bin = pkg_root
+            .join("vendor")
+            .join("x86_64-pc-windows-msvc")
+            .join("bin")
+            .join("codex.exe");
+        fs::create_dir_all(legacy_bin.parent().unwrap()).unwrap();
+        fs::write(&legacy_bin, b"stub").unwrap();
+
+        let resolved = resolve_npm_native_target_for(&cmd_shim, "windows", "x86_64").unwrap();
+        assert_eq!(
+            resolved.executable,
+            canonicalize_normalized(&legacy_bin).unwrap()
+        );
+        assert_eq!(resolved.display_path, cmd_shim);
+
+        // Missing platform binary -> returns None (keep original shim)
+        fs::remove_file(&legacy_bin).unwrap();
+        assert_eq!(
+            resolve_npm_native_target_for(&cmd_shim, "windows", "x86_64"),
+            None
+        );
+
+        // pnpm layout (`.modules.yaml`) -> returns None (keep original shim)
+        fs::write(&legacy_bin, b"stub").unwrap();
+        fs::write(
+            dir.join("node_modules").join(".modules.yaml"),
+            "hoisted: true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_npm_native_target_for(&cmd_shim, "windows", "x86_64"),
+            None
+        );
+
+        // Unrecognized native exe or volta/custom shim -> returns None
+        let direct_exe = dir.join("codex.exe");
+        fs::write(&direct_exe, b"MZ-native").unwrap();
+        assert_eq!(
+            resolve_npm_native_target_for(&direct_exe, "windows", "x86_64"),
+            None
+        );
+        let custom_cmd = dir.join("volta-codex.cmd");
+        fs::write(&custom_cmd, "@echo off\r\nvolta run codex %*\r\n").unwrap();
+        assert_eq!(
+            resolve_npm_native_target_for(&custom_cmd, "windows", "x86_64"),
+            None
+        );
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resolves_unix_symlink_target_layout_for_macos_and_linux_musl() {
+        let dir = unique_npm_test_dir("unix-layout");
+        let lib_prefix = dir.join("lib");
+        let pkg_root = write_npm_codex_package(&lib_prefix);
+        let codex_js = pkg_root.join("bin").join("codex.js");
+
+        // Verify symlink target path extraction works for `.../lib/node_modules/@openai/codex/bin/codex.js`
+        let extracted_root = package_root_from_codex_js_path(&codex_js).unwrap();
+        let verified_root =
+            verify_npm_codex_package_root(&extracted_root, Some(&dir.join("bin"))).unwrap();
+        assert_eq!(verified_root, canonicalize_normalized(&pkg_root).unwrap());
+
+        // Linux musl platform package
+        let linux_pkg = pkg_root
+            .join("node_modules")
+            .join("@openai")
+            .join("codex-linux-x64");
+        let linux_bin = linux_pkg
+            .join("vendor")
+            .join("x86_64-unknown-linux-musl")
+            .join("bin")
+            .join("codex");
+        fs::create_dir_all(linux_bin.parent().unwrap()).unwrap();
+        fs::write(
+            linux_pkg.join("package.json"),
+            r#"{"name":"@openai/codex-linux-x64"}"#,
+        )
+        .unwrap();
+        fs::write(&linux_bin, b"elf-stub").unwrap();
+
+        let fake_symlink_path = dir.join("bin").join("codex");
+        let linux_target = resolve_npm_native_target_from_package_root(
+            &fake_symlink_path,
+            verified_root.clone(),
+            "linux",
+            "x86_64",
+        )
+        .unwrap();
+        assert_eq!(linux_target.display_path, fake_symlink_path);
+        assert_eq!(
+            linux_target.executable,
+            canonicalize_normalized(&linux_bin).unwrap()
+        );
+
+        // macOS arm64 platform package
+        let mac_pkg = pkg_root
+            .join("node_modules")
+            .join("@openai")
+            .join("codex-darwin-arm64");
+        let mac_bin = mac_pkg
+            .join("vendor")
+            .join("aarch64-apple-darwin")
+            .join("bin")
+            .join("codex");
+        fs::create_dir_all(mac_bin.parent().unwrap()).unwrap();
+        fs::write(
+            mac_pkg.join("package.json"),
+            r#"{"name":"@openai/codex-darwin-arm64"}"#,
+        )
+        .unwrap();
+        fs::write(&mac_bin, b"macho-stub").unwrap();
+
+        let mac_target = resolve_npm_native_target_from_package_root(
+            &fake_symlink_path,
+            verified_root,
+            "macos",
+            "aarch64",
+        )
+        .unwrap();
+        assert_eq!(mac_target.display_path, fake_symlink_path);
+        assert_eq!(
+            mac_target.executable,
+            canonicalize_normalized(&mac_bin).unwrap()
+        );
+
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            std::os::unix::fs::symlink(&codex_js, &fake_symlink_path).unwrap();
+            let resolved_via_fs =
+                resolve_npm_native_target_for(&fake_symlink_path, "linux", "x86_64").unwrap();
+            assert_eq!(
+                resolved_via_fs.executable,
+                canonicalize_normalized(&linux_bin).unwrap()
+            );
+        }
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_shim_when_native_binary_fails_validation() {
+        let dir = unique_npm_test_dir("fallback-on-broken-native");
+        let pkg_root = write_npm_codex_package(&dir);
+
+        // Place an invalid/broken native binary in the current platform's vendor location.
+        let spec = codex_platform_spec(env::consts::OS, env::consts::ARCH).unwrap();
+        let mut pkg_parts = spec.platform_package.split('/');
+        let scope = pkg_parts.next().unwrap();
+        let name = pkg_parts.next().unwrap();
+        let platform_pkg = pkg_root.join("node_modules").join(scope).join(name);
+        let broken_native = platform_pkg
+            .join("vendor")
+            .join(spec.target_triple)
+            .join("bin")
+            .join(spec.binary_name);
+        fs::create_dir_all(broken_native.parent().unwrap()).unwrap();
+        fs::write(
+            platform_pkg.join("package.json"),
+            format!(r#"{{"name":"{}"}}"#, spec.platform_package),
+        )
+        .unwrap();
+        fs::write(&broken_native, b"not-a-valid-executable").unwrap();
+
+        // Wire the shim itself to run a working fake Codex script when invoked as fallback.
+        let fallback_script = dir.join("fallback-codex.mjs");
+        fs::write(
+            &fallback_script,
+            r#"import readline from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("codex-cli 0.172.0"); process.exit(0); }
+if (args[0] === "app-server" && args.includes("--help")) { console.log("Usage: codex app-server --stdio"); process.exit(0); }
+const input = readline.createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  const msg = JSON.parse(line);
+  let result = {};
+  if (msg.method === "account/read") result = { account: { type: "chatgpt", planType: "plus" } };
+  if (msg.method === "account/rateLimits/read") result = {
+    rateLimitsByLimitId: { codex: { limitId: "codex", primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 2000000000 }, secondary: null } }
+  };
+  if (msg.id !== undefined) process.stdout.write(JSON.stringify({ id: msg.id, result }) + "\n");
+});
+"#,
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let shim = {
+            let shim = dir.join("codex.cmd");
+            fs::write(
+                &shim,
+                format!(
+                    "@ECHO off\r\nREM \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\"\r\nnode \"{}\" %*\r\n",
+                    fallback_script.display()
+                ),
+            )
+            .unwrap();
+            shim
+        };
+
+        #[cfg(not(windows))]
+        let shim = {
+            use std::os::unix::fs::PermissionsExt;
+            let codex_js = pkg_root.join("bin").join("codex.js");
+            fs::write(
+                &codex_js,
+                format!(
+                    "#!/bin/sh\nexec node \"{}\" \"$@\"\n",
+                    fallback_script.display()
+                ),
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&codex_js).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&codex_js, perms).unwrap();
+            let shim = dir.join("codex");
+            std::os::unix::fs::symlink(&codex_js, &shim).unwrap();
+            shim
+        };
+
+        // First confirm the broken native binary IS initially selected by resolution...
+        let resolved = resolve_launch_target(&shim);
+        assert!(resolved.is_native_override());
+        assert_eq!(
+            resolved.executable,
+            canonicalize_normalized(&broken_native).unwrap()
+        );
+
+        // ...then confirm `resolve_and_validate_compatible_cli` and `connect` fall back to the shim!
+        let (cli, chosen) = resolve_and_validate_compatible_cli(&shim).unwrap();
+        assert!(!chosen.is_native_override());
+        assert_eq!(chosen.executable, shim);
+        assert_eq!(cli.path, shim.to_string_lossy());
+        assert_eq!(cli.version, "codex-cli 0.172.0");
+
+        let (_rpc, snapshot) = connect(&CodexAdapter, Some(&shim)).unwrap();
+        assert_eq!(snapshot.windows.len(), 1);
+        assert_eq!(snapshot.windows[0].remaining_percent, Some(75.0));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_launch_target_propagates_npm_env_vars_and_prepends_vendor_path() {
+        let dir = unique_npm_test_dir("env-propagation");
+        let env_log = dir.join("env.log");
+        let env_log_literal = serde_json::to_string(&env_log.to_string_lossy()).unwrap();
+        let script = dir.join("fake-native-codex.mjs");
+        fs::write(
+            &script,
+            format!(
+                r#"import fs from "node:fs";
+import readline from "node:readline";
+const args = process.argv.slice(2);
+fs.appendFileSync({env_log_literal}, JSON.stringify({{
+  args,
+  npm: process.env.CODEX_MANAGED_BY_NPM ?? null,
+  pnpm: process.env.CODEX_MANAGED_BY_PNPM ?? null,
+  root: process.env.CODEX_MANAGED_PACKAGE_ROOT ?? null,
+  path: process.env.PATH ?? process.env.Path ?? ""
+}}) + "\n");
+if (args.includes("--version")) {{ console.log("codex-cli 0.172.0"); process.exit(0); }}
+if (args[0] === "app-server" && args.includes("--help")) {{ console.log("Usage: codex app-server --stdio"); process.exit(0); }}
+const input = readline.createInterface({{ input: process.stdin }});
+input.on("line", (line) => {{
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined) process.stdout.write(JSON.stringify({{ id: msg.id, result: {{}} }}) + "\n");
+}});
+"#
+            ),
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let fake_native = {
+            let exe = dir.join("fake-native.cmd");
+            fs::write(
+                &exe,
+                format!("@echo off\r\nnode \"{}\" %*\r\n", script.display()),
+            )
+            .unwrap();
+            exe
+        };
+
+        #[cfg(not(windows))]
+        let fake_native = {
+            use std::os::unix::fs::PermissionsExt;
+            let exe = dir.join("fake-native");
+            fs::write(
+                &exe,
+                format!("#!/bin/sh\nexec node \"{}\" \"$@\"\n", script.display()),
+            )
+            .unwrap();
+            let mut perms = fs::metadata(&exe).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&exe, perms).unwrap();
+            exe
+        };
+
+        let display_shim = dir.join("codex.cmd");
+        let managed_root = dir.join("node_modules").join("@openai").join("codex");
+        let vendor_path_dir = dir.join("vendor").join("triple").join("path");
+        fs::create_dir_all(&vendor_path_dir).unwrap();
+
+        let target = CodexLaunchTarget {
+            display_path: display_shim.clone(),
+            executable: fake_native,
+            managed_package_root: Some(managed_root.clone()),
+            prepend_path_dir: Some(vendor_path_dir.clone()),
+        };
+
+        let cli = validate_compatible_target(&target).unwrap();
+        assert_eq!(cli.path, display_shim.to_string_lossy());
+        assert_eq!(cli.version, "codex-cli 0.172.0");
+
+        let mut rpc = RpcProcess::spawn(&target).unwrap();
+        rpc.request("initialize", Some(json!({}))).unwrap();
+        drop(rpc);
+
+        let entries = fs::read_to_string(&env_log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entries.len(),
+            3,
+            "expected --version, --help, and app-server"
+        );
+        let expected_prefix = format!(
+            "{}{}",
+            vendor_path_dir.display(),
+            if cfg!(windows) { ";" } else { ":" }
+        );
+        for entry in entries {
+            assert_eq!(entry["npm"].as_str(), Some("1"));
+            assert!(entry["pnpm"].is_null());
+            assert_eq!(
+                entry["root"].as_str(),
+                Some(managed_root.to_string_lossy().as_ref())
+            );
+            let path_val = entry["path"].as_str().unwrap();
+            assert!(
+                path_val.starts_with(&expected_prefix)
+                    || path_val == vendor_path_dir.to_string_lossy(),
+                "expected PATH to start with {expected_prefix:?}, got {path_val:?}"
+            );
+        }
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
