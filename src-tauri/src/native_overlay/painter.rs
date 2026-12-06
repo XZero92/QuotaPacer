@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use crate::native_overlay::layout::{ControlId, InteractiveRegion, LogicalRect, OverlayHitMap};
+use crate::native_overlay::transitions::{lerp_rgba, TransitionValues};
 use crate::native_overlay::win_layered::CursorKind;
 use crate::overlay_model::{
     ExtraUsageChipModel, LaneDrawerModel, LargeOverlayModel, LargeRowModel, MetaTone,
@@ -90,6 +91,42 @@ pub struct PaintInteraction {
     pub focused_control: Option<ControlId>,
     pub peek_window_id: Option<String>,
     pub scroll_y: f32,
+    pub transitions: TransitionValues,
+}
+
+impl PaintInteraction {
+    fn more_menu_hover_t(&self) -> f32 {
+        self.transitions.more_menu_hover.unwrap_or_else(|| {
+            if self.hovered_control.as_ref() == Some(&ControlId::MoreMenu) {
+                1.0
+            } else {
+                0.0
+            }
+        })
+    }
+
+    fn more_menu_press_t(&self) -> f32 {
+        self.transitions.more_menu_press.unwrap_or_else(|| {
+            if self.pressed_control.as_ref() == Some(&ControlId::MoreMenu) {
+                1.0
+            } else {
+                0.0
+            }
+        })
+    }
+
+    fn small_menu_opacity_t(&self) -> f32 {
+        self.transitions.more_menu_opacity.unwrap_or_else(|| {
+            if self.card_hovered
+                || self.focused_control.as_ref() == Some(&ControlId::MoreMenu)
+                || self.hovered_control.as_ref() == Some(&ControlId::MoreMenu)
+            {
+                1.0
+            } else {
+                0.0
+            }
+        })
+    }
 }
 
 fn build_gamma_lut(gamma: f32) -> [u8; 256] {
@@ -230,9 +267,7 @@ impl OverlayPainter {
 
         self.draw_card_shell(&mut pixmap, lw, lh, 15.0, ts);
 
-        let show_menu = interaction.card_hovered
-            || interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu)
-            || interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu);
+        let small_menu_opacity = interaction.small_menu_opacity_t();
         let menu_rect = LogicalRect::new(lw - 3.0 - 14.0, (lh - 30.0) * 0.5, 14.0, 30.0);
 
         if let Some(ref guide) = model.empty_guide {
@@ -323,17 +358,16 @@ impl OverlayPainter {
                 tooltip: Some(guide.title.clone()),
             });
 
-            if show_menu {
-                self.draw_more_button(
-                    &mut pixmap,
-                    menu_rect,
-                    true,
-                    interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
-                    interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
-                    interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
-                    ts,
-                );
-            }
+            self.draw_more_button(
+                &mut pixmap,
+                menu_rect,
+                true,
+                interaction.more_menu_hover_t(),
+                interaction.more_menu_press_t(),
+                small_menu_opacity,
+                interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+                ts,
+            );
             hit_map.push_control(InteractiveRegion {
                 id: ControlId::MoreMenu,
                 rect: menu_rect,
@@ -588,17 +622,16 @@ impl OverlayPainter {
             );
         }
 
-        if show_menu {
-            self.draw_more_button(
-                &mut pixmap,
-                menu_rect,
-                true,
-                interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
-                interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
-                interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
-                ts,
-            );
-        }
+        self.draw_more_button(
+            &mut pixmap,
+            menu_rect,
+            true,
+            interaction.more_menu_hover_t(),
+            interaction.more_menu_press_t(),
+            small_menu_opacity,
+            interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+            ts,
+        );
         hit_map.push_control(InteractiveRegion {
             id: ControlId::MoreMenu,
             rect: menu_rect,
@@ -649,8 +682,9 @@ impl OverlayPainter {
             &mut pixmap,
             menu_rect,
             false,
-            interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
-            interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.more_menu_hover_t(),
+            interaction.more_menu_press_t(),
+            1.0,
             interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
             ts,
         );
@@ -779,21 +813,39 @@ impl OverlayPainter {
                 let hovered = interaction.hovered_control.as_ref() == Some(&id);
                 let focused = interaction.focused_control.as_ref() == Some(&id);
 
-                if chip.active || (hovered && !chip.locked) {
+                let active_t = interaction
+                    .transitions
+                    .chip_active
+                    .get(&chip.provider)
+                    .copied()
+                    .unwrap_or(if chip.active { 1.0 } else { 0.0 });
+                let hover_t = interaction
+                    .transitions
+                    .chip_hover
+                    .get(&chip.provider)
+                    .copied()
+                    .unwrap_or(if hovered && !chip.locked { 1.0 } else { 0.0 });
+
+                let bg_a = ((28.0 * active_t) + (36.0 - 28.0 * active_t) * hover_t)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let bd_a = (20.0 * active_t).round().clamp(0.0, 255.0) as u8;
+                if bg_a > 0 || bd_a > 0 {
                     let cpath = rounded_rect_path(crect.x, crect.y, crect.w, crect.h, 7.0);
-                    let mut cbg = Paint {
-                        anti_alias: true,
-                        ..Default::default()
-                    };
-                    let bg_a = if hovered && !chip.locked { 36 } else { 28 };
-                    cbg.set_color_rgba8(255, 255, 255, bg_a);
-                    pixmap.fill_path(&cpath, &cbg, FillRule::Winding, ts, None);
-                    if chip.active {
+                    if bg_a > 0 {
+                        let mut cbg = Paint {
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        cbg.set_color_rgba8(255, 255, 255, bg_a);
+                        pixmap.fill_path(&cpath, &cbg, FillRule::Winding, ts, None);
+                    }
+                    if bd_a > 0 {
                         let mut cbd = Paint {
                             anti_alias: true,
                             ..Default::default()
                         };
-                        cbd.set_color_rgba8(255, 255, 255, 20);
+                        cbd.set_color_rgba8(255, 255, 255, bd_a);
                         pixmap.stroke_path(
                             &cpath,
                             &cbd,
@@ -807,11 +859,8 @@ impl OverlayPainter {
                     }
                 }
 
-                let icon_col = if chip.active || (hovered && !chip.locked) {
-                    TEXT_1
-                } else {
-                    TEXT_3
-                };
+                let icon_t = 1.0 - (1.0 - active_t) * (1.0 - hover_t);
+                let icon_col = lerp_rgba(TEXT_3, TEXT_1, icon_t);
                 self.draw_provider_icon(
                     &mut pixmap,
                     chip.provider,
@@ -1080,11 +1129,23 @@ impl OverlayPainter {
                                     interaction.hovered_control.as_ref() == Some(&peek_id);
                                 let focused =
                                     interaction.focused_control.as_ref() == Some(&peek_id);
+                                let highlight_t = interaction
+                                    .transitions
+                                    .peek_highlight
+                                    .get(&lane.window_id)
+                                    .copied()
+                                    .unwrap_or(if hovered || is_open { 1.0 } else { 0.0 });
+                                let rotation_t = interaction
+                                    .transitions
+                                    .peek_rotation
+                                    .get(&lane.window_id)
+                                    .copied()
+                                    .unwrap_or(if is_open { 1.0 } else { 0.0 });
                                 self.draw_peek_toggle(
                                     &mut body_pm,
                                     local_rect,
-                                    is_open,
-                                    hovered,
+                                    highlight_t,
+                                    rotation_t,
                                     focused,
                                     ts,
                                 );
@@ -2769,28 +2830,35 @@ impl OverlayPainter {
         &self,
         pixmap: &mut Pixmap,
         rect: LogicalRect,
-        expanded: bool,
-        hovered: bool,
+        highlight_t: f32,
+        rotation_t: f32,
         focused: bool,
         ts: Transform,
     ) {
-        if hovered || expanded {
+        let hi = highlight_t.clamp(0.0, 1.0);
+        let bg_a = (20.0 * hi).round().clamp(0.0, 255.0) as u8;
+        if bg_a > 0 {
             let bg_path = rounded_rect_path(rect.x, rect.y, rect.w, rect.h, 5.0);
             let mut bp = Paint {
                 anti_alias: true,
                 ..Default::default()
             };
-            bp.set_color_rgba8(255, 255, 255, 20);
+            bp.set_color_rgba8(255, 255, 255, bg_a);
             pixmap.fill_path(&bg_path, &bp, FillRule::Winding, ts, None);
         }
-        let col = if hovered || expanded { TEXT_1 } else { TEXT_3 };
+        let col = lerp_rgba(TEXT_3, TEXT_1, hi);
         let cx = rect.x + rect.w * 0.5;
         let cy = rect.y + rect.h * 0.5;
-        let dy = if expanded { -1.5 } else { 1.5 };
+        let angle = rotation_t.clamp(0.0, 1.0) * std::f32::consts::PI;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let rot = |dx: f32, dy: f32| (cx + dx * cos_a - dy * sin_a, cy + dx * sin_a + dy * cos_a);
+        let (x0, y0) = rot(-3.0, -1.5);
+        let (x1, y1) = rot(0.0, 1.5);
+        let (x2, y2) = rot(3.0, -1.5);
         let mut pb = PathBuilder::new();
-        pb.move_to(cx - 3.0, cy - dy);
-        pb.line_to(cx, cy + dy);
-        pb.line_to(cx + 3.0, cy - dy);
+        pb.move_to(x0, y0);
+        pb.line_to(x1, y1);
+        pb.line_to(x2, y2);
         if let Some(chev) = pb.finish() {
             let mut cp = Paint {
                 anti_alias: true,
@@ -3133,8 +3201,9 @@ impl OverlayPainter {
                 &mut pixmap,
                 menu_rect,
                 false,
-                interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
-                interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
+                interaction.more_menu_hover_t(),
+                interaction.more_menu_press_t(),
+                1.0,
                 interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
                 ts,
             );
@@ -3157,8 +3226,9 @@ impl OverlayPainter {
             &mut pixmap,
             menu_rect,
             false,
-            interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
-            interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.more_menu_hover_t(),
+            interaction.more_menu_press_t(),
+            1.0,
             interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
             ts,
         );
@@ -3815,12 +3885,25 @@ impl OverlayPainter {
         pixmap: &mut Pixmap,
         rect: LogicalRect,
         vertical: bool,
-        hovered: bool,
-        pressed: bool,
+        hover_t: f32,
+        press_t: f32,
+        opacity_t: f32,
         focused: bool,
         ts: Transform,
     ) {
-        if pressed || hovered {
+        let opacity = opacity_t.clamp(0.0, 1.0);
+        if opacity <= 0.005 {
+            if focused {
+                self.draw_focus_ring(pixmap, rect, if vertical { 6.0 } else { 8.0 }, ts);
+            }
+            return;
+        }
+        let h = hover_t.clamp(0.0, 1.0);
+        let p = press_t.clamp(0.0, 1.0);
+        let bg_a = ((20.0 * h + (31.0 - 20.0 * h) * p) * opacity)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if bg_a > 0 {
             let path = rounded_rect_path(
                 rect.x,
                 rect.y,
@@ -3832,16 +3915,12 @@ impl OverlayPainter {
                 anti_alias: true,
                 ..Default::default()
             };
-            bg.set_color_rgba8(255, 255, 255, if pressed { 31 } else { 20 });
+            bg.set_color_rgba8(255, 255, 255, bg_a);
             pixmap.fill_path(&path, &bg, FillRule::Winding, ts, None);
         }
-        let dot_col = if pressed {
-            [0xee, 0xf1, 0xf4, 255]
-        } else if hovered {
-            [0xd0, 0xd5, 0xdc, 255]
-        } else {
-            [0x85, 0x8d, 0x98, 255]
-        };
+        let base_col = lerp_rgba([0x85, 0x8d, 0x98, 255], [0xd0, 0xd5, 0xdc, 255], h);
+        let mut dot_col = lerp_rgba(base_col, [0xee, 0xf1, 0xf4, 255], p);
+        dot_col[3] = (f32::from(dot_col[3]) * opacity).round().clamp(0.0, 255.0) as u8;
         let mut paint = Paint {
             anti_alias: true,
             ..Default::default()

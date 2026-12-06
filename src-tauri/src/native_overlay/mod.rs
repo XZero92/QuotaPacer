@@ -11,6 +11,7 @@ pub mod layout;
 pub mod painter;
 pub mod popover;
 pub mod tooltip;
+pub mod transitions;
 pub mod win_layered;
 
 use crate::lane_popover::{LaneAnchor, PopoverSide};
@@ -19,7 +20,9 @@ use crate::overlay_model::{
     ClockContext, ProviderUiContext,
 };
 use crate::pace::PaceViewState;
-use crate::settings::{Language, OverlaySize, SettingsStore, StoredPosition};
+use crate::settings::{
+    effective_display_providers, Language, OverlaySize, SettingsStore, StoredPosition,
+};
 use crate::usage::{ProviderId, UsageViewState};
 use crate::{
     anchored_position, overlay_dimensions, should_hide_main_window, should_persist_window_position,
@@ -32,13 +35,15 @@ use painter::{OverlayPainter, PaintInteraction};
 use popover::NativeLanePopover;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, LogicalPosition, Manager, Monitor, PhysicalPosition, PhysicalSize, Window,
     WindowEvent,
 };
 use tooltip::{position_tooltip, reveal_tooltip_window, NativeTooltip};
+use transitions::{TransitionKey, TransitionTracker, DURATION_CHEVRON_MS, DURATION_CONTROL_MS};
 use win_layered::{
     configure_layered_styles, extract_hwnd, get_window_rect, install_input_subclass,
     pick_file_dialog, set_window_pos_rect, CursorKind, KeyEvent, LayeredPresenter,
@@ -59,9 +64,97 @@ struct OverlayRenderState {
     ui_ctx: HashMap<ProviderId, ProviderUiContext>,
     interaction: PaintInteraction,
     hit_map: OverlayHitMap,
+    transitions: TransitionTracker,
+}
+
+impl OverlayRenderState {
+    fn sync_transition_targets(&mut self, now: Instant) {
+        let more_visible = self.interaction.card_hovered
+            || self.interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu)
+            || self.interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu);
+        let more_hovered = self.interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu);
+        let more_pressed = self.interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu);
+
+        self.transitions.set_target(
+            TransitionKey::MoreMenuOpacity,
+            if more_visible { 1.0 } else { 0.0 },
+            DURATION_CONTROL_MS,
+            now,
+        );
+        self.transitions.set_target(
+            TransitionKey::MoreMenuHover,
+            if more_hovered { 1.0 } else { 0.0 },
+            DURATION_CONTROL_MS,
+            now,
+        );
+        self.transitions.set_target(
+            TransitionKey::MoreMenuPress,
+            if more_pressed { 1.0 } else { 0.0 },
+            DURATION_CONTROL_MS,
+            now,
+        );
+
+        if self.size == OverlaySize::Large {
+            let enabled = &self.usage.layout.enabled_providers;
+            if self.usage.layout.large.show_provider_chips {
+                let visible = effective_display_providers(&self.saved_display_providers, enabled);
+                for &provider in enabled {
+                    let active = visible.contains(&provider);
+                    let locked = active && visible.len() == 1;
+                    let hovered = self.interaction.hovered_control.as_ref()
+                        == Some(&ControlId::ProviderChip(provider));
+                    self.transitions.set_target(
+                        TransitionKey::ChipActive(provider),
+                        if active { 1.0 } else { 0.0 },
+                        DURATION_CONTROL_MS,
+                        now,
+                    );
+                    self.transitions.set_target(
+                        TransitionKey::ChipHover(provider),
+                        if hovered && !locked { 1.0 } else { 0.0 },
+                        DURATION_CONTROL_MS,
+                        now,
+                    );
+                }
+            }
+
+            let mut seen_peek_ids: Vec<String> = self
+                .hit_map
+                .controls
+                .iter()
+                .filter_map(|c| match &c.id {
+                    ControlId::PeekToggle(wid) => Some(wid.clone()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(ref open_id) = self.interaction.peek_window_id {
+                if !seen_peek_ids.iter().any(|w| w == open_id) {
+                    seen_peek_ids.push(open_id.clone());
+                }
+            }
+            for wid in seen_peek_ids {
+                let expanded = self.interaction.peek_window_id.as_deref() == Some(wid.as_str());
+                let hovered = self.interaction.hovered_control.as_ref()
+                    == Some(&ControlId::PeekToggle(wid.clone()));
+                self.transitions.set_target(
+                    TransitionKey::PeekHighlight(wid.clone()),
+                    if expanded || hovered { 1.0 } else { 0.0 },
+                    DURATION_CONTROL_MS,
+                    now,
+                );
+                self.transitions.set_target(
+                    TransitionKey::PeekRotation(wid),
+                    if expanded { 1.0 } else { 0.0 },
+                    DURATION_CHEVRON_MS,
+                    now,
+                );
+            }
+        }
+    }
 }
 
 pub struct NativeOverlayController {
+    app: AppHandle,
     window: Window,
     hwnd: isize,
     state: Mutex<OverlayRenderState>,
@@ -70,6 +163,7 @@ pub struct NativeOverlayController {
     tooltip: Mutex<NativeTooltip>,
     popover: NativeLanePopover,
     a11y: Mutex<Option<WindowA11y>>,
+    animating: Arc<AtomicBool>,
 }
 
 impl NativeOverlayController {
@@ -136,6 +230,7 @@ impl NativeOverlayController {
         let presenter = LayeredPresenter::new(hwnd);
 
         let controller = Arc::new(Self {
+            app: app.clone(),
             window: window.clone(),
             hwnd,
             state: Mutex::new(OverlayRenderState {
@@ -152,12 +247,14 @@ impl NativeOverlayController {
                 ui_ctx,
                 interaction: PaintInteraction::default(),
                 hit_map: OverlayHitMap::default(),
+                transitions: TransitionTracker::new(),
             }),
             painter: Mutex::new(painter),
             presenter: Mutex::new(presenter),
             tooltip: Mutex::new(NativeTooltip::new()),
             popover: NativeLanePopover::new(),
             a11y: Mutex::new(Some(a11y_adapter)),
+            animating: Arc::new(AtomicBool::new(false)),
         });
 
         // Position and size before show.
@@ -239,6 +336,14 @@ impl NativeOverlayController {
     }
 
     pub fn redraw(&self) {
+        let still_active = self.render_frame(true);
+        if still_active {
+            self.ensure_animation_loop();
+        }
+    }
+
+    fn render_frame(&self, sync_targets: bool) -> bool {
+        let now = Instant::now();
         let (
             size,
             usage,
@@ -251,7 +356,12 @@ impl NativeOverlayController {
             scale,
             opacity_pct,
         ) = {
-            let guard = self.state.lock().unwrap();
+            let mut guard = self.state.lock().unwrap();
+            if sync_targets {
+                guard.sync_transition_targets(now);
+            }
+            let (vals, _) = guard.transitions.sample_and_prune(now);
+            guard.interaction.transitions = vals;
             (
                 guard.size,
                 guard.usage.clone(),
@@ -332,9 +442,80 @@ impl NativeOverlayController {
         }
 
         let clamped_scroll = interaction.scroll_y.clamp(0.0, hit_map.max_scroll_y);
+        let mut transitions_active = false;
         if let Ok(mut guard) = self.state.lock() {
             guard.interaction.scroll_y = clamped_scroll;
             guard.hit_map = hit_map;
+            // Seed newly discovered controls (e.g. PeekToggle lanes on initial render) so their
+            // very first hover or click animates smoothly from their settled baseline.
+            guard.sync_transition_targets(now);
+            transitions_active = guard.transitions.is_active();
+        }
+        transitions_active
+    }
+
+    fn tick_transitions(&self) -> bool {
+        if !self.window.is_visible().unwrap_or(false) {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.transitions.reset();
+                self.animating.store(false, Ordering::SeqCst);
+            }
+            return false;
+        }
+        let still_active = self.render_frame(false);
+        if !still_active {
+            // Re-check under the state lock before clearing `animating` so a concurrent event
+            // that just queued a fresh transition cannot miss spawning a worker thread.
+            if let Ok(guard) = self.state.lock() {
+                if guard.transitions.is_active() {
+                    return true;
+                }
+                self.animating.store(false, Ordering::SeqCst);
+            } else {
+                self.animating.store(false, Ordering::SeqCst);
+            }
+        }
+        still_active
+    }
+
+    fn ensure_animation_loop(&self) {
+        if self
+            .animating
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let app_clone = self.app.clone();
+        let flag = Arc::clone(&self.animating);
+        let spawned = std::thread::Builder::new()
+            .name("native-overlay-anim".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(16));
+                let (tx, rx) = mpsc::sync_channel::<bool>(1);
+                let app_for_main = app_clone.clone();
+                let dispatched = app_clone.run_on_main_thread(move || {
+                    let cont = app_for_main
+                        .try_state::<Arc<NativeOverlayController>>()
+                        .map(|ctrl| ctrl.tick_transitions())
+                        .unwrap_or(false);
+                    let _ = tx.send(cont);
+                });
+                if dispatched.is_err() {
+                    flag.store(false, Ordering::SeqCst);
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(true) => continue,
+                    Ok(false) => break,
+                    Err(_) => {
+                        flag.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.animating.store(false, Ordering::SeqCst);
         }
     }
 
@@ -405,7 +586,9 @@ impl NativeOverlayController {
             guard.interaction.scroll_y = 0.0;
             guard.interaction.focused_control = None;
             guard.interaction.hovered_control = None;
+            guard.interaction.pressed_control = None;
             guard.interaction.peek_window_id = None;
+            guard.transitions.reset();
         }
         self.resize_for_layout(size, false);
         self.redraw();
@@ -465,6 +648,9 @@ impl NativeOverlayController {
     pub fn hide(&self) {
         self.hide_tooltip();
         self.close_popover(true);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.transitions.reset();
+        }
         let _ = self.window.hide();
     }
 
