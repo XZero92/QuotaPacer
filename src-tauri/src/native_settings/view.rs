@@ -110,6 +110,8 @@ pub struct Frame {
     pub max_scroll: f32,
     scroll: f32,
     height: f32,
+    /// Unscrolled rect of the weekly-plan status line under the sliders.
+    weight_help: Option<R>,
 }
 
 impl Frame {
@@ -120,6 +122,7 @@ impl Frame {
             max_scroll: 0.0,
             scroll: 0.0,
             height,
+            weight_help: None,
         }
     }
 
@@ -630,11 +633,9 @@ impl Frame {
         } else {
             &model.weight_message
         };
-        self.status(
-            Area::Body,
-            R::new(INNER, y + 370.0, CARD - 32.0, 30.0),
-            help,
-        );
+        let help_rect = R::new(INNER, y + 370.0, CARD - 32.0, 30.0);
+        self.weight_help = Some(help_rect);
+        self.status(Area::Body, help_rect, help);
         self.describe(
             Area::Body,
             INNER,
@@ -782,6 +783,14 @@ impl Frame {
             rect.y -= self.scroll;
         }
         rect
+    }
+
+    /// Viewport rect of the weekly-plan status line, after scrolling.
+    pub fn weight_help_rect(&self) -> Option<R> {
+        self.weight_help.map(|mut rect| {
+            rect.y -= self.scroll;
+            rect
+        })
     }
 
     pub fn body_rect(&self, target: &Target) -> Option<R> {

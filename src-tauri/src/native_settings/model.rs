@@ -343,7 +343,7 @@ impl Model {
             let label = super::view::weight_label(self.draft.language, weight);
             match self.draft.language {
                 Language::Ko => format!("{day} 강도를 {weight}단계 · {label}으로 변경했습니다."),
-                Language::En => format!("{day} intensity changed to level {weight} ? {label}."),
+                Language::En => format!("{day} intensity changed to level {weight} · {label}."),
             }
         };
         self.message.clear();
@@ -356,6 +356,7 @@ impl Model {
         match target {
             Target::Weight(index) => {
                 self.set_weight(*index, value.round().clamp(0.0, 10.0) as u8);
+                self.reveal_weight_help(target, frame);
             }
             Target::Opacity => {
                 let opacity = value.round().clamp(40.0, 100.0) as u8;
@@ -585,6 +586,28 @@ impl Model {
             } else {
                 return;
             };
+            self.scroll_by(offset, frame);
+        }
+    }
+
+    /// Scrolls just far enough to show the weekly-plan status line below the
+    /// sliders (for example the "at least one day" rejection), while keeping
+    /// the top of the slider being changed inside the viewport.
+    fn reveal_weight_help(&mut self, slider: &Target, frame: &Frame) {
+        let Some(help) = frame.weight_help_rect() else {
+            return;
+        };
+        let padding = 6.0;
+        let top = frame.viewport.y + padding;
+        let bottom = frame.viewport.bottom() - padding;
+        if help.bottom() <= bottom {
+            return;
+        }
+        let mut offset = help.bottom() - bottom;
+        if let Some(rect) = frame.body_rect(slider) {
+            offset = offset.min((rect.y - top).max(0.0));
+        }
+        if offset > 0.0 {
             self.scroll_by(offset, frame);
         }
     }
@@ -918,6 +941,43 @@ mod tests {
             key(&mut model, KeyEvent::Enter),
             Some(Effect::Close(Some(42)))
         ));
+    }
+
+    #[test]
+    fn refused_zero_week_scrolls_its_message_into_view_and_keeps_the_slider_visible() {
+        let mut model = ready();
+        model.draft.pace_settings.weekday_weights = [0, 0, 0, 0, 0, 0, 5];
+        model.scroll = 0.0;
+        let before = Frame::build(&mut model);
+        let help = before.weight_help_rect().unwrap();
+        assert!(help.bottom() > before.viewport.bottom() - 6.0);
+
+        model.focus = Some(Target::Weight(6));
+        key(&mut model, KeyEvent::Home);
+        assert_eq!(model.draft.pace_settings.weekday_weights[6], 5);
+        assert!(model.weight_message.starts_with("At least one day"));
+        assert!(model.scroll > 0.0);
+
+        let after = Frame::build(&mut model);
+        let help = after.weight_help_rect().unwrap();
+        assert!(help.bottom() <= after.viewport.bottom() - 6.0 + 0.01);
+        let slider = after.body_rect(&Target::Weight(6)).unwrap();
+        assert!(slider.y >= after.viewport.y + 6.0 - 0.01);
+
+        // Once visible, further changes do not move the page.
+        let scroll = model.scroll;
+        key(&mut model, KeyEvent::End);
+        assert_eq!(model.draft.pace_settings.weekday_weights[6], 10);
+        assert_eq!(model.scroll, scroll);
+    }
+
+    #[test]
+    fn english_weight_message_uses_the_middle_dot_separator() {
+        let mut model = ready();
+        model.focus = Some(Target::Weight(0));
+        key(&mut model, KeyEvent::End);
+        assert!(model.weight_message.contains("level 10 · "));
+        assert!(!model.weight_message.contains(" ? "));
     }
 
     #[test]
