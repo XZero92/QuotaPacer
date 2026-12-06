@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 #![allow(dead_code)]
 
+use crate::native_overlay::file_portal::{self, PortalResult};
 use crate::native_overlay::layout::{CursorKind, KeyEvent, WindowInputEvent};
 use crate::native_overlay::linux_a11y::QpDrawingArea;
 use gdk::prelude::*;
@@ -549,7 +550,7 @@ pub fn connect_drawing_area_events<F, S>(
     });
 }
 
-/// Opens a native GTK3 / XDG Desktop Portal file picker asynchronously on the GTK main thread.
+/// Opens the desktop file picker asynchronously on the GTK main thread.
 pub fn pick_cli_file_async<F>(parent: &gtk::ApplicationWindow, title: &str, on_selected: F)
 where
     F: FnOnce(PathBuf) + 'static,
@@ -561,7 +562,24 @@ where
     });
 }
 
+/// Shows the desktop's own dialog through the XDG Desktop Portal, so it runs
+/// outside this process. When no portal answers, GTK's in-process dialog opens
+/// instead. `completion` runs once with the chosen path, or `None` on cancel.
 pub fn choose_cli_file_async<F>(parent: &gtk::ApplicationWindow, title: &str, completion: F)
+where
+    F: FnOnce(Option<PathBuf>) + 'static,
+{
+    let fallback_parent = parent.clone();
+    let fallback_title = title.to_string();
+    file_portal::open_file(parent.upcast_ref(), title, move |result| match result {
+        PortalResult::Answered(path) => completion(path),
+        PortalResult::Unavailable => {
+            choose_with_gtk_dialog(&fallback_parent, &fallback_title, completion)
+        }
+    });
+}
+
+fn choose_with_gtk_dialog<F>(parent: &gtk::ApplicationWindow, title: &str, completion: F)
 where
     F: FnOnce(Option<PathBuf>) + 'static,
 {

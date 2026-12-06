@@ -24,6 +24,8 @@ mod windows;
 pub use windows::*;
 
 #[cfg(target_os = "linux")]
+pub mod file_portal;
+#[cfg(target_os = "linux")]
 pub mod gtk_layer_shell;
 #[cfg(target_os = "linux")]
 pub mod gtk_presenter;
