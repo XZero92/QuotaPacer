@@ -433,17 +433,18 @@ impl Frame {
         };
         self.box_at(
             Area::Modal,
-            R::new(0.0, 0.0, WIDTH, HEIGHT),
+            R::new(0.0, 0.0, WIDTH, self.height),
             [0, 0, 0, 156],
             0.0,
         );
-        self.panel(Area::Modal, R::new(51.0, 217.0, 418.0, 225.0), title);
+        let top = (self.height - 225.0) / 2.0;
+        self.panel(Area::Modal, R::new(51.0, top, 418.0, 225.0), title);
         let dialog = self.elements.last_mut().unwrap();
         dialog.role = Some(Role::AlertDialog);
         dialog.description = description.clone();
         self.text(
             Area::Modal,
-            R::new(68.0, 235.0, 383.0, 23.0),
+            R::new(68.0, top + 18.0, 383.0, 23.0),
             title,
             16.0,
             TEXT_1,
@@ -451,7 +452,7 @@ impl Frame {
         );
         self.text(
             Area::Modal,
-            R::new(68.0, 268.0, 383.0, 107.0),
+            R::new(68.0, top + 51.0, 383.0, 107.0),
             description,
             12.0,
             TEXT_2,
@@ -464,7 +465,7 @@ impl Frame {
         };
         self.button(
             Area::Modal,
-            R::new(68.0, 384.0, 148.0, 34.0),
+            R::new(68.0, top + 167.0, 148.0, 34.0),
             Target::ConfirmStatusLine,
             primary,
             true,
@@ -472,7 +473,7 @@ impl Frame {
         );
         self.button(
             Area::Modal,
-            R::new(224.0, 384.0, 93.0, 34.0),
+            R::new(224.0, top + 167.0, 93.0, 34.0),
             Target::CancelStatusLine,
             model.text("취소", "Cancel"),
             true,

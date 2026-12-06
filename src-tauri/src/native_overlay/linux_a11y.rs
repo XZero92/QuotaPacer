@@ -16,9 +16,9 @@ use crate::native_overlay::a11y::{
     A11yActionWithData, A11yControlActionCallback, A11yTreeSnapshot, ControlNodeIds, ROOT_NODE_ID,
 };
 use crate::native_overlay::layout::ControlId;
-use accesskit::{Action, ActionData, Node, NodeId, Rect, Role, Toggled};
+use accesskit::{Action, ActionData, Live, Node, NodeId, Rect, Role, Toggled};
 use glib::subclass::prelude::*;
-use glib::translate::ToGlibPtr;
+use glib::translate::{from_glib_none, ToGlibPtr};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use std::cell::RefCell;
@@ -130,6 +130,7 @@ struct AtkNodeRecord {
     modal: bool,
     value_step: f64,
     can_set_value: bool,
+    live: bool,
     numeric_value: Option<(f64, f64, f64, CString)>,
     actions: Vec<ActionEntry>,
     control_id: Option<ControlId>,
@@ -408,6 +409,28 @@ unsafe extern "C" fn node_ref_state_set(
     set
 }
 
+unsafe extern "C" fn node_get_attributes(
+    obj: *mut atk::ffi::AtkObject,
+) -> *mut atk::ffi::AtkAttributeSet {
+    let live = get_node_data(obj).is_some_and(|(store, id)| {
+        store
+            .borrow()
+            .records
+            .get(&id)
+            .is_some_and(|record| record.live)
+    });
+    if !live {
+        return ptr::null_mut();
+    }
+    let attr = glib::ffi::g_malloc(std::mem::size_of::<atk::ffi::AtkAttribute>())
+        .cast::<atk::ffi::AtkAttribute>();
+    attr.write(atk::ffi::AtkAttribute {
+        name: glib::ffi::g_strdup(c"container-live".as_ptr()),
+        value: glib::ffi::g_strdup(c"polite".as_ptr()),
+    });
+    glib::ffi::g_slist_prepend(ptr::null_mut(), attr.cast())
+}
+
 unsafe extern "C" fn node_class_init(klass: *mut c_void, _class_data: *mut c_void) {
     let atk_class = klass as *mut atk::ffi::AtkObjectClass;
     (*atk_class).get_name = Some(node_get_name);
@@ -418,6 +441,7 @@ unsafe extern "C" fn node_class_init(klass: *mut c_void, _class_data: *mut c_voi
     (*atk_class).get_n_children = Some(node_get_n_children);
     (*atk_class).ref_child = Some(node_ref_child);
     (*atk_class).ref_state_set = Some(node_ref_state_set);
+    (*atk_class).get_attributes = Some(node_get_attributes);
 }
 
 // ---- AtkAction implementation ----
@@ -900,6 +924,7 @@ fn build_record(
         modal: node.is_modal(),
         value_step: node.numeric_value_step().unwrap_or(0.0),
         can_set_value: node.supports_action(Action::SetValue) && !node.is_disabled(),
+        live: node.live() != Live::Off,
         numeric_value,
         actions,
         control_id,
@@ -1025,7 +1050,7 @@ impl LinuxWindowA11y {
             })
             .collect();
 
-        st.records = next_records;
+        let previous_records = std::mem::replace(&mut st.records, next_records);
         drop(st);
 
         // Create GObjects outside `borrow_mut` in case ATK inspects during construction.
@@ -1039,7 +1064,19 @@ impl LinuxWindowA11y {
             next_handles.insert(id, handle);
         }
         st.handles = next_handles;
+        let events = if snapshot
+            .control_map
+            .values()
+            .any(|control| matches!(control, ControlId::Settings(_)))
+        {
+            collect_settings_events(&st, &previous_records)
+        } else {
+            Vec::new()
+        };
         drop(st);
+        for event in events {
+            event.emit();
+        }
         // `old_handles` drops here, calling `g_object_unref` on every retired node cleanly.
         drop(old_handles);
     }
@@ -1052,6 +1089,91 @@ impl LinuxWindowA11y {
         drop(st);
         drop(old_handles);
     }
+}
+
+struct SettingsAtkEvent {
+    node: atk::Object,
+    focus: Option<bool>,
+    checked: Option<bool>,
+    expanded: Option<bool>,
+    selected: Option<bool>,
+    changed_value: bool,
+    announce: bool,
+}
+
+impl SettingsAtkEvent {
+    fn emit(self) {
+        for (state, value) in [
+            (atk::ffi::ATK_STATE_FOCUSED, self.focus),
+            (atk::ffi::ATK_STATE_CHECKED, self.checked),
+            (atk::ffi::ATK_STATE_EXPANDED, self.expanded),
+            (atk::ffi::ATK_STATE_SELECTED, self.selected),
+        ] {
+            if let Some(value) = value {
+                unsafe {
+                    atk::ffi::atk_object_notify_state_change(
+                        self.node.to_glib_none().0,
+                        state as u64,
+                        value.into(),
+                    );
+                }
+            }
+        }
+        if self.changed_value {
+            self.node.notify("accessible-value");
+        }
+        if self.announce {
+            self.node.notify("accessible-name");
+            self.node.emit_by_name::<()>("visible-data-changed", &[]);
+        }
+    }
+}
+
+fn collect_settings_events(
+    store: &AtkTreeStore,
+    previous: &HashMap<NodeId, AtkNodeRecord>,
+) -> Vec<SettingsAtkEvent> {
+    store
+        .records
+        .iter()
+        .filter_map(|(id, record)| {
+            let old = previous.get(id);
+            let focus =
+                (old.is_some_and(|r| r.focused) != record.focused).then_some(record.focused);
+            let checked = record
+                .toggled
+                .filter(|&value| old.and_then(|r| r.toggled) != Some(value));
+            let expanded = record
+                .expanded
+                .filter(|&value| old.and_then(|r| r.expanded) != Some(value));
+            let selected = record
+                .selected
+                .filter(|&value| old.and_then(|r| r.selected) != Some(value));
+            let changed_value = old.is_some_and(|old| old.numeric_value != record.numeric_value);
+            let announce = record.live
+                && !record.name.as_bytes().is_empty()
+                && old.is_none_or(|old| old.name != record.name);
+            if focus.is_none()
+                && checked.is_none()
+                && expanded.is_none()
+                && selected.is_none()
+                && !changed_value
+                && !announce
+            {
+                return None;
+            }
+            let node = unsafe { from_glib_none(store.handles.get(id)?.as_ptr()) };
+            Some(SettingsAtkEvent {
+                node,
+                focus,
+                checked,
+                expanded,
+                selected,
+                changed_value,
+                announce,
+            })
+        })
+        .collect()
 }
 
 impl Drop for LinuxWindowA11y {

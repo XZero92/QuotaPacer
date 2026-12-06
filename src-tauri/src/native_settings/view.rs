@@ -12,15 +12,16 @@ use crate::native_overlay::painter::{
 use crate::settings::Language;
 use crate::usage::ProviderId;
 use accesskit::{
-    Action, Live, Node, NodeId, Orientation, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, HasPopup, Live, Node, NodeId, Orientation, Rect, Role, Toggled, TreeId, TreeInfo,
+    TreeUpdate,
 };
 use cosmic_text::Weight;
 use tiny_skia::{Color, FillRule, Paint, Pixmap, Transform};
 
 pub const WIDTH: f32 = 520.0;
 pub const HEIGHT: f32 = 660.0;
-const HEADER: f32 = 71.0;
-const FOOTER: f32 = 61.0;
+const HEADER: f32 = 60.0;
+const FOOTER: f32 = 52.0;
 const LEFT: f32 = 16.0;
 const CARD: f32 = WIDTH - LEFT * 2.0 - 8.0;
 const INNER: f32 = LEFT + 16.0;
@@ -105,15 +106,17 @@ pub struct Frame {
     pub viewport: R,
     pub max_scroll: f32,
     scroll: f32,
+    height: f32,
 }
 
 impl Frame {
-    fn new() -> Self {
+    fn new(height: f32) -> Self {
         Self {
             elements: Vec::with_capacity(150),
-            viewport: R::new(0.0, HEADER, WIDTH, HEIGHT - HEADER - FOOTER),
+            viewport: R::new(0.0, HEADER, WIDTH, height - HEADER - FOOTER),
             max_scroll: 0.0,
             scroll: 0.0,
+            height,
         }
     }
 
@@ -208,10 +211,15 @@ impl Frame {
         self.text(area, R::new(x, y, width, 36.0), text, 12.0, TEXT_2, false);
     }
 
+    #[cfg(test)]
     pub fn build(model: &mut Model) -> Self {
-        let mut frame = Self::new();
+        Self::build_at_height(model, HEIGHT)
+    }
+
+    pub fn build_at_height(model: &mut Model, height: f32) -> Self {
+        let mut frame = Self::new(height);
         frame.header(model);
-        let plan = frame.display(model, frame.viewport.y + 14.0);
+        let plan = frame.display(model, frame.viewport.y + 2.0);
         let opacity = frame.weekly_plan(model, plan);
         let services = frame.opacity(model, opacity);
         let end = frame.services(model, services);
@@ -259,7 +267,7 @@ impl Frame {
                     37.0
                 };
                 let x = anchor.x.clamp(8.0, WIDTH - w - 8.0);
-                let y = if anchor.bottom() + h + 6.0 < HEIGHT - 6.0 {
+                let y = if anchor.bottom() + h + 6.0 < height - 6.0 {
                     anchor.bottom() + 6.0
                 } else {
                     (anchor.y - h - 6.0).max(7.0)
@@ -290,7 +298,7 @@ impl Frame {
         self.text(
             Area::Chrome,
             R::new(20.0, 15.0, 150.0, 16.0),
-            "QuotaPacer",
+            "QUOTAPACER",
             11.0,
             SAFE,
             true,
@@ -305,7 +313,7 @@ impl Frame {
         );
         self.button(
             Area::Chrome,
-            R::new(467.0, 18.0, 34.0, 34.0),
+            R::new(478.0, 15.0, 30.0, 30.0),
             Target::Close,
             "×",
             true,
@@ -317,7 +325,7 @@ impl Frame {
     }
 
     fn footer(&mut self, model: &Model) {
-        let y = HEIGHT - FOOTER;
+        let y = self.height - FOOTER;
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, FOOTER), SURFACE, 0.0);
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, 1.0), HAIRLINE, 0.0);
         self.status(
@@ -327,7 +335,7 @@ impl Frame {
         );
         self.button(
             Area::Chrome,
-            R::new(405.0, y + 13.0, 95.0, 34.0),
+            R::new(405.0, y + 9.0, 95.0, 34.0),
             Target::Save,
             model.text("저장", "Save"),
             model.ready() && model.dirty(),
@@ -443,7 +451,7 @@ impl Frame {
 
     fn weekly_plan(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("주간 사용 계획", "Weekly usage plan");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 332.0), title);
+        self.panel(Area::Body, R::new(LEFT, y, CARD, 440.0), title);
         self.heading(y + 14.0, title);
         self.text(
             Area::Body,
@@ -475,7 +483,7 @@ impl Frame {
             .join(", ");
         let mut allocation = Element::new(
             Area::Body,
-            R::new(INNER, y + 66.0, CARD - 32.0, 8.0),
+            R::new(INNER, y + 66.0, CARD - 32.0, 12.0),
             Visual::Box(TRACK, 4.0),
         );
         allocation.name = format!(
@@ -489,11 +497,16 @@ impl Frame {
             let width = f32::from(share) * (CARD - 32.0) / 1000.0;
             if width >= 1.0 {
                 let fill = match index {
-                    5 | 6 => [0x82, 0xae, 0xf2, 255],
-                    i if i % 2 == 0 => SAFE,
-                    _ => [0x3f, 0xbf, 0x86, 255],
+                    5 | 6 => [0xd6, 0xa1, 0x58, 255],
+                    i if i % 2 == 0 => [0x3f, 0xbf, 0x86, 255],
+                    _ => [0x66, 0xc1, 0x8f, 255],
                 };
-                self.box_at(Area::Body, R::new(x, y + 66.0, width - 1.0, 8.0), fill, 2.0);
+                self.box_at(
+                    Area::Body,
+                    R::new(x, y + 66.0, width - 1.0, 12.0),
+                    fill,
+                    2.0,
+                );
             }
             x += width;
         }
@@ -515,7 +528,7 @@ impl Frame {
         }
         self.box_at(
             Area::Body,
-            R::new(INNER, y + 127.0, CARD - 32.0, 162.0),
+            R::new(INNER, y + 127.0, CARD - 32.0, 263.0),
             SURFACE,
             10.0,
         );
@@ -567,7 +580,7 @@ impl Frame {
             );
             self.slider_at(
                 Area::Body,
-                R::new(x, y + 181.0, 48.0, 65.0),
+                R::new(x, y + 181.0, 48.0, 152.0),
                 Target::Weight(index),
                 &name,
                 description,
@@ -582,7 +595,7 @@ impl Frame {
             );
             self.text(
                 Area::Body,
-                R::new(x + 8.0, y + 249.0, 48.0, 15.0),
+                R::new(x + 8.0, y + 336.0, 48.0, 15.0),
                 short_days[index],
                 11.0,
                 TEXT_1,
@@ -590,7 +603,7 @@ impl Frame {
             );
             self.text(
                 Area::Body,
-                R::new(x + 8.0, y + 265.0, 49.0, 15.0),
+                R::new(x + 8.0, y + 352.0, 49.0, 15.0),
                 share,
                 11.0,
                 SAFE,
@@ -599,22 +612,32 @@ impl Frame {
         }
         let help = if model.weight_message.is_empty() {
             model.text(
-                "최소 한 요일의 사용 강도는 1 이상이어야 합니다.",
-                "At least one day must have an intensity of 1 or higher.",
+                "막대를 움직여 주간 사용 패턴을 만들어보세요.",
+                "Move the bars to shape your weekly usage pattern.",
             )
         } else {
             &model.weight_message
         };
         self.status(
             Area::Body,
-            R::new(INNER, y + 296.0, CARD - 32.0, 30.0),
+            R::new(INNER, y + 370.0, CARD - 32.0, 30.0),
             help,
         );
-        y + 344.0
+        self.describe(
+            Area::Body,
+            INNER,
+            y + 399.0,
+            CARD - 32.0,
+            model.text(
+                "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
+                "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
+            ),
+        );
+        y + 452.0
     }
 
     fn opacity(&mut self, model: &Model, y: f32) -> f32 {
-        let title = model.text("오버레이 불투명도", "Overlay opacity");
+        let title = model.text("오버레이 투명도", "Overlay opacity");
         self.panel(Area::Body, R::new(LEFT, y, CARD, 108.0), title);
         self.heading(y + 14.0, title);
         self.describe(
@@ -623,8 +646,8 @@ impl Frame {
             y + 36.0,
             CARD - 32.0,
             model.text(
-                "오버레이와 팝오버의 불투명도를 조정합니다.",
-                "Adjust the opacity of the overlay and popovers.",
+                "낮을수록 배경이 더 많이 비칩니다. 최소 40%입니다.",
+                "Lower values reveal more of the background. The minimum is 40%.",
             ),
         );
         let opacity = model.draft.overlay_opacity;
@@ -634,7 +657,12 @@ impl Frame {
             R::new(INNER + 8.0, y + 69.0, width, 23.0),
             Target::Opacity,
             title,
-            format!("{opacity}%"),
+            model
+                .text(
+                    &format!("{opacity}% · 낮을수록 더 투명함"),
+                    &format!("{opacity}% · lower is more transparent"),
+                )
+                .into(),
             Slider {
                 min: 40.0,
                 max: 100.0,
@@ -667,7 +695,7 @@ impl Frame {
     fn close_dialog(&mut self, model: &Model) {
         self.box_at(
             Area::Modal,
-            R::new(0.0, 0.0, WIDTH, HEIGHT),
+            R::new(0.0, 0.0, WIDTH, self.height),
             [0, 0, 0, 156],
             0.0,
         );
@@ -676,19 +704,24 @@ impl Frame {
             "저장하지 않으면 오버레이 미리보기를 포함한 변경사항이 사라집니다.",
             "Unsaved changes, including the overlay preview, will be lost.",
         );
-        self.panel(Area::Modal, R::new(62.0, 252.0, 396.0, 156.0), title);
+        let center = self.height / 2.0;
+        self.panel(
+            Area::Modal,
+            R::new(62.0, center - 78.0, 396.0, 156.0),
+            title,
+        );
         let dialog = self.elements.last_mut().unwrap();
         dialog.role = Some(Role::AlertDialog);
         dialog.description = description.into();
         self.text(
             Area::Modal,
-            R::new(80.0, 270.0, 360.0, 24.0),
+            R::new(80.0, center - 60.0, 360.0, 24.0),
             title,
             16.0,
             TEXT_1,
             true,
         );
-        self.describe(Area::Modal, 80.0, 302.0, 360.0, description);
+        self.describe(Area::Modal, 80.0, center - 28.0, 360.0, description);
         for (offset, width, target, label, style) in [
             (
                 0.0,
@@ -714,7 +747,7 @@ impl Frame {
         ] {
             self.button(
                 Area::Modal,
-                R::new(80.0 + offset, 353.0, width, 34.0),
+                R::new(80.0 + offset, center + 23.0, width, 34.0),
                 target,
                 label,
                 !model.saving,
@@ -809,7 +842,7 @@ impl Frame {
     pub fn tree(&self, model: &Model, scale: f32) -> A11yTreeSnapshot {
         let mut root = Node::new(Role::Window);
         root.set_label(model.text("QuotaPacer 설정", "QuotaPacer Settings"));
-        root.set_bounds(bounds(R::new(0.0, 0.0, WIDTH, HEIGHT), scale));
+        root.set_bounds(bounds(R::new(0.0, 0.0, WIDTH, self.height), scale));
         let mut scroll = Node::new(Role::ScrollView);
         scroll.set_label(model.text("설정", "Settings"));
         scroll.set_bounds(bounds(self.viewport, scale));
@@ -890,6 +923,7 @@ impl Frame {
                 }
                 if *target == Target::Language {
                     node.set_expanded(model.list.is_some());
+                    node.set_has_popup(HasPopup::Listbox);
                     node.set_value(entry.text.as_str());
                     if entry.enabled {
                         node.add_action(if model.list.is_some() {
@@ -969,7 +1003,7 @@ impl Frame {
 
     pub fn paint(&self, model: &Model, painter: &mut OverlayPainter, scale: f32) -> Pixmap {
         let width = (WIDTH * scale).round() as u32;
-        let height = (HEIGHT * scale).round() as u32;
+        let height = (self.height * scale).round() as u32;
         let mut canvas = painter.ensure_pixmap(width, height);
         canvas.fill(color(SURFACE));
         // Paint body first, then cover its top and bottom with opaque chrome.
@@ -1066,28 +1100,56 @@ impl Frame {
                     8.0,
                     scale,
                 );
-                let display = match target {
-                    Some(Target::Language) => format!(
-                        "{}  {}",
-                        entry.text,
-                        if model.list.is_some() { "⌃" } else { "⌄" }
-                    ),
-                    Some(Target::Option(_)) if entry.selected == Some(true) => {
-                        format!("{}  ✓", entry.text)
-                    }
-                    _ => entry.text.clone(),
-                };
-                let size = if matches!(style, Button::Close) {
-                    22.0
-                } else {
-                    12.0
-                };
+                let display = entry.text.as_str();
+                if matches!(style, Button::Close) {
+                    let x = rect.x + rect.w / 2.0;
+                    let y = rect.y + rect.h / 2.0;
+                    draw_mark(
+                        canvas,
+                        &[
+                            [(x - 4.0, y - 4.0), (x + 4.0, y + 4.0)],
+                            [(x - 4.0, y + 4.0), (x + 4.0, y - 4.0)],
+                        ],
+                        ink,
+                        scale,
+                    );
+                    painter_focus(painter, canvas, rect, scale, focused);
+                    return;
+                }
+                if target == Some(&Target::Language) {
+                    let x = rect.right() - 17.0;
+                    let y = rect.y + rect.h / 2.0;
+                    let sign = if model.list.is_some() { -1.0 } else { 1.0 };
+                    draw_mark(
+                        canvas,
+                        &[
+                            [(x - 4.0, y - sign * 2.0), (x, y + sign * 2.0)],
+                            [(x, y + sign * 2.0), (x + 4.0, y - sign * 2.0)],
+                        ],
+                        ink,
+                        scale,
+                    );
+                }
+                if matches!(target, Some(Target::Option(_))) && entry.selected == Some(true) {
+                    let x = rect.right() - 13.0;
+                    let y = rect.y + rect.h / 2.0;
+                    draw_mark(
+                        canvas,
+                        &[
+                            [(x - 5.0, y), (x - 2.0, y + 3.0)],
+                            [(x - 2.0, y + 3.0), (x + 4.0, y - 4.0)],
+                        ],
+                        SAFE,
+                        scale,
+                    );
+                }
+                let size = 12.0;
                 let width = painter
-                    .measure_text_width(&display, size, Weight::SEMIBOLD, scale)
+                    .measure_text_width(display, size, Weight::SEMIBOLD, scale)
                     .min(rect.w - 10.0);
                 painter.draw_text_clipped(
                     canvas,
-                    &display,
+                    display,
                     rect.x + (rect.w - width) / 2.0,
                     rect.y + (rect.h - size * 1.25) / 2.0,
                     size,
@@ -1189,6 +1251,33 @@ fn painter_focus(
 ) {
     if focused {
         painter.draw_focus_ring(canvas, rect, 8.0, Transform::from_scale(scale, scale));
+    }
+}
+
+fn draw_mark(canvas: &mut Pixmap, lines: &[[(f32, f32); 2]], ink: [u8; 4], scale: f32) {
+    use tiny_skia::{LineCap, PathBuilder, Stroke};
+    let mut path = PathBuilder::new();
+    for [(x0, y0), (x1, y1)] in lines {
+        path.move_to(*x0, *y0);
+        path.line_to(*x1, *y1);
+    }
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(color(ink));
+    if let Some(path) = path.finish() {
+        canvas.stroke_path(
+            &path,
+            &paint,
+            &Stroke {
+                width: 1.65,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            },
+            Transform::from_scale(scale, scale),
+            None,
+        );
     }
 }
 

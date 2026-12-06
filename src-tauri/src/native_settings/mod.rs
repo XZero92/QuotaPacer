@@ -2,6 +2,8 @@
 mod details;
 mod model;
 mod platform;
+#[cfg(test)]
+mod tests;
 mod view;
 
 pub(crate) use model::Target;
@@ -38,6 +40,7 @@ struct Host {
     painter: OverlayPainter,
     platform: Platform,
     scale: f32,
+    height: f32,
     opacity_job: bool,
     pending_opacity: Option<(u64, u64, u8)>,
     tooltip_job: bool,
@@ -47,7 +50,7 @@ struct Host {
 
 impl Host {
     fn render(&mut self) {
-        self.frame = Frame::build(&mut self.model);
+        self.frame = Frame::build_at_height(&mut self.model, self.height);
         let pixmap = self.frame.paint(&self.model, &mut self.painter, self.scale);
         if let Err(error) = self.platform.present(&pixmap, self.scale) {
             eprintln!("[QuotaPacer] settings presentation failed: {error}");
@@ -111,8 +114,8 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         .background_color(SETTINGS_SURFACE)
         .build()
         .map_err(|error| error.to_string())?;
-    position(&window, app);
-    let platform = match Platform::attach(&window, generation, title) {
+    let height = position(&window, app);
+    let platform = match Platform::attach(&window, generation, title, height) {
         Ok(platform) => platform,
         Err(error) => {
             let _ = window.destroy();
@@ -120,7 +123,7 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         }
     };
     install_events(&window, generation);
-    let frame = Frame::build(&mut model);
+    let frame = Frame::build_at_height(&mut model, height);
     let scale = platform.scale(&window);
     let resources = app.path().resource_dir().ok();
     let mut host = Host {
@@ -131,6 +134,7 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         painter: OverlayPainter::new(resources.as_deref()),
         platform,
         scale,
+        height,
         opacity_job: false,
         pending_opacity: None,
         tooltip_job: false,
@@ -145,6 +149,10 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         .settings_window
         .lock()
         .map(|mut c| {
+            let late_section = c.take_section().as_deref().and_then(Section::parse);
+            if let Some(late_section) = late_section {
+                with_host(generation, |host| host.model.section = Some(late_section));
+            }
             if c.on_build_finished(generation, true, exiting)
                 == SettingsBuildAction::DestroyImmediately
             {
@@ -155,7 +163,14 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         })
         .unwrap_or(SettingsReadyAction::Destroy { generation });
     match ready {
-        SettingsReadyAction::ShowAndFocus => reveal(&window, generation),
+        SettingsReadyAction::ShowAndFocus => {
+            with_host(generation, |host| {
+                if host.model.section.is_some() {
+                    host.render();
+                }
+            });
+            reveal(&window, generation);
+        }
         SettingsReadyAction::Destroy { .. } => {
             let _ = window.destroy();
             return Ok(());
@@ -204,7 +219,7 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn position(window: &Window, app: &AppHandle) {
+fn position(window: &Window, app: &AppHandle) -> f32 {
     let overlay = app
         .try_state::<Arc<crate::native_overlay::NativeOverlayController>>()
         .and_then(|ctrl| ctrl.main_window_rect());
@@ -213,15 +228,18 @@ fn position(window: &Window, app: &AppHandle) {
         .and_then(|(_, _, monitor)| monitor.clone())
         .or_else(|| window.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else {
-        return;
+        return HEIGHT;
     };
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
+    let height = (HEIGHT as f64)
+        .min(work.size.height as f64 / scale)
+        .max(300.0);
     let size = PhysicalSize::new(
         (f64::from(WIDTH) * scale).round() as u32,
-        (f64::from(HEIGHT) * scale).round() as u32,
+        (height * scale).round() as u32,
     );
-    let _ = window.set_size(LogicalSize::new(f64::from(WIDTH), f64::from(HEIGHT)));
+    let _ = window.set_size(LogicalSize::new(f64::from(WIDTH), height));
     let _ = window.set_position(settings_window_position_beside_overlay(
         overlay.map(|(position, size, _)| (position, size)),
         work.position,
@@ -229,6 +247,7 @@ fn position(window: &Window, app: &AppHandle) {
         size,
         (SETTINGS_WINDOW_GAP * scale).round() as i32,
     ));
+    height as f32
 }
 
 fn reveal(window: &Window, generation: u64) {

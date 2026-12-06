@@ -174,6 +174,12 @@ impl ControlNodeIds {
         let stable_id = |id| remapped.get(&id).copied().unwrap_or(id);
         for (id, node) in &mut snapshot.tree.nodes {
             *id = stable_id(*id);
+            if let Some(active) = node
+                .active_descendant()
+                .filter(|id| remapped.contains_key(id))
+            {
+                node.set_active_descendant(stable_id(active));
+            }
             if node.children().iter().any(|id| remapped.contains_key(id)) {
                 node.set_children(
                     node.children()

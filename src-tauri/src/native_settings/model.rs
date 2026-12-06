@@ -251,6 +251,23 @@ impl Model {
 
     pub fn set_session(&mut self, session: SettingsSession) {
         self.draft = session.settings.clone();
+        let recovered = self.draft.pace_settings.validate().is_err();
+        if recovered {
+            self.draft.pace_settings.weekday_weights = PRESETS[0];
+        }
+        self.weight_message = if recovered {
+            self.text(
+                "잘못된 요일별 강도 초안을 균등 배분으로 복구했습니다.",
+                "Invalid daily intensity values were restored to an even distribution.",
+            )
+        } else {
+            self.text(
+                "막대를 움직여 주간 사용 패턴을 만들어보세요.",
+                "Move the bars to shape your weekly usage pattern.",
+            )
+        }
+        .into();
+        self.opacity_tooltip_until = None;
         self.launch = session.launch_at_login;
         self.discovery = session.provider_discovery.clone();
         self.inspected_versions.clear();
@@ -377,7 +394,12 @@ impl Model {
                 if language != self.draft.language {
                     self.draft.language = language;
                     self.message.clear();
-                    self.weight_message.clear();
+                    self.weight_message = self
+                        .text(
+                            "막대를 움직여 주간 사용 패턴을 만들어보세요.",
+                            "Move the bars to shape your weekly usage pattern.",
+                        )
+                        .into();
                     self.language_revision += 1;
                     return self
                         .session()
@@ -443,7 +465,8 @@ impl Model {
                     } else {
                         entry.hidden_scopes.push(scope.clone());
                     }
-                    super::details::sort_scopes(&mut entry.hidden_scopes);
+                    entry.hidden_scopes =
+                        crate::settings::normalize_hidden_scopes(&entry.hidden_scopes);
                 }
                 self.message.clear();
             }

@@ -1,4 +1,6 @@
-use super::{action, input, with_host, HEIGHT, WIDTH};
+#[cfg(windows)]
+use super::HEIGHT;
+use super::{action, input, with_host, WIDTH};
 use crate::native_overlay::a11y::A11yTreeSnapshot;
 use crate::native_overlay::layout::{CursorKind, WindowInputEvent};
 use std::{path::PathBuf, sync::Arc};
@@ -43,7 +45,12 @@ mod imp {
     }
 
     impl Platform {
-        pub fn attach(window: &Window, generation: u64, title: &str) -> Result<Self, String> {
+        pub fn attach(
+            window: &Window,
+            generation: u64,
+            title: &str,
+            height: f32,
+        ) -> Result<Self, String> {
             let hwnd = extract_hwnd(window)?;
             let scale = window.scale_factor().unwrap_or(1.0);
             configure_layered_styles(hwnd, false, false);
@@ -52,7 +59,7 @@ mod imp {
                 hwnd,
                 title,
                 f64::from(WIDTH) * scale,
-                f64::from(HEIGHT) * scale,
+                f64::from(height) * scale,
                 Arc::new(move |request, control, data| {
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || {
@@ -61,21 +68,33 @@ mod imp {
                 }),
             );
             let app = window.app_handle().clone();
+            let win = window.clone();
             install_input_subclass(
                 hwnd,
                 0x5150_0003,
                 Box::new(move |event| {
                     if let WindowInputEvent::DpiChanged { dpi, x, y } = event {
                         let scale = f32::from(dpi) / 96.0;
+                        let height = win
+                            .monitor_from_point(x.into(), y.into())
+                            .ok()
+                            .flatten()
+                            .map(|monitor| {
+                                HEIGHT
+                                    .min(monitor.work_area().size.height as f32 / scale)
+                                    .max(300.0)
+                            })
+                            .unwrap_or(HEIGHT);
                         set_window_pos_rect(
                             hwnd,
                             x,
                             y,
                             (WIDTH * scale).round() as i32,
-                            (HEIGHT * scale).round() as i32,
+                            (height * scale).round() as i32,
                         );
                         with_host(generation, |host| {
                             host.scale = scale;
+                            host.height = height;
                             host.render();
                         });
                         return CursorKind::Arrow;
@@ -144,12 +163,17 @@ mod imp {
     }
 
     impl Platform {
-        pub fn attach(window: &Window, generation: u64, title: &str) -> Result<Self, String> {
+        pub fn attach(
+            window: &Window,
+            generation: u64,
+            title: &str,
+            height: f32,
+        ) -> Result<Self, String> {
             let gtk_window = window.gtk_window().map_err(|error| error.to_string())?;
             let vbox = window.default_vbox().map_err(|error| error.to_string())?;
             let presenter = CairoPresenter::new();
             let drawing = presenter.widget();
-            drawing.set_size_request(WIDTH as i32, HEIGHT as i32);
+            drawing.set_size_request(WIDTH as i32, height.round() as i32);
             vbox.pack_start(drawing, true, true, 0);
             drawing.show();
 
