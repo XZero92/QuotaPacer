@@ -22,12 +22,45 @@ use crate::usage::{ConnectionState, ExtraUsageStatus, LargeRowKind, ProviderId};
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use svgtypes::{PathParser, PathSegment};
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint,
     Path as SkiaPath, PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
 };
+
+/// U+2060 WORD JOINER: forbids a line break on either side and is never drawn.
+const WORD_JOINER: char = '\u{2060}';
+
+fn is_hangul(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF
+    )
+}
+
+/// Unicode line breaking allows a break between any two Hangul syllables, so
+/// Korean would wrap mid-word ("보냅|니다"). Gluing each Hangul letter to its
+/// non-space neighbours leaves spaces as the only break points inside Korean
+/// words, matching the WebView. Text without Hangul is returned unchanged.
+fn keep_hangul_words_together(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_hangul) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 2);
+    let mut previous: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = previous {
+            if !p.is_whitespace() && !c.is_whitespace() && (is_hangul(p) || is_hangul(c)) {
+                out.push(WORD_JOINER);
+            }
+        }
+        out.push(c);
+        previous = Some(c);
+    }
+    Cow::Owned(out)
+}
 
 // Design tokens from `src/base.css`
 pub const SURFACE: [u8; 4] = [0x12, 0x14, 0x19, 255];
@@ -4655,8 +4688,10 @@ impl OverlayPainter {
         self.paint_glyphs(pixmap, &buffer, x_logical, y_logical, rgba, scale)
     }
 
-    /// Draws a block of shaped text in a logical rectangle, breaking long paths
-    /// at glyph boundaries when they have no whitespace.
+    /// Draws a block of shaped text in a logical rectangle. Lines break at
+    /// spaces, Korean words stay whole (CSS `word-break: keep-all`, as in the
+    /// WebView), and a single word wider than the box — such as a long path —
+    /// still breaks at glyph boundaries.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text_wrapped(
         &mut self,
@@ -4672,6 +4707,29 @@ impl OverlayPainter {
         max_height: f32,
         scale: f32,
     ) {
+        let buffer = self.layout_wrapped(
+            text,
+            size,
+            line_height,
+            weight,
+            max_width,
+            max_height,
+            scale,
+        );
+        self.paint_glyphs(pixmap, &buffer, x, y, rgba, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_wrapped(
+        &mut self,
+        text: &str,
+        size: f32,
+        line_height: f32,
+        weight: Weight,
+        max_width: f32,
+        max_height: f32,
+        scale: f32,
+    ) -> Buffer {
         let mut buffer = Buffer::new(
             &mut self.font_system,
             Metrics::new(size * scale, line_height * scale),
@@ -4685,9 +4743,10 @@ impl OverlayPainter {
         let attrs = Attrs::new()
             .family(Family::Name(&self.family_name))
             .weight(weight);
-        buffer.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        let text = keep_hangul_words_together(text);
+        buffer.set_text(&mut self.font_system, &text, attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.font_system, false);
-        self.paint_glyphs(pixmap, &buffer, x, y, rgba, scale);
+        buffer
     }
 
     fn paint_glyphs(
@@ -5164,6 +5223,69 @@ mod tests {
         saved_display_providers: Vec<ProviderId>,
         #[serde(default)]
         configured_cli_providers: Vec<ProviderId>,
+    }
+
+    fn wrapped_lines(painter: &mut OverlayPainter, text: &str, max_width: f32) -> Vec<String> {
+        let buffer =
+            painter.layout_wrapped(text, 12.0, 16.0, Weight::SEMIBOLD, max_width, 400.0, 1.0);
+        buffer
+            .layout_runs()
+            .map(|run| {
+                let start = run.glyphs.first().map_or(0, |glyph| glyph.start);
+                let end = run.glyphs.last().map_or(0, |glyph| glyph.end);
+                run.text[start..end]
+                    .chars()
+                    .filter(|c| *c != WORD_JOINER)
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            })
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn korean_wraps_between_words_like_keep_all() {
+        let mut painter = OverlayPainter::new(None);
+        for (text, width) in [
+            (
+                "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+                380.0,
+            ),
+            (
+                "최근 사용률 이력과 알림 중복 방지 상태를 최대 25시간 보존합니다. 계정 정보는 저장하지 않습니다.",
+                290.0,
+            ),
+        ] {
+            let lines = wrapped_lines(&mut painter, text, width);
+            assert!(lines.len() > 1, "expected wrapping for {text:?}");
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let rejoined = lines.join(" ");
+            assert_eq!(
+                rejoined.split_whitespace().collect::<Vec<_>>(),
+                words,
+                "a line broke inside a word: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_joiners_do_not_change_single_line_width_or_long_path_breaking() {
+        let mut painter = OverlayPainter::new(None);
+        assert_eq!(
+            keep_hangul_words_together("Codex CLI path"),
+            "Codex CLI path"
+        );
+        let korean = "API에만 보냅니다.";
+        let joined = keep_hangul_words_together(korean);
+        assert!(joined.contains(WORD_JOINER));
+        let plain = painter.measure_text_width(korean, 12.0, Weight::SEMIBOLD, 1.0);
+        let glued = painter.measure_text_width(&joined, 12.0, Weight::SEMIBOLD, 1.0);
+        assert!((plain - glued).abs() < 0.01, "{plain} vs {glued}");
+        let path = "자동 탐지 (/home/user/.local/share/very/long/directory/name/bin/claude)";
+        let lines = wrapped_lines(&mut painter, path, 160.0);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| !line.is_empty()));
     }
 
     #[test]
