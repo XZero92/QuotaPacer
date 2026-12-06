@@ -9,6 +9,7 @@ mod statusline;
 mod usage;
 mod usage_service;
 
+#[cfg(windows)]
 const OVERLAY_RENDERER_ENV_VAR: &str = "QUOTAPACER_OVERLAY_RENDERER";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +92,7 @@ struct AppState {
     top_anchor_until: Mutex<Option<Instant>>,
     /// Lazy settings window lifecycle, race coordination, and pending deep-link section.
     settings_window: Mutex<SettingsWindowController>,
+    #[cfg(windows)]
     renderer_kind: OverlayRendererKind,
     exiting: AtomicBool,
 }
@@ -1524,6 +1526,24 @@ fn close_lane_popover(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let renderer_kind = resolve_overlay_renderer();
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if renderer_kind == OverlayRendererKind::NativeWindows {
+            let main = context
+                .config_mut()
+                .app
+                .windows
+                .iter_mut()
+                .find(|window| window.label == "main")
+                .expect("main overlay window configuration");
+            main.create = false;
+        }
+        context
+    };
+
     tauri::Builder::default()
         .plugin(AutostartBuilder::new().app_name("QuotaPacer").build())
         .plugin(tauri_plugin_single_instance::init(
@@ -1534,7 +1554,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
-        .setup(|app| {
+        .setup(move |app| {
             let config_dir = app.path().app_config_dir()?;
             let config_path = config_dir.join("settings.json");
             let settings = SettingsStore::load(config_path);
@@ -1570,8 +1590,8 @@ pub fn run() {
                 statusline.clone(),
                 config_dir,
             );
-            let renderer_kind = resolve_overlay_renderer();
             let initial_usage = usage.state();
+            #[cfg(windows)]
             let initial_pace = pace.state();
             app.manage(AppState {
                 usage,
@@ -1581,6 +1601,7 @@ pub fn run() {
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
                 settings_window: Mutex::new(SettingsWindowController::default()),
+                #[cfg(windows)]
                 renderer_kind,
                 exiting: AtomicBool::new(false),
             });
@@ -1608,19 +1629,7 @@ pub fn run() {
                     app.manage(controller);
                 }
                 OverlayRendererKind::WebView => {
-                    let _ = initial_pace;
-                    let main_window = app.get_webview_window("main").or_else(|| {
-                        let config = app
-                            .config()
-                            .app
-                            .windows
-                            .iter()
-                            .find(|window| window.label == "main")?;
-                        WebviewWindowBuilder::from_config(app, config)
-                            .and_then(|builder| builder.build())
-                            .ok()
-                    });
-                    if let Some(window) = main_window {
+                    if let Some(window) = app.get_webview_window("main") {
                         let max_work_area_height =
                             window.current_monitor().ok().flatten().map(|monitor| {
                                 monitor.work_area().size.height as f64 / monitor.scale_factor()
@@ -1701,7 +1710,7 @@ pub fn run() {
             show_overlay_context_menu,
             set_overlay_layout
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running QuotaPacer");
 }
 

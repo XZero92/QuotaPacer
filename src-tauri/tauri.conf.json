@@ -15,7 +15,6 @@
       {
         "label": "main",
         "title": "QuotaPacer",
-        "create": false,
         "width": 300,
         "height": 72,
         "minWidth": 98,
