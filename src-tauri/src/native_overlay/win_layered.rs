@@ -5,8 +5,10 @@
 #![allow(dead_code)]
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
+use std::rc::Rc;
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -381,8 +383,9 @@ pub fn pick_file_dialog(owner_hwnd: isize, title: &str) -> Option<std::path::Pat
 }
 
 struct SubclassState {
-    tracking: bool,
-    cursor: CursorKind,
+    tracking: Cell<bool>,
+    cursor: Cell<CursorKind>,
+    destroyed: Cell<bool>,
     callback: InputCallback,
 }
 
@@ -391,15 +394,17 @@ pub fn install_input_subclass(
     uid: usize,
     callback: InputCallback,
 ) -> Result<(), &'static str> {
-    let state = Box::new(SubclassState {
-        tracking: false,
-        cursor: CursorKind::Arrow,
+    let state = Rc::new(SubclassState {
+        tracking: Cell::new(false),
+        cursor: Cell::new(CursorKind::Arrow),
+        destroyed: Cell::new(false),
         callback,
     });
-    let ptr = Box::into_raw(state) as usize;
-    let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), uid, ptr) };
+    // The owning UI thread transfers one reference to the subclass until WM_NCDESTROY.
+    let ptr = Rc::into_raw(state);
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), uid, ptr as usize) };
     if ok == 0 {
-        unsafe { drop(Box::from_raw(ptr as *mut SubclassState)) };
+        unsafe { drop(Rc::from_raw(ptr)) };
         return Err("SetWindowSubclass failed");
     }
     Ok(())
@@ -420,17 +425,22 @@ unsafe extern "system" fn subclass_proc(
     if ref_data == 0 {
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
+    let ptr = ref_data as *const SubclassState;
     if msg == WM_NCDESTROY {
+        let state = Rc::from_raw(ptr);
+        state.destroyed.set(true);
         let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), uid);
-        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
-        drop(Box::from_raw(ref_data as *mut SubclassState));
-        return result;
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
 
-    let state = &mut *(ref_data as *mut SubclassState);
+    // A callback can synchronously dispatch another message or destroy the HWND.
+    // Keep an independent reference and share state without an exclusive borrow.
+    Rc::increment_strong_count(ptr);
+    let state = Rc::from_raw(ptr);
+    let dispatch = |event| state.cursor.set((state.callback)(event));
     match msg {
         WM_MOUSEMOVE => {
-            if !state.tracking {
+            if !state.tracking.get() {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -438,20 +448,20 @@ unsafe extern "system" fn subclass_proc(
                     dwHoverTime: 0,
                 };
                 TrackMouseEvent(&mut tme);
-                state.tracking = true;
+                state.tracking.set(true);
             }
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-            state.cursor = (state.callback)(WindowInputEvent::Hover { x, y });
+            dispatch(WindowInputEvent::Hover { x, y });
         }
         WM_MOUSELEAVE => {
-            state.tracking = false;
-            state.cursor = (state.callback)(WindowInputEvent::Leave);
+            state.tracking.set(false);
+            dispatch(WindowInputEvent::Leave);
         }
         WM_SETCURSOR => {
             if (lparam & 0xffff) == 1 {
                 // HTCLIENT
-                let id = match state.cursor {
+                let id = match state.cursor.get() {
                     CursorKind::Arrow => IDC_ARROW,
                     CursorKind::Hand => IDC_HAND,
                     CursorKind::NotAllowed => IDC_NO,
@@ -464,21 +474,21 @@ unsafe extern "system" fn subclass_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-            state.cursor = (state.callback)(WindowInputEvent::LeftDown { x, y });
+            dispatch(WindowInputEvent::LeftDown { x, y });
         }
         WM_LBUTTONUP => {
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-            state.cursor = (state.callback)(WindowInputEvent::LeftUp { x, y });
+            dispatch(WindowInputEvent::LeftUp { x, y });
         }
         WM_RBUTTONUP => {
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
-            state.cursor = (state.callback)(WindowInputEvent::RightUp { x, y });
+            dispatch(WindowInputEvent::RightUp { x, y });
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16;
-            state.cursor = (state.callback)(WindowInputEvent::Wheel { delta });
+            dispatch(WindowInputEvent::Wheel { delta });
         }
         WM_KEYDOWN => {
             let vk = wparam as u16;
@@ -498,18 +508,18 @@ unsafe extern "system" fn subclass_proc(
                 _ => None,
             };
             if let Some(ev) = key {
-                state.cursor = (state.callback)(WindowInputEvent::Key(ev));
+                dispatch(WindowInputEvent::Key(ev));
                 return 0;
             }
         }
         WM_EXITSIZEMOVE => {
             let (x, y, _, _) = get_window_rect(hwnd);
-            state.cursor = (state.callback)(WindowInputEvent::DragEnded { x, y });
+            dispatch(WindowInputEvent::DragEnded { x, y });
         }
         WM_DPICHANGED => {
             let dpi = (wparam & 0xffff) as u16;
             let rect = *(lparam as *const RECT);
-            state.cursor = (state.callback)(WindowInputEvent::DpiChanged {
+            dispatch(WindowInputEvent::DpiChanged {
                 dpi,
                 x: rect.left,
                 y: rect.top,
@@ -518,5 +528,71 @@ unsafe extern "system" fn subclass_proc(
         }
         _ => {}
     }
+    if state.destroyed.get() {
+        return 0;
+    }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SendMessageW,
+    };
+
+    #[test]
+    fn subclass_keeps_callback_alive_through_nested_destruction() {
+        let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        // A hidden built-in window owned by the test thread suffices for synchronous dispatch.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                0,
+                0,
+                0,
+                ptr::null(),
+            )
+        };
+        assert_ne!(hwnd, 0);
+
+        let phase = Arc::new(AtomicU8::new(0));
+        let callback_phase = Arc::clone(&phase);
+        install_input_subclass(
+            hwnd,
+            MAIN_SUBCLASS_UID,
+            Box::new(move |event| {
+                match event {
+                    WindowInputEvent::LeftDown { .. } => {
+                        unsafe { SendMessageW(hwnd, WM_KEYDOWN, VK_SPACE.into(), 0) };
+                        if callback_phase.load(Ordering::Relaxed) == 1 {
+                            callback_phase.store(2, Ordering::Relaxed);
+                        }
+                    }
+                    WindowInputEvent::Key(KeyEvent::Space) => {
+                        let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
+                        callback_phase.store(u8::from(destroyed), Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+                CursorKind::Arrow
+            }),
+        )
+        .unwrap();
+        unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, 0, 0) };
+
+        assert_eq!(phase.load(Ordering::Relaxed), 2);
+        assert_eq!(Arc::strong_count(&phase), 1);
+    }
 }
