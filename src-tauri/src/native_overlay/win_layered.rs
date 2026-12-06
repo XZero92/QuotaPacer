@@ -9,6 +9,8 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -29,11 +31,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, LoadCursorW, SetCursor, SetWindowLongPtrW,
-    SetWindowPos, UpdateLayeredWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, IDC_NO, IDC_WAIT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA,
-    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCDESTROY, WM_RBUTTONUP, WM_SETCURSOR, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SetWindowPos, UpdateLayeredWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_NO, IDC_WAIT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, ULW_ALPHA, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONUP,
+    WM_SETCURSOR, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 /// Single toggle controlling whether the main overlay window is hidden from Alt-Tab.
@@ -382,10 +385,43 @@ pub fn pick_file_dialog(owner_hwnd: isize, title: &str) -> Option<std::path::Pat
     Some(std::path::PathBuf::from(path))
 }
 
+/// Packs non-negative physical shadow insets `(left, top, right, bottom)` into a single `u64`
+/// for lock-free access inside `WM_NCHITTEST`.
+pub fn pack_hit_insets(left: i32, top: i32, right: i32, bottom: i32) -> u64 {
+    let l = left.clamp(0, u16::MAX as i32) as u64;
+    let t = top.clamp(0, u16::MAX as i32) as u64;
+    let r = right.clamp(0, u16::MAX as i32) as u64;
+    let b = bottom.clamp(0, u16::MAX as i32) as u64;
+    l | (t << 16) | (r << 32) | (b << 48)
+}
+
+pub fn unpack_hit_insets(packed: u64) -> (i32, i32, i32, i32) {
+    (
+        (packed & 0xffff) as i32,
+        ((packed >> 16) & 0xffff) as i32,
+        ((packed >> 32) & 0xffff) as i32,
+        ((packed >> 48) & 0xffff) as i32,
+    )
+}
+
+/// Returns `true` when window-local `(x, y)` lies inside the inner interactive card bounds
+/// after excluding the outer shadow margins `(left, top, right, bottom)`.
+pub fn hit_test_insets(
+    client_x: i32,
+    client_y: i32,
+    win_w: i32,
+    win_h: i32,
+    insets: (i32, i32, i32, i32),
+) -> bool {
+    let (left, top, right, bottom) = insets;
+    client_x >= left && client_x < win_w - right && client_y >= top && client_y < win_h - bottom
+}
+
 struct SubclassState {
     tracking: Cell<bool>,
     cursor: Cell<CursorKind>,
     destroyed: Cell<bool>,
+    hit_insets: Option<Arc<AtomicU64>>,
     callback: InputCallback,
 }
 
@@ -394,10 +430,20 @@ pub fn install_input_subclass(
     uid: usize,
     callback: InputCallback,
 ) -> Result<(), &'static str> {
+    install_input_subclass_with_insets(hwnd, uid, None, callback)
+}
+
+pub fn install_input_subclass_with_insets(
+    hwnd: isize,
+    uid: usize,
+    hit_insets: Option<Arc<AtomicU64>>,
+    callback: InputCallback,
+) -> Result<(), &'static str> {
     let state = Rc::new(SubclassState {
         tracking: Cell::new(false),
         cursor: Cell::new(CursorKind::Arrow),
         destroyed: Cell::new(false),
+        hit_insets,
         callback,
     });
     // The owning UI thread transfers one reference to the subclass until WM_NCDESTROY.
@@ -439,6 +485,20 @@ unsafe extern "system" fn subclass_proc(
     let state = Rc::from_raw(ptr);
     let dispatch = |event| state.cursor.set((state.callback)(event));
     match msg {
+        WM_NCHITTEST => {
+            if let Some(ref packed) = state.hit_insets {
+                let insets = unpack_hit_insets(packed.load(Ordering::Relaxed));
+                if insets != (0, 0, 0, 0) {
+                    let sx = (lparam & 0xffff) as i16 as i32;
+                    let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
+                    let (wx, wy, ww, wh) = get_window_rect(hwnd);
+                    if !hit_test_insets(sx - wx, sy - wy, ww, wh, insets) {
+                        return HTTRANSPARENT as LRESULT;
+                    }
+                    return HTCLIENT as LRESULT;
+                }
+            }
+        }
         WM_MOUSEMOVE => {
             if !state.tracking.get() {
                 let mut tme = TRACKMOUSEEVENT {
@@ -537,10 +597,7 @@ unsafe extern "system" fn subclass_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        atomic::{AtomicU8, Ordering},
-        Arc,
-    };
+    use std::sync::atomic::AtomicU8;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, SendMessageW,
     };
@@ -594,5 +651,29 @@ mod tests {
 
         assert_eq!(phase.load(Ordering::Relaxed), 2);
         assert_eq!(Arc::strong_count(&phase), 1);
+    }
+
+    #[test]
+    fn hit_insets_pack_unpack_and_exclude_outer_shadow_margins() {
+        let packed = pack_hit_insets(16, 10, 16, 24);
+        assert_eq!(unpack_hit_insets(packed), (16, 10, 16, 24));
+
+        // 344×174 card + (16, 10, 16, 24) shadow => 376×208 outer window
+        let w = 376;
+        let h = 208;
+        let insets = (16, 10, 16, 24);
+
+        // Card corners & interior => inside (HTCLIENT)
+        assert!(hit_test_insets(16, 10, w, h, insets));
+        assert!(hit_test_insets(359, 183, w, h, insets));
+        assert!(hit_test_insets(180, 100, w, h, insets));
+
+        // All 4 shadow margins => outside (HTTRANSPARENT)
+        assert!(!hit_test_insets(15, 100, w, h, insets)); // left shadow
+        assert!(!hit_test_insets(360, 100, w, h, insets)); // right shadow
+        assert!(!hit_test_insets(180, 9, w, h, insets)); // top shadow
+        assert!(!hit_test_insets(180, 184, w, h, insets)); // bottom shadow
+        assert!(!hit_test_insets(0, 0, w, h, insets)); // top-left corner
+        assert!(!hit_test_insets(375, 207, w, h, insets)); // bottom-right corner
     }
 }

@@ -12,15 +12,19 @@ use crate::lane_popover::{
 };
 use crate::native_overlay::a11y::{build_popover_a11y_tree, WindowA11y};
 use crate::native_overlay::layout::{ControlId, OverlayHitMap};
-use crate::native_overlay::painter::{OverlayPainter, PopoverInteraction};
+use crate::native_overlay::painter::{
+    popover_shadow_insets_px, OverlayPainter, PopoverInteraction, POPOVER_SHADOW_BOTTOM,
+    POPOVER_SHADOW_LEFT, POPOVER_SHADOW_RIGHT, POPOVER_SHADOW_TOP,
+};
 use crate::native_overlay::win_layered::{
-    configure_layered_styles, extract_hwnd, install_input_subclass, set_window_owner,
-    set_window_topmost_rect, CursorKind, KeyEvent, LayeredPresenter, WindowInputEvent,
-    POPOVER_SUBCLASS_UID,
+    configure_layered_styles, extract_hwnd, install_input_subclass_with_insets, pack_hit_insets,
+    set_window_owner, set_window_topmost_rect, CursorKind, KeyEvent, LayeredPresenter,
+    WindowInputEvent, POPOVER_SUBCLASS_UID,
 };
 use crate::native_overlay::NativeOverlayController;
 use crate::overlay_model::LaneDrawerModel;
 use accesskit::Action;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
@@ -59,6 +63,22 @@ struct PopoverWin {
     hwnd: isize,
     presenter: LayeredPresenter,
     a11y: WindowA11y,
+    hit_insets: Arc<AtomicU64>,
+}
+
+fn popover_outer_rect(
+    card_pos: PhysicalPosition<i32>,
+    card_size: PhysicalSize<u32>,
+    scale: f64,
+) -> (i32, i32, i32, i32, (i32, i32, i32, i32)) {
+    let (pad_l, pad_t, pad_r, pad_b) = popover_shadow_insets_px(scale);
+    (
+        card_pos.x - pad_l,
+        card_pos.y - pad_t,
+        card_size.width as i32 + pad_l + pad_r,
+        card_size.height as i32 + pad_t + pad_b,
+        (pad_l, pad_t, pad_r, pad_b),
+    )
 }
 
 #[derive(Default)]
@@ -91,8 +111,11 @@ impl NativeLanePopover {
         drawer: LaneDrawerModel,
         painter: &Mutex<OverlayPainter>,
     ) -> Result<(), String> {
-        let size = lane_popover_size(scale, drawer.height);
-        let (pos, _) = lane_popover_position(overlay_pos, scale, anchor, size, work_pos, work_size);
+        let card_size = lane_popover_size(scale, drawer.height);
+        let (card_pos, _) =
+            lane_popover_position(overlay_pos, scale, anchor, card_size, work_pos, work_size);
+        let (win_x, win_y, win_w, win_h, (pad_l, pad_t, pad_r, pad_b)) =
+            popover_outer_rect(card_pos, card_size, scale);
 
         let interaction = {
             let mut st = self.state.lock().unwrap();
@@ -110,27 +133,20 @@ impl NativeLanePopover {
             st.interaction()
         };
 
-        let (pop_window, pop_hwnd) = self.ensure_window(app, owner_hwnd, &drawer, scale)?;
+        let (pop_window, pop_hwnd, hit_insets) =
+            self.ensure_window(app, owner_hwnd, &drawer, scale)?;
+        hit_insets.store(
+            pack_hit_insets(pad_l, pad_t, pad_r, pad_b),
+            Ordering::Relaxed,
+        );
 
         // Position and show OUTSIDE all locks, then reapply WS_EX_LAYERED | WS_EX_TOOLWINDOW.
         let was_visible = pop_window.is_visible().unwrap_or(false);
-        set_window_topmost_rect(
-            pop_hwnd,
-            pos.x,
-            pos.y,
-            size.width as i32,
-            size.height as i32,
-        );
+        set_window_topmost_rect(pop_hwnd, win_x, win_y, win_w, win_h);
         if !was_visible {
             let _ = pop_window.show();
             configure_layered_styles(pop_hwnd, true, false);
-            set_window_topmost_rect(
-                pop_hwnd,
-                pos.x,
-                pos.y,
-                size.width as i32,
-                size.height as i32,
-            );
+            set_window_topmost_rect(pop_hwnd, win_x, win_y, win_w, win_h);
         }
 
         self.paint_and_present(&drawer, &interaction, scale, painter);
@@ -248,19 +264,26 @@ impl NativeLanePopover {
         owner_hwnd: isize,
         drawer: &LaneDrawerModel,
         scale: f64,
-    ) -> Result<(Window, isize), String> {
+    ) -> Result<(Window, isize, Arc<AtomicU64>), String> {
         {
             let wguard = self.win.lock().unwrap();
             if let Some(ref w) = *wguard {
-                return Ok((w.window.clone(), w.hwnd));
+                return Ok((w.window.clone(), w.hwnd, Arc::clone(&w.hit_insets)));
             }
         }
 
-        let size = lane_popover_size(scale, drawer.height);
+        let card_size = lane_popover_size(scale, drawer.height);
+        let (pad_l, pad_t, pad_r, pad_b) = popover_shadow_insets_px(scale);
+        let outer_w_px = card_size.width as i32 + pad_l + pad_r;
+        let outer_h_px = card_size.height as i32 + pad_t + pad_b;
+        let outer_w_log = 344.0 + f64::from(POPOVER_SHADOW_LEFT + POPOVER_SHADOW_RIGHT);
+        let outer_h_log = drawer.height + f64::from(POPOVER_SHADOW_TOP + POPOVER_SHADOW_BOTTOM);
+        let hit_insets = Arc::new(AtomicU64::new(pack_hit_insets(pad_l, pad_t, pad_r, pad_b)));
+
         // Build with visible(false) BEFORE attaching AccessKit (required by accesskit_windows).
         let window = Window::builder(app, LANE_POPOVER_LABEL)
             .title("QuotaPacer")
-            .inner_size(344.0, drawer.height)
+            .inner_size(outer_w_log, outer_h_log)
             .decorations(false)
             .transparent(true)
             .always_on_top(true)
@@ -280,8 +303,8 @@ impl NativeLanePopover {
         let a11y = WindowA11y::attach(
             hwnd,
             &drawer.aria_label,
-            f64::from(size.width),
-            f64::from(size.height),
+            f64::from(outer_w_px),
+            f64::from(outer_h_px),
             Arc::new(move |action, ctrl_id| {
                 let app_inner = app_for_a11y.clone();
                 let _ = app_for_a11y.run_on_main_thread(move || {
@@ -309,9 +332,10 @@ impl NativeLanePopover {
         });
 
         let app_for_input = app.clone();
-        install_input_subclass(
+        install_input_subclass_with_insets(
             hwnd,
             POPOVER_SUBCLASS_UID,
+            Some(Arc::clone(&hit_insets)),
             Box::new(move |ev| {
                 if let Some(ctrl) = app_for_input.try_state::<Arc<NativeOverlayController>>() {
                     ctrl.handle_popover_input(&app_for_input, ev)
@@ -324,13 +348,15 @@ impl NativeLanePopover {
 
         let presenter = LayeredPresenter::new(hwnd);
         let cloned = window.clone();
+        let insets_ret = Arc::clone(&hit_insets);
         *self.win.lock().unwrap() = Some(PopoverWin {
             window,
             hwnd,
             presenter,
             a11y,
+            hit_insets,
         });
-        Ok((cloned, hwnd))
+        Ok((cloned, hwnd, insets_ret))
     }
 
     pub fn handle_input(
@@ -344,9 +370,11 @@ impl NativeLanePopover {
             WindowInputEvent::Hover { x, y } => {
                 let (changed, cursor) = {
                     let mut st = self.state.lock().unwrap();
-                    let scale = st.scale.max(1.0) as f32;
-                    let lx = x as f32 / scale;
-                    let ly = y as f32 / scale;
+                    let scale_f64 = st.scale.max(1.0);
+                    let (pad_l, pad_t, _, _) = popover_shadow_insets_px(scale_f64);
+                    let scale = scale_f64 as f32;
+                    let lx = (x - pad_l) as f32 / scale;
+                    let ly = (y - pad_t) as f32 / scale;
                     let hit = st.hit_map.hit_control(lx, ly);
                     let next_ctrl = hit.map(|h| h.id.clone());
                     let cursor = hit.map(|h| h.cursor).unwrap_or(CursorKind::Arrow);
@@ -378,9 +406,11 @@ impl NativeLanePopover {
             WindowInputEvent::LeftDown { x, y } => {
                 let hit = {
                     let st = self.state.lock().unwrap();
-                    let scale = st.scale.max(1.0) as f32;
-                    let lx = x as f32 / scale;
-                    let ly = y as f32 / scale;
+                    let scale_f64 = st.scale.max(1.0);
+                    let (pad_l, pad_t, _, _) = popover_shadow_insets_px(scale_f64);
+                    let scale = scale_f64 as f32;
+                    let lx = (x - pad_l) as f32 / scale;
+                    let ly = (y - pad_t) as f32 / scale;
                     st.hit_map
                         .hit_control(lx, ly)
                         .map(|h| (h.id.clone(), h.cursor))
@@ -443,20 +473,36 @@ impl NativeLanePopover {
             },
             WindowInputEvent::DpiChanged { dpi, x, y } => {
                 let new_scale = f64::from(dpi) / 96.0;
-                let (height_opt, hwnd_opt) = {
+                let (height_opt, win_opt) = {
                     let mut st = self.state.lock().unwrap();
                     st.scale = new_scale;
                     let h = st.latest_model.as_ref().map(|m| m.height);
                     drop(st);
-                    let hwnd = self.win.lock().unwrap().as_ref().map(|w| w.hwnd);
-                    (h, hwnd)
+                    let win_info = self
+                        .win
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|w| (w.hwnd, Arc::clone(&w.hit_insets)));
+                    (h, win_info)
                 };
                 if let Ok(mut p) = painter.lock() {
                     p.clear_glyph_cache();
                 }
-                if let (Some(h), Some(hwnd)) = (height_opt, hwnd_opt) {
-                    let sz = lane_popover_size(new_scale, h);
-                    set_window_topmost_rect(hwnd, x, y, sz.width as i32, sz.height as i32);
+                if let (Some(h), Some((hwnd, hit_insets))) = (height_opt, win_opt) {
+                    let card_sz = lane_popover_size(new_scale, h);
+                    let (pad_l, pad_t, pad_r, pad_b) = popover_shadow_insets_px(new_scale);
+                    hit_insets.store(
+                        pack_hit_insets(pad_l, pad_t, pad_r, pad_b),
+                        Ordering::Relaxed,
+                    );
+                    set_window_topmost_rect(
+                        hwnd,
+                        x,
+                        y,
+                        card_sz.width as i32 + pad_l + pad_r,
+                        card_sz.height as i32 + pad_t + pad_b,
+                    );
                     self.repaint_current(painter);
                 }
                 (CursorKind::Arrow, false)

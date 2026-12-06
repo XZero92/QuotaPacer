@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use svgtypes::{PathParser, PathSegment};
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint,
-    Path as SkiaPath, PathBuilder, Pixmap, Point, Rect, SpreadMode, Stroke, Transform,
+    Path as SkiaPath, PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 // Design tokens from `src/base.css`
@@ -49,6 +49,25 @@ pub const TRACK: [u8; 4] = [0x27, 0x2b, 0x33, 255];
 pub const PLAN: [u8; 4] = [0xee, 0xf1, 0xf6, 255];
 pub const FOCUS: [u8; 4] = [0x5f, 0xe0, 0xa6, 179];
 pub const ACCENT_BLUE: [u8; 4] = [0x8f, 0xba, 0xff, 255];
+
+/// Logical-pixel outer shadow padding painted into the native lane popover layered bitmap.
+/// Keeps the inner `344 × height` card at the exact screen position computed by
+/// `lane_popover_position` while letting the soft drop shadow extend outside without clipping.
+pub const POPOVER_SHADOW_LEFT: f32 = 16.0;
+pub const POPOVER_SHADOW_RIGHT: f32 = 16.0;
+pub const POPOVER_SHADOW_TOP: f32 = 10.0;
+pub const POPOVER_SHADOW_BOTTOM: f32 = 24.0;
+
+/// Physical-pixel `(left, top, right, bottom)` shadow padding for a given DPI scale.
+pub fn popover_shadow_insets_px(scale: f64) -> (i32, i32, i32, i32) {
+    let s = scale.max(1.0);
+    (
+        (f64::from(POPOVER_SHADOW_LEFT) * s).round() as i32,
+        (f64::from(POPOVER_SHADOW_TOP) * s).round() as i32,
+        (f64::from(POPOVER_SHADOW_RIGHT) * s).round() as i32,
+        (f64::from(POPOVER_SHADOW_BOTTOM) * s).round() as i32,
+    )
+}
 
 const CODEX_ICON_PATH: &str = "M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z";
 
@@ -1573,8 +1592,10 @@ impl OverlayPainter {
         (pixmap, lw, lh)
     }
 
-    /// Renders the native lane popover (`LaneDrawer`) at exact width `344px` and one of the
-    /// four fixed heights (`174 / 226 / 270 / 322`), populating `hit_map` with footer controls.
+    /// Renders the native lane popover (`LaneDrawer`) at exact card width `344px` and one of the
+    /// four fixed heights (`174 / 226 / 270 / 322`), wrapped in a soft feathered outer drop shadow
+    /// padded by `popover_shadow_insets_px(scale)`, while populating `hit_map` in card-local
+    /// logical coordinates (`0..344, 0..height`).
     pub fn render_lane_drawer(
         &mut self,
         model: &LaneDrawerModel,
@@ -1585,8 +1606,8 @@ impl OverlayPainter {
         hit_map.clear();
         let lw = 344.0f32;
         let lh = model.height as f32;
-        let pw = (lw * scale).round().max(1.0) as u32;
-        let ph = (lh * scale).round().max(1.0) as u32;
+        let pw = (344.0 * f64::from(scale)).round().max(1.0) as u32;
+        let ph = (model.height * f64::from(scale)).round().max(1.0) as u32;
         let mut pixmap = Pixmap::new(pw, ph).expect("popover pixmap");
         let ts = Transform::from_scale(scale, scale);
 
@@ -2485,7 +2506,7 @@ impl OverlayPainter {
             }
         }
 
-        pixmap
+        composite_popover_outer_shadow(&pixmap, lw, lh, scale)
     }
 
     fn draw_timeline_dot(
@@ -4870,6 +4891,119 @@ fn arc_to_beziers(
     }
 }
 
+fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    let d = (2 * radius + 1) as u32;
+    let half = d / 2;
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        let out = &mut dst[y * w..(y + 1) * w];
+        let mut acc: u32 = 0;
+        let init_end = radius.min(w - 1);
+        for &v in &row[..=init_end] {
+            acc += u32::from(v);
+        }
+        for (x, slot) in out.iter_mut().enumerate() {
+            *slot = ((acc + half) / d) as u8;
+            if x + radius + 1 < w {
+                acc += u32::from(row[x + radius + 1]);
+            }
+            if x >= radius {
+                acc -= u32::from(row[x - radius]);
+            }
+        }
+    }
+}
+
+fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    let d = (2 * radius + 1) as u32;
+    let half = d / 2;
+    let init_end = radius.min(h - 1);
+    for x in 0..w {
+        let mut acc: u32 = 0;
+        for y in 0..=init_end {
+            acc += u32::from(src[y * w + x]);
+        }
+        for y in 0..h {
+            dst[y * w + x] = ((acc + half) / d) as u8;
+            if y + radius + 1 < h {
+                acc += u32::from(src[(y + radius + 1) * w + x]);
+            }
+            if y >= radius {
+                acc -= u32::from(src[(y - radius) * w + x]);
+            }
+        }
+    }
+}
+
+/// Three-pass separable box blur approximating a true 2D Gaussian blur on an alpha mask.
+/// Zero-padded outside bounds so shadows fade cleanly to alpha 0 without edge clamping artifacts.
+fn blur_alpha_3pass(buf: &mut [u8], tmp: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    for _ in 0..3 {
+        box_blur_h(buf, tmp, w, h, radius);
+        box_blur_v(tmp, buf, w, h, radius);
+    }
+}
+
+/// Wraps the rendered `card_pm` (`344 × lh` logical px) in a soft Windows-11-style feathered
+/// outer drop shadow (`key` directional shadow + tight `ambient` halo) padded by
+/// `popover_shadow_insets_px(scale)`. Outer border pixels are guaranteed `alpha == 0`.
+fn composite_popover_outer_shadow(card_pm: &Pixmap, lw: f32, lh: f32, scale: f32) -> Pixmap {
+    let (pad_l, pad_t, pad_r, pad_b) = popover_shadow_insets_px(f64::from(scale));
+    let out_w = card_pm.width() + pad_l as u32 + pad_r as u32;
+    let out_h = card_pm.height() + pad_t as u32 + pad_b as u32;
+    let mut out = Pixmap::new(out_w, out_h).expect("popover shadowed pixmap");
+    let ts = Transform::from_scale(scale, scale);
+
+    let ox = POPOVER_SHADOW_LEFT;
+    let oy = POPOVER_SHADOW_TOP;
+
+    // Key directional drop shadow (offset_y = +6px, 3-pass radius = 4px => max reach 12px)
+    let mut key_mask = Mask::new(out_w, out_h).expect("key shadow mask");
+    let key_path = rounded_rect_path(ox + 0.5, oy + 6.5, lw - 1.0, lh - 1.0, 8.0);
+    key_mask.fill_path(&key_path, FillRule::Winding, true, ts);
+    let r_key = (4.0 * scale).round().max(1.0) as usize;
+
+    // Tight ambient halo (offset_y = +1px, 3-pass radius = 1.5px => max reach 4.5px)
+    let mut amb_mask = Mask::new(out_w, out_h).expect("ambient shadow mask");
+    let amb_path = rounded_rect_path(ox + 0.5, oy + 1.5, lw - 1.0, lh - 1.0, 8.0);
+    amb_mask.fill_path(&amb_path, FillRule::Winding, true, ts);
+    let r_amb = (1.5 * scale).round().max(1.0) as usize;
+
+    let w_usize = out_w as usize;
+    let h_usize = out_h as usize;
+    let mut tmp = vec![0u8; w_usize * h_usize];
+    blur_alpha_3pass(key_mask.data_mut(), &mut tmp, w_usize, h_usize, r_key);
+    blur_alpha_3pass(amb_mask.data_mut(), &mut tmp, w_usize, h_usize, r_amb);
+
+    // Composite both black shadow layers into premultiplied RGBA (`[0, 0, 0, alpha]`).
+    let key_data = key_mask.data();
+    let amb_data = amb_mask.data();
+    let (dst_chunks, _) = out.data_mut().as_chunks_mut::<4>();
+    for (i, px) in dst_chunks.iter_mut().enumerate() {
+        let ak = (f32::from(key_data[i]) / 255.0) * 0.44;
+        let aa = (f32::from(amb_data[i]) / 255.0) * 0.24;
+        let combined = ak + aa * (1.0 - ak);
+        px[0] = 0;
+        px[1] = 0;
+        px[2] = 0;
+        px[3] = (combined * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    // Blit crisp rounded card over shadow at exact `(pad_l, pad_t)` physical offset.
+    out.draw_pixmap(
+        pad_l,
+        pad_t,
+        card_pm.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5003,6 +5137,106 @@ mod tests {
             assert!(lw > 20.0 && lh >= 20.0);
             assert_eq!(tip_pm.width(), (lw * scale).round() as u32);
             assert_eq!(tip_pm.height(), (lh * scale).round() as u32);
+        }
+    }
+
+    #[test]
+    fn popover_outer_shadow_pads_card_without_edge_clipping() {
+        use crate::overlay_model::build_lane_drawer;
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("test-fixtures");
+        let raw = std::fs::read_to_string(dir.join("overlay-contract-fixture.json")).unwrap();
+        let fixture: FixtureFile = serde_json::from_str(&raw).unwrap();
+        let clock = ClockContext::fixed(fixture.now_ms, 9 * 3600);
+        let mut painter = OverlayPainter::new(None);
+
+        let scenario = fixture
+            .scenarios
+            .iter()
+            .find(|s| s.providers.iter().any(|p| !p.windows.is_empty()))
+            .expect("scenario with windows");
+        let layout = project_overlay_layout(&scenario.providers, &scenario.saved_display_providers);
+        let usage = UsageViewState {
+            revision: 1,
+            providers: scenario.providers.clone(),
+            layout,
+        };
+        let wid = scenario
+            .providers
+            .iter()
+            .flat_map(|p| p.windows.iter())
+            .find_map(|w| {
+                build_lane_drawer(&usage, &scenario.pace, &w.id, clock, Language::En)
+                    .map(|_| w.id.clone())
+            })
+            .expect("peekable window");
+        let drawer = build_lane_drawer(&usage, &scenario.pace, &wid, clock, Language::En).unwrap();
+
+        for scale in [1.0f32, 1.5f32, 2.0f32] {
+            let mut hit_map = OverlayHitMap::default();
+            let pm = painter.render_lane_drawer(
+                &drawer,
+                &PopoverInteraction::default(),
+                scale,
+                &mut hit_map,
+            );
+            let (pad_l, pad_t, pad_r, pad_b) = popover_shadow_insets_px(f64::from(scale));
+            let card_w = (344.0 * f64::from(scale)).round() as u32;
+            let card_h = (drawer.height * f64::from(scale)).round() as u32;
+            assert_eq!(pm.width(), card_w + pad_l as u32 + pad_r as u32);
+            assert_eq!(pm.height(), card_h + pad_t as u32 + pad_b as u32);
+
+            // Outermost 1px perimeter must have alpha == 0 (no clipped shadow box).
+            let w = pm.width();
+            let h = pm.height();
+            let data = pm.data();
+            for x in 0..w {
+                assert_eq!(
+                    data[(x * 4 + 3) as usize],
+                    0,
+                    "top border x={x} scale={scale}"
+                );
+                assert_eq!(
+                    data[(((h - 1) * w + x) * 4 + 3) as usize],
+                    0,
+                    "bottom border x={x} scale={scale}"
+                );
+            }
+            for y in 0..h {
+                assert_eq!(
+                    data[((y * w) * 4 + 3) as usize],
+                    0,
+                    "left border y={y} scale={scale}"
+                );
+                assert_eq!(
+                    data[((y * w + (w - 1)) * 4 + 3) as usize],
+                    0,
+                    "right border y={y} scale={scale}"
+                );
+            }
+
+            // Soft black drop shadow directly beneath card center.
+            let sx = pad_l as u32 + card_w / 2;
+            let sy = pad_t as u32 + card_h + (2.0 * scale).round() as u32;
+            let idx = ((sy * w + sx) * 4) as usize;
+            assert_eq!(data[idx], 0);
+            assert_eq!(data[idx + 1], 0);
+            assert_eq!(data[idx + 2], 0);
+            assert!(
+                data[idx + 3] > 30 && data[idx + 3] < 200,
+                "expected soft shadow alpha under card, got {}",
+                data[idx + 3]
+            );
+
+            // Hit map stays in card-local logical coords (`0..344, 0..height`).
+            let legend = hit_map
+                .control_rect(&ControlId::PopoverLegend)
+                .expect("legend control");
+            assert!(legend.x >= 0.0 && legend.right() <= 344.0);
+            assert!(legend.y >= 0.0 && legend.bottom() <= drawer.height as f32);
         }
     }
 }

@@ -7,6 +7,7 @@
 #![cfg(windows)]
 
 use crate::native_overlay::layout::{ControlId, LogicalRect, OverlayHitMap};
+use crate::native_overlay::painter::popover_shadow_insets_px;
 use crate::overlay_model::{
     LaneDrawerModel, LargeOverlayModel, LargeRowModel, MiddleOverlayModel, SmallActionKind,
     SmallOverlayModel,
@@ -183,17 +184,30 @@ struct TreeBuilder {
     nodes: Vec<(NodeId, Node)>,
     control_map: HashMap<NodeId, ControlId>,
     scale: f64,
+    offset_x_px: f64,
+    offset_y_px: f64,
     focused_control: Option<ControlId>,
     focus_node: NodeId,
 }
 
 impl TreeBuilder {
     fn new(scale: f64, focused_control: Option<&ControlId>) -> Self {
+        Self::new_with_offset(scale, focused_control, 0.0, 0.0)
+    }
+
+    fn new_with_offset(
+        scale: f64,
+        focused_control: Option<&ControlId>,
+        offset_x_px: f64,
+        offset_y_px: f64,
+    ) -> Self {
         Self {
             next_id: 2,
             nodes: Vec::new(),
             control_map: HashMap::new(),
             scale,
+            offset_x_px,
+            offset_y_px,
             focused_control: focused_control.cloned(),
             focus_node: ROOT_NODE_ID,
         }
@@ -207,10 +221,10 @@ impl TreeBuilder {
 
     fn phys_rect(&self, r: LogicalRect) -> Rect {
         Rect {
-            x0: f64::from(r.x) * self.scale,
-            y0: f64::from(r.y) * self.scale,
-            x1: f64::from(r.right()) * self.scale,
-            y1: f64::from(r.bottom()) * self.scale,
+            x0: self.offset_x_px + f64::from(r.x) * self.scale,
+            y0: self.offset_y_px + f64::from(r.y) * self.scale,
+            x1: self.offset_x_px + f64::from(r.right()) * self.scale,
+            y1: self.offset_y_px + f64::from(r.bottom()) * self.scale,
         }
     }
 
@@ -272,10 +286,10 @@ impl TreeBuilder {
         let mut root = Node::new(root_role);
         root.set_label(root_label);
         root.set_bounds(Rect {
-            x0: 0.0,
-            y0: 0.0,
-            x1: lw * self.scale,
-            y1: lh * self.scale,
+            x0: self.offset_x_px,
+            y0: self.offset_y_px,
+            x1: self.offset_x_px + lw * self.scale,
+            y1: self.offset_y_px + lh * self.scale,
         });
         root.set_children(children);
         let mut all_nodes = Vec::with_capacity(self.nodes.len() + 1);
@@ -701,7 +715,9 @@ pub fn build_popover_a11y_tree(
     focused_control: Option<&ControlId>,
     scale: f64,
 ) -> A11yTreeSnapshot {
-    let mut b = TreeBuilder::new(scale, focused_control);
+    let (pad_l, pad_t, _, _) = popover_shadow_insets_px(scale);
+    let mut b =
+        TreeBuilder::new_with_offset(scale, focused_control, f64::from(pad_l), f64::from(pad_t));
     let mut root_children = Vec::new();
     let lw = 344.0f32;
     let lh = model.height as f32;
@@ -1020,6 +1036,12 @@ mod tests {
                         1.0,
                     );
                     assert_eq!(psnap.tree.nodes[0].1.role(), Role::Dialog);
+                    let root_bounds = psnap.tree.nodes[0].1.bounds().expect("dialog bounds");
+                    let (pad_l, pad_t, _, _) = popover_shadow_insets_px(1.0);
+                    assert_eq!(root_bounds.x0, f64::from(pad_l));
+                    assert_eq!(root_bounds.y0, f64::from(pad_t));
+                    assert_eq!(root_bounds.x1, f64::from(pad_l) + 344.0);
+                    assert_eq!(root_bounds.y1, f64::from(pad_t) + drawer.height);
                     assert!(psnap
                         .control_map
                         .values()
