@@ -85,7 +85,7 @@ pub enum UsageIssueCode {
     CliUnsupportedVersion,
     CliAppServerUnsupported,
     CliUsageUnsupported,
-    #[cfg_attr(test, serde(alias = "oauthConsentRequired"))]
+    #[serde(rename = "oauthConsentRequired")]
     OAuthConsentRequired,
     LoginRequired,
     ApiKeyAuthUnsupported,
@@ -1417,5 +1417,56 @@ mod tests {
             .iter()
             .any(|window| window.id == codex_reserve.id));
         assert!(!codex_filtered.fallback_active);
+    }
+
+    #[test]
+    fn usage_issue_code_serializes_to_typescript_contract_names() {
+        let cases = [
+            (UsageIssueCode::CliNotFound, "cliNotFound"),
+            (
+                UsageIssueCode::CliExecutableNotFound,
+                "cliExecutableNotFound",
+            ),
+            (
+                UsageIssueCode::CliUnsupportedVersion,
+                "cliUnsupportedVersion",
+            ),
+            (
+                UsageIssueCode::CliAppServerUnsupported,
+                "cliAppServerUnsupported",
+            ),
+            (UsageIssueCode::CliUsageUnsupported, "cliUsageUnsupported"),
+            (UsageIssueCode::OAuthConsentRequired, "oauthConsentRequired"),
+            (UsageIssueCode::LoginRequired, "loginRequired"),
+            (
+                UsageIssueCode::ApiKeyAuthUnsupported,
+                "apiKeyAuthUnsupported",
+            ),
+            (UsageIssueCode::AuthUnsupported, "authUnsupported"),
+            (
+                UsageIssueCode::TokenRefreshOnNextRun,
+                "tokenRefreshOnNextRun",
+            ),
+            (UsageIssueCode::InsufficientScope, "insufficientScope"),
+            (UsageIssueCode::RateLimited, "rateLimited"),
+            (UsageIssueCode::ProcessExited, "processExited"),
+            (UsageIssueCode::Timeout, "timeout"),
+            (UsageIssueCode::ParseError, "parseError"),
+            (UsageIssueCode::QueryFailed, "queryFailed"),
+            (
+                UsageIssueCode::RecommendedVersionWarning,
+                "recommendedVersionWarning",
+            ),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::json!(expected)
+            );
+            assert_eq!(
+                serde_json::from_value::<UsageIssueCode>(serde_json::json!(expected)).unwrap(),
+                code
+            );
+        }
     }
 }
