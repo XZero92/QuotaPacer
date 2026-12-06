@@ -60,6 +60,7 @@ pub fn namespaced_window_id(provider: ProviderId, local_id: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
     Disabled,
@@ -76,6 +77,7 @@ pub enum ConnectionState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum UsageIssueCode {
     CliNotFound,
@@ -83,6 +85,7 @@ pub enum UsageIssueCode {
     CliUnsupportedVersion,
     CliAppServerUnsupported,
     CliUsageUnsupported,
+    #[cfg_attr(test, serde(alias = "oauthConsentRequired"))]
     OAuthConsentRequired,
     LoginRequired,
     ApiKeyAuthUnsupported,
@@ -98,6 +101,7 @@ pub enum UsageIssueCode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum ScopeKind {
     Account,
@@ -106,6 +110,7 @@ pub enum ScopeKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum ExtraUsageStatus {
     Active,
@@ -114,6 +119,7 @@ pub enum ExtraUsageStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum UsageWindowRole {
     Regular,
@@ -121,6 +127,7 @@ pub enum UsageWindowRole {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum Freshness {
     Confirmed,
@@ -129,6 +136,7 @@ pub enum Freshness {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     pub id: String,
@@ -145,6 +153,7 @@ pub struct UsageWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsageState {
     pub provider: ProviderId,

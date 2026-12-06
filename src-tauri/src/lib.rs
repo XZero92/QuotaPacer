@@ -1,10 +1,56 @@
 mod lane_popover;
+#[cfg(windows)]
+mod native_overlay;
+mod overlay_model;
 mod pace;
 mod provider;
 mod settings;
 mod statusline;
 mod usage;
 mod usage_service;
+
+const OVERLAY_RENDERER_ENV_VAR: &str = "QUOTAPACER_OVERLAY_RENDERER";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OverlayRendererKind {
+    #[cfg(windows)]
+    NativeWindows,
+    WebView,
+}
+
+fn resolve_overlay_renderer() -> OverlayRendererKind {
+    #[cfg(windows)]
+    {
+        resolve_overlay_renderer_from_env(std::env::var(OVERLAY_RENDERER_ENV_VAR).ok().as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        OverlayRendererKind::WebView
+    }
+}
+
+#[cfg(windows)]
+fn resolve_overlay_renderer_from_env(value: Option<&str>) -> OverlayRendererKind {
+    if value.is_some_and(|v| v.trim().eq_ignore_ascii_case("webview")) {
+        OverlayRendererKind::WebView
+    } else {
+        OverlayRendererKind::NativeWindows
+    }
+}
+
+pub(crate) fn notify_native_usage_changed(app: &tauri::AppHandle, usage: &UsageViewState) {
+    #[cfg(windows)]
+    native_overlay::notify_usage_changed(app, usage.clone());
+    #[cfg(not(windows))]
+    let _ = (app, usage);
+}
+
+pub(crate) fn notify_native_pace_changed(app: &tauri::AppHandle, pace: &PaceViewState) {
+    #[cfg(windows)]
+    native_overlay::notify_pace_changed(app, pace.clone());
+    #[cfg(not(windows))]
+    let _ = (app, pace);
+}
 
 use lane_popover::{LaneAnchor, LanePopover, LanePopoverContent, PopoverSide};
 use pace::{PaceService, PaceViewState};
@@ -45,6 +91,7 @@ struct AppState {
     top_anchor_until: Mutex<Option<Instant>>,
     /// Lazy settings window lifecycle, race coordination, and pending deep-link section.
     settings_window: Mutex<SettingsWindowController>,
+    renderer_kind: OverlayRendererKind,
     exiting: AtomicBool,
 }
 
@@ -949,6 +996,8 @@ fn apply_display_provider_toggle(
     }
     state.usage.set_display_providers(saved.clone());
     lane_popover::close(app, true);
+    #[cfg(windows)]
+    native_overlay::notify_display_providers_changed(app, saved.clone());
     let _ = app.emit("ui://display-providers-changed", saved.clone());
     Ok(saved)
 }
@@ -1348,6 +1397,8 @@ fn save_editable_settings(
         let saved_display = state.settings.display_providers();
         let _ = menus.sync_providers(&enabled, &saved_display);
         lane_popover::close(&app, true);
+        #[cfg(windows)]
+        native_overlay::notify_display_providers_changed(&app, saved_display.clone());
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
     emit_language_update(&app, saved.language);
@@ -1397,10 +1448,14 @@ fn get_effective_overlay_appearance(
 }
 
 fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdate) {
+    #[cfg(windows)]
+    native_overlay::notify_appearance_opacity(app, update.appearance.overlay_opacity);
     let _ = app.emit_to("main", "ui://overlay-appearance-updated", update);
 }
 
 fn emit_language_update(app: &tauri::AppHandle, language: Language) {
+    #[cfg(windows)]
+    native_overlay::notify_language_changed(app, language);
     let _ = app.emit_to("main", "ui://language-changed", language);
     let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://language-changed", language);
 }
@@ -1513,7 +1568,9 @@ pub fn run() {
                 statusline.clone(),
                 config_dir,
             );
+            let renderer_kind = resolve_overlay_renderer();
             let initial_usage = usage.state();
+            let initial_pace = pace.state();
             app.manage(AppState {
                 usage,
                 pace,
@@ -1522,6 +1579,7 @@ pub fn run() {
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
                 settings_window: Mutex::new(SettingsWindowController::default()),
+                renderer_kind,
                 exiting: AtomicBool::new(false),
             });
 
@@ -1535,43 +1593,74 @@ pub fn run() {
             )?;
             app.manage(menus);
             app.manage(LanePopover::default());
-            if let Some(window) = app.get_webview_window("main") {
-                let max_work_area_height =
-                    window.current_monitor().ok().flatten().map(|monitor| {
-                        monitor.work_area().size.height as f64 / monitor.scale_factor()
+            match renderer_kind {
+                #[cfg(windows)]
+                OverlayRendererKind::NativeWindows => {
+                    let controller = native_overlay::NativeOverlayController::init(
+                        app.handle(),
+                        &settings,
+                        initial_usage,
+                        initial_pace,
+                    )
+                    .map_err(std::io::Error::other)?;
+                    app.manage(controller);
+                }
+                OverlayRendererKind::WebView => {
+                    let _ = initial_pace;
+                    let main_window = app.get_webview_window("main").or_else(|| {
+                        let config = app
+                            .config()
+                            .app
+                            .windows
+                            .iter()
+                            .find(|window| window.label == "main")?;
+                        WebviewWindowBuilder::from_config(app, config)
+                            .and_then(|builder| builder.build())
+                            .ok()
                     });
-                let (width, height) = overlay_dimensions(
-                    settings.overlay_size(),
-                    &initial_usage.layout,
-                    max_work_area_height,
-                );
-                window.set_size(LogicalSize::new(width, height))?;
-                position_window(&window, &settings);
-                install_window_handlers(&window);
-                window.show()?;
-                let _ = app.emit_to("main", "ui://overlay-size-changed", settings.overlay_size());
-                let _ = app.emit_to(
-                    "main",
-                    "ui://display-providers-changed",
-                    settings.display_providers(),
-                );
-                let _ = app.emit_to("main", "ui://language-changed", settings.language());
-                let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
-            }
-            let popover_app = app.handle().clone();
-            std::thread::Builder::new()
-                .name("lane-popover-prewarm".to_string())
-                .spawn(move || {
-                    std::thread::sleep(Duration::from_millis(1200));
-                    let exiting = popover_app
-                        .try_state::<AppState>()
-                        .map(|state| state.exiting.load(Ordering::SeqCst))
-                        .unwrap_or(true);
-                    if !exiting {
-                        lane_popover::prewarm(&popover_app);
+                    if let Some(window) = main_window {
+                        let max_work_area_height =
+                            window.current_monitor().ok().flatten().map(|monitor| {
+                                monitor.work_area().size.height as f64 / monitor.scale_factor()
+                            });
+                        let (width, height) = overlay_dimensions(
+                            settings.overlay_size(),
+                            &initial_usage.layout,
+                            max_work_area_height,
+                        );
+                        window.set_size(LogicalSize::new(width, height))?;
+                        position_window(&window, &settings);
+                        install_window_handlers(&window);
+                        window.show()?;
+                        let _ = app.emit_to(
+                            "main",
+                            "ui://overlay-size-changed",
+                            settings.overlay_size(),
+                        );
+                        let _ = app.emit_to(
+                            "main",
+                            "ui://display-providers-changed",
+                            settings.display_providers(),
+                        );
+                        let _ = app.emit_to("main", "ui://language-changed", settings.language());
+                        let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
                     }
-                })
-                .ok();
+                    let popover_app = app.handle().clone();
+                    std::thread::Builder::new()
+                        .name("lane-popover-prewarm".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(Duration::from_millis(1200));
+                            let exiting = popover_app
+                                .try_state::<AppState>()
+                                .map(|state| state.exiting.load(Ordering::SeqCst))
+                                .unwrap_or(true);
+                            if !exiting {
+                                lane_popover::prewarm(&popover_app);
+                            }
+                        })
+                        .ok();
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1832,6 +1921,11 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
         id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
             lane_popover::close(app, true);
+            #[cfg(windows)]
+            if is_native_overlay(app) {
+                native_overlay::hide_main(app);
+                return;
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.hide();
             }
@@ -1905,6 +1999,11 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
         let _ = menus.sync(size);
     }
     lane_popover::close(app, true);
+    #[cfg(windows)]
+    if is_native_overlay(app) {
+        native_overlay::notify_size_changed(app, size);
+        return;
+    }
     if let (Some(window), Some(layout)) = (app.get_webview_window("main"), layout) {
         let _ = resize_overlay_window(&window, size, &layout, false);
     }
@@ -2255,7 +2354,18 @@ fn position_window(window: &WebviewWindow, settings: &SettingsStore) {
     }
 }
 
+#[cfg(windows)]
+fn is_native_overlay(app: &tauri::AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|state| state.renderer_kind == OverlayRendererKind::NativeWindows)
+}
+
 fn toggle_main_window(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if is_native_overlay(app) {
+        native_overlay::toggle_main(app);
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let is_visible = window.is_visible().unwrap_or(false);
         let is_minimized = window.is_minimized().unwrap_or(false);
@@ -2269,6 +2379,11 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if is_native_overlay(app) {
+        native_overlay::show_main(app);
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         reveal_main_window(app, &window);
     }
@@ -2346,12 +2461,28 @@ fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
 }
 
 fn position_settings_window_beside_overlay(app: &tauri::AppHandle, settings: &WebviewWindow) {
+    #[cfg(windows)]
+    let native_info = app
+        .try_state::<std::sync::Arc<native_overlay::NativeOverlayController>>()
+        .and_then(|ctrl| ctrl.main_window_rect());
+    #[cfg(not(windows))]
+    let native_info: Option<(
+        PhysicalPosition<i32>,
+        PhysicalSize<u32>,
+        Option<tauri::Monitor>,
+    )> = None;
+
     let overlay = app.get_webview_window("main").filter(|window| {
         window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
     });
-    let monitor = overlay
+    let monitor = native_info
         .as_ref()
-        .and_then(|window| window.current_monitor().ok().flatten())
+        .and_then(|(_, _, monitor)| monitor.clone())
+        .or_else(|| {
+            overlay
+                .as_ref()
+                .and_then(|window| window.current_monitor().ok().flatten())
+        })
         .or_else(|| settings.primary_monitor().ok().flatten());
     let Some(monitor) = monitor else {
         return;
@@ -2369,8 +2500,9 @@ fn position_settings_window_beside_overlay(app: &tauri::AppHandle, settings: &We
     let Ok(settings_size) = settings.outer_size() else {
         return;
     };
-    let overlay_rect =
-        overlay.and_then(|window| Some((window.outer_position().ok()?, window.outer_size().ok()?)));
+    let overlay_rect = native_info.map(|(pos, size, _)| (pos, size)).or_else(|| {
+        overlay.and_then(|window| Some((window.outer_position().ok()?, window.outer_size().ok()?)))
+    });
     let gap = (SETTINGS_WINDOW_GAP * scale).round() as i32;
     let _ = settings.set_position(settings_window_position_beside_overlay(
         overlay_rect,
@@ -3162,5 +3294,30 @@ mod tests {
         assert_eq!(reverted.unwrap().phase, OverlayAppearancePhase::Reverted);
         assert!(had_language);
         assert_eq!(controller.cancel_active(persisted), (None, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_renderer_defaults_to_native_and_honors_webview_fallback() {
+        assert_eq!(
+            super::resolve_overlay_renderer_from_env(None),
+            super::OverlayRendererKind::NativeWindows
+        );
+        assert_eq!(
+            super::resolve_overlay_renderer_from_env(Some("")),
+            super::OverlayRendererKind::NativeWindows
+        );
+        assert_eq!(
+            super::resolve_overlay_renderer_from_env(Some("native")),
+            super::OverlayRendererKind::NativeWindows
+        );
+        assert_eq!(
+            super::resolve_overlay_renderer_from_env(Some("webview")),
+            super::OverlayRendererKind::WebView
+        );
+        assert_eq!(
+            super::resolve_overlay_renderer_from_env(Some("  WebView  ")),
+            super::OverlayRendererKind::WebView
+        );
     }
 }

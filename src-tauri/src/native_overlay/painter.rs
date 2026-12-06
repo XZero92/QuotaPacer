@@ -1,0 +1,1980 @@
+//! CPU 2D renderer powered by `tiny-skia` + `cosmic-text` (with gamma coverage correction).
+//!
+//! Renders premultiplied RGBA8 `Pixmap` frames matching `src/base.css`, `src/atoms.css`,
+//! `src/App.css`, and `src/LaneDrawer.css`, while simultaneously populating `OverlayHitMap`
+//! so painted geometry and hit/focus/accessibility bounds can never drift.
+
+#![cfg(windows)]
+#![allow(dead_code)]
+
+use crate::native_overlay::layout::{ControlId, InteractiveRegion, LogicalRect, OverlayHitMap};
+use crate::native_overlay::win_layered::CursorKind;
+use crate::overlay_model::{
+    MiddleOverlayModel, PaceGaugeModel, PlanColorStage, UsageTone, Verdict, VerdictGlyph,
+    VerdictTone, WeeklyChipModel, WeeklyChipState,
+};
+use crate::usage::ProviderId;
+use cosmic_text::{
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+};
+use std::path::{Path, PathBuf};
+use svgtypes::{PathParser, PathSegment};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint,
+    Path as SkiaPath, PathBuilder, Pixmap, Point, Rect, SpreadMode, Stroke, Transform,
+};
+
+// Design tokens from `src/base.css`
+pub const SURFACE: [u8; 4] = [0x12, 0x14, 0x19, 255];
+pub const SURFACE_2: [u8; 4] = [0x18, 0x1b, 0x21, 255];
+pub const SURFACE_3: [u8; 4] = [0x20, 0x24, 0x2c, 255];
+pub const HAIRLINE: [u8; 4] = [255, 255, 255, 18];
+pub const HAIRLINE_STRONG: [u8; 4] = [255, 255, 255, 31];
+pub const TEXT_1: [u8; 4] = [0xf2, 0xf4, 0xf7, 255];
+pub const TEXT_2: [u8; 4] = [0xa9, 0xb0, 0xba, 255];
+pub const TEXT_3: [u8; 4] = [0x72, 0x7a, 0x86, 255];
+pub const SAFE: [u8; 4] = [0x5f, 0xe0, 0xa6, 255];
+pub const SAFE_TINT: [u8; 4] = [0x5f, 0xe0, 0xa6, 36];
+pub const WARN: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
+pub const WARN_SOFT: [u8; 4] = [0xf2, 0xc1, 0x4e, 41];
+pub const BORROW_1: [u8; 4] = [0xe7, 0xc3, 0x5a, 255];
+pub const BORROW_2: [u8; 4] = [0xf2, 0xa1, 0x4f, 255];
+pub const BORROW_3: [u8; 4] = [0xec, 0x7b, 0x45, 255];
+pub const DANGER: [u8; 4] = [0xff, 0x6b, 0x6e, 255];
+pub const DANGER_SOFT: [u8; 4] = [0xff, 0x6b, 0x6e, 41];
+pub const TRACK: [u8; 4] = [0x27, 0x2b, 0x33, 255];
+pub const PLAN: [u8; 4] = [0xee, 0xf1, 0xf6, 255];
+pub const FOCUS: [u8; 4] = [0x5f, 0xe0, 0xa6, 179];
+pub const ACCENT_BLUE: [u8; 4] = [0x8f, 0xba, 0xff, 255];
+
+const CODEX_ICON_PATH: &str = "M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z";
+
+const CLAUDE_ICON_PATH: &str = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
+
+const ANTIGRAVITY_ICON_PATH: &str = "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
+
+#[derive(Clone, Debug, Default)]
+pub struct PaintInteraction {
+    pub card_hovered: bool,
+    pub hovered_control: Option<ControlId>,
+    pub pressed_control: Option<ControlId>,
+    pub focused_control: Option<ControlId>,
+    pub peek_window_id: Option<String>,
+    pub scroll_y: f32,
+}
+
+fn build_gamma_lut(gamma: f32) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    let inv = 1.0 / gamma;
+    for (i, slot) in lut.iter_mut().enumerate() {
+        if i == 0 {
+            *slot = 0;
+        } else if i == 255 {
+            *slot = 255;
+        } else {
+            let norm = (i as f32) / 255.0;
+            *slot = (norm.powf(inv) * 255.0).round().clamp(1.0, 255.0) as u8;
+        }
+    }
+    lut
+}
+
+pub fn discover_font_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(res) = resource_dir {
+        dirs.push(res.join("resources").join("fonts"));
+        dirs.push(res.join("fonts"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            dirs.push(ancestor.join("resources").join("fonts"));
+            dirs.push(ancestor.join("src-tauri").join("resources").join("fonts"));
+            dirs.push(
+                ancestor
+                    .join("node_modules")
+                    .join("pretendard")
+                    .join("dist")
+                    .join("public")
+                    .join("static")
+                    .join("alternative"),
+            );
+        }
+    }
+    dirs
+}
+
+pub struct OverlayPainter {
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+    family_name: String,
+    codex_path: SkiaPath,
+    claude_path: SkiaPath,
+    ag_path: SkiaPath,
+    gamma_lut_1x: [u8; 256],
+    gamma_lut_hi: [u8; 256],
+    surface_buf: Option<Pixmap>,
+    mask_buf: Option<Mask>,
+    stripe_mask_buf: Option<Mask>,
+}
+
+impl OverlayPainter {
+    pub fn new(resource_dir: Option<&Path>) -> Self {
+        let mut db = cosmic_text::fontdb::Database::new();
+        let mut loaded = false;
+        for dir in discover_font_dirs(resource_dir) {
+            let semi = dir.join("Pretendard-SemiBold.ttf");
+            let bold = dir.join("Pretendard-Bold.ttf");
+            if semi.exists() || bold.exists() {
+                if semi.exists() {
+                    let _ = db.load_font_file(&semi);
+                    loaded = true;
+                }
+                if bold.exists() {
+                    let _ = db.load_font_file(&bold);
+                    loaded = true;
+                }
+                if loaded {
+                    break;
+                }
+            }
+        }
+        let family_name = if loaded {
+            db.faces()
+                .next()
+                .and_then(|f| f.families.first().map(|(n, _)| n.clone()))
+                .unwrap_or_else(|| "Pretendard".to_string())
+        } else {
+            db.load_system_fonts();
+            "Segoe UI".to_string()
+        };
+        let font_system = FontSystem::new_with_locale_and_db("ko-KR".to_string(), db);
+        Self {
+            font_system,
+            swash_cache: SwashCache::new(),
+            family_name,
+            codex_path: parse_svg_path(CODEX_ICON_PATH).expect("codex svg"),
+            claude_path: parse_svg_path(CLAUDE_ICON_PATH).expect("claude svg"),
+            ag_path: parse_svg_path(ANTIGRAVITY_ICON_PATH).expect("antigravity svg"),
+            gamma_lut_1x: build_gamma_lut(1.45),
+            gamma_lut_hi: build_gamma_lut(1.20),
+            surface_buf: None,
+            mask_buf: None,
+            stripe_mask_buf: None,
+        }
+    }
+
+    pub fn clear_glyph_cache(&mut self) {
+        self.swash_cache = SwashCache::new();
+    }
+
+    pub fn ensure_pixmap(&mut self, w: u32, h: u32) -> Pixmap {
+        let w = w.max(1);
+        let h = h.max(1);
+        let mut pm = match self.surface_buf.take() {
+            Some(existing) if existing.width() == w && existing.height() == h => existing,
+            _ => Pixmap::new(w, h).expect("pixmap"),
+        };
+        pm.fill(Color::TRANSPARENT);
+        pm
+    }
+
+    pub fn store_pixmap(&mut self, pixmap: Pixmap) -> &Pixmap {
+        self.surface_buf = Some(pixmap);
+        self.surface_buf.as_ref().unwrap()
+    }
+
+    /// Renders Middle mode (empty guide, single lane, or multi-provider strips) and populates `hit_map`.
+    pub fn render_middle(
+        &mut self,
+        model: &MiddleOverlayModel,
+        interaction: &PaintInteraction,
+        scale: f32,
+        hit_map: &mut OverlayHitMap,
+    ) -> &Pixmap {
+        hit_map.clear();
+        let lw = model.width as f32;
+        let lh = model.height as f32;
+        let pw = (lw * scale).round().max(1.0) as u32;
+        let ph = (lh * scale).round().max(1.0) as u32;
+        let mut pixmap = self.ensure_pixmap(pw, ph);
+        let ts = Transform::from_scale(scale, scale);
+
+        self.draw_card_shell(&mut pixmap, lw, lh, 14.0, ts);
+
+        if let Some(ref guide) = model.empty_guide {
+            // Empty guide: padding 9px 30px 9px 13px, flex row center gap 10px
+            let text_x = 13.0f32;
+            let btn_w =
+                (self.measure_text_width(&guide.action_label, 11.5, Weight::SEMIBOLD, scale)
+                    + 20.0)
+                    .ceil()
+                    .max(66.0);
+            let btn_x = lw - 30.0 - btn_w;
+            let btn_y = (lh - 26.0) * 0.5;
+            let copy_max_w = (btn_x - 10.0 - text_x).max(40.0);
+
+            self.draw_text_clipped(
+                &mut pixmap,
+                "QuotaPacer",
+                text_x,
+                lh * 0.5 - 15.0,
+                13.0,
+                Weight::BOLD,
+                TEXT_1,
+                copy_max_w,
+                scale,
+            );
+            self.draw_text_clipped(
+                &mut pixmap,
+                &guide.title,
+                text_x,
+                lh * 0.5 + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_2,
+                copy_max_w,
+                scale,
+            );
+
+            let btn_rect = LogicalRect::new(btn_x, btn_y, btn_w, 26.0);
+            self.draw_button(
+                &mut pixmap,
+                btn_rect,
+                &guide.action_label,
+                ButtonStyle::Soft,
+                11.5,
+                interaction.hovered_control.as_ref() == Some(&ControlId::OpenSettings),
+                interaction.focused_control.as_ref() == Some(&ControlId::OpenSettings),
+                false,
+                scale,
+                ts,
+            );
+            hit_map.push_control(InteractiveRegion {
+                id: ControlId::OpenSettings,
+                rect: btn_rect,
+                cursor: CursorKind::Hand,
+                enabled: true,
+                focusable: true,
+                tooltip: None,
+            });
+
+            let menu_rect = LogicalRect::new(lw - 2.0 - 28.0, 4.0, 28.0, 28.0);
+            self.draw_more_button(
+                &mut pixmap,
+                menu_rect,
+                false,
+                interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
+                interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
+                interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+                ts,
+            );
+            hit_map.push_control(InteractiveRegion {
+                id: ControlId::MoreMenu,
+                rect: menu_rect,
+                cursor: CursorKind::Hand,
+                enabled: true,
+                focusable: true,
+                tooltip: Some(model.more_menu_label.clone()),
+            });
+            return self.store_pixmap(pixmap);
+        }
+
+        // Right middle-gutter (28px wide) holding 24x24 ⋯ button and optional hidden risk dot
+        let gutter_x = lw - 28.0;
+        let menu_top = if model.single.is_some() { 8.0 } else { 7.0 };
+        let menu_rect = LogicalRect::new(gutter_x + 2.0, menu_top, 24.0, 24.0);
+        self.draw_more_button(
+            &mut pixmap,
+            menu_rect,
+            false,
+            interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+            ts,
+        );
+        hit_map.push_control(InteractiveRegion {
+            id: ControlId::MoreMenu,
+            rect: menu_rect,
+            cursor: CursorKind::Hand,
+            enabled: true,
+            focusable: true,
+            tooltip: Some(model.more_menu_label.clone()),
+        });
+
+        if let Some(ref risk_label) = model.hidden_risk_label {
+            let dot_cx = gutter_x + 14.0;
+            let dot_cy = menu_top + 24.0 + 6.0 + 4.0;
+            self.draw_risk_dot(&mut pixmap, dot_cx, dot_cy, 4.0, ts);
+            hit_map.push_tooltip(
+                "middle:hidden-risk",
+                LogicalRect::new(dot_cx - 6.0, dot_cy - 6.0, 12.0, 12.0),
+                risk_label.clone(),
+            );
+        }
+
+        if let Some(ref single) = model.single {
+            // Padding: 9px 30px 9px 13px
+            let content_x = 13.0f32;
+            let content_right = lw - 30.0;
+            let content_w = content_right - content_x;
+            let icon_alpha = if single.is_stale { 140 } else { 255 };
+
+            if single.is_status {
+                let mut cx = content_x;
+                self.draw_provider_icon(
+                    &mut pixmap,
+                    single.provider,
+                    cx,
+                    11.0,
+                    14.0,
+                    [TEXT_1[0], TEXT_1[1], TEXT_1[2], icon_alpha],
+                    ts,
+                );
+                cx += 20.0;
+                let action_w = single.action.as_ref().map_or(0.0, |a| {
+                    (self.measure_text_width(&a.label, 10.5, Weight::SEMIBOLD, scale) + 14.0)
+                        .ceil()
+                        .max(54.0)
+                });
+                let title_right = if action_w > 0.0 {
+                    content_right - action_w - 8.0
+                } else {
+                    content_right
+                };
+                cx += self.draw_text_clipped(
+                    &mut pixmap,
+                    &single.provider_name,
+                    cx,
+                    10.5,
+                    12.5,
+                    Weight::BOLD,
+                    TEXT_1,
+                    (title_right - cx).max(20.0),
+                    scale,
+                );
+                cx += 6.0;
+                cx += self.draw_text(
+                    &mut pixmap,
+                    "·",
+                    cx,
+                    10.5,
+                    12.5,
+                    Weight::SEMIBOLD,
+                    TEXT_3,
+                    scale,
+                );
+                cx += 6.0;
+                if let Some(ref st) = single.status_title {
+                    self.draw_text_clipped(
+                        &mut pixmap,
+                        st,
+                        cx,
+                        11.5,
+                        11.0,
+                        Weight::SEMIBOLD,
+                        TEXT_1,
+                        (title_right - cx).max(20.0),
+                        scale,
+                    );
+                }
+
+                if let Some(ref action) = single.action {
+                    let btn_rect = LogicalRect::new(content_right - action_w, 9.0, action_w, 22.0);
+                    let id = ControlId::CliChoose(single.provider);
+                    self.draw_button(
+                        &mut pixmap,
+                        btn_rect,
+                        &action.label,
+                        ButtonStyle::Soft,
+                        10.5,
+                        interaction.hovered_control.as_ref() == Some(&id),
+                        interaction.focused_control.as_ref() == Some(&id),
+                        action.pending,
+                        scale,
+                        ts,
+                    );
+                    hit_map.push_control(InteractiveRegion {
+                        id,
+                        rect: btn_rect,
+                        cursor: if action.pending {
+                            CursorKind::Wait
+                        } else {
+                            CursorKind::Hand
+                        },
+                        enabled: !action.pending,
+                        focusable: true,
+                        tooltip: single.status_detail.clone(),
+                    });
+                }
+
+                if let Some(ref detail) = single.status_detail {
+                    self.draw_text_wrapped_2lines(
+                        &mut pixmap,
+                        detail,
+                        content_x,
+                        33.0,
+                        11.0,
+                        14.0,
+                        Weight::SEMIBOLD,
+                        TEXT_2,
+                        content_w,
+                        scale,
+                    );
+                    hit_map.push_tooltip(
+                        format!("middle:status:{}", single.provider.as_str()),
+                        LogicalRect::new(content_x, 30.0, content_w, 34.0),
+                        detail.clone(),
+                    );
+                }
+            } else {
+                // Row 1 (y=9..27): [icon 14] [name] · [windowLabel] ... [weeklyChip 54px]
+                let chip_x = content_right - 54.0;
+                let title_max_x = if single.weekly_chip.is_some() {
+                    chip_x - 8.0
+                } else {
+                    content_right
+                };
+                let mut cx = content_x;
+                self.draw_provider_icon(
+                    &mut pixmap,
+                    single.provider,
+                    cx,
+                    11.0,
+                    14.0,
+                    [TEXT_1[0], TEXT_1[1], TEXT_1[2], icon_alpha],
+                    ts,
+                );
+                cx += 20.0;
+                cx += self.draw_text_clipped(
+                    &mut pixmap,
+                    &single.provider_name,
+                    cx,
+                    10.5,
+                    12.5,
+                    Weight::BOLD,
+                    TEXT_1,
+                    (title_max_x - cx).max(20.0),
+                    scale,
+                );
+                if let Some(ref wlbl) = single.window_label {
+                    cx += 6.0;
+                    cx += self.draw_text(
+                        &mut pixmap,
+                        "·",
+                        cx,
+                        10.5,
+                        12.5,
+                        Weight::SEMIBOLD,
+                        TEXT_3,
+                        scale,
+                    );
+                    cx += 6.0;
+                    self.draw_text_clipped(
+                        &mut pixmap,
+                        wlbl,
+                        cx,
+                        10.5,
+                        12.5,
+                        Weight::SEMIBOLD,
+                        TEXT_2,
+                        (title_max_x - cx).max(20.0),
+                        scale,
+                    );
+                }
+
+                if let Some(ref chip) = single.weekly_chip {
+                    let chip_rect = LogicalRect::new(chip_x, 7.0, 54.0, 22.0);
+                    self.draw_weekly_chip(&mut pixmap, chip_rect, chip, scale, ts);
+                    hit_map.push_tooltip(
+                        format!("middle:weekly:{}", single.provider.as_str()),
+                        chip_rect,
+                        chip.label.clone(),
+                    );
+                }
+
+                // Row 2: gauge + right-aligned 16px value (44px col, 9px gap)
+                let gauge_w = content_w - 44.0 - 9.0;
+                if let Some(ref gauge) = single.gauge {
+                    self.draw_pace_gauge(&mut pixmap, content_x, 38.5, gauge_w, 5.0, gauge, ts);
+                    if let Some(ref val) = single.value {
+                        let vw = self.measure_text_width(val, 16.0, Weight::BOLD, scale);
+                        let col = usage_tone_color(gauge.tone);
+                        self.draw_text(
+                            &mut pixmap,
+                            val,
+                            (content_right - vw).max(content_x + gauge_w + 4.0),
+                            31.5,
+                            16.0,
+                            Weight::BOLD,
+                            col,
+                            scale,
+                        );
+                    }
+                }
+
+                // Meta line (y=51): verdict (withDetail) · timing
+                let mut mx = content_x;
+                if let Some(ref verdict) = single.verdict {
+                    mx += self.draw_verdict(
+                        &mut pixmap,
+                        verdict,
+                        true,
+                        mx,
+                        51.0,
+                        11.0,
+                        11.0,
+                        (content_right - mx).max(20.0),
+                        scale,
+                        ts,
+                    );
+                    mx += 5.0;
+                    mx += self.draw_text(
+                        &mut pixmap,
+                        "·",
+                        mx,
+                        51.0,
+                        11.0,
+                        Weight::SEMIBOLD,
+                        TEXT_3,
+                        scale,
+                    );
+                    mx += 5.0;
+                }
+                if let Some(ref timing) = single.timing {
+                    let col = if single.is_stale { WARN } else { TEXT_3 };
+                    self.draw_text_clipped(
+                        &mut pixmap,
+                        timing,
+                        mx,
+                        51.0,
+                        11.0,
+                        Weight::SEMIBOLD,
+                        col,
+                        (content_right - mx).max(20.0),
+                        scale,
+                    );
+                }
+
+                hit_map.push_tooltip(
+                    format!("middle:single:{}", single.provider.as_str()),
+                    LogicalRect::new(content_x, 31.0, content_w, 32.0),
+                    single.aria_label.clone(),
+                );
+            }
+
+            return self.store_pixmap(pixmap);
+        }
+
+        // Multi-provider Middle strips (padding 6px 28px 6px 11px, 36px per strip)
+        let left_x = 11.0f32;
+        let right_x = lw - 28.0;
+        let strip_w = right_x - left_x;
+        let lane_h = model.lane_height as f32;
+
+        for (idx, strip) in model.strips.iter().enumerate() {
+            let y = 6.0 + idx as f32 * lane_h;
+            if idx > 0 {
+                self.fill_rect_rgba(&mut pixmap, left_x, y, strip_w, 1.0, HAIRLINE, ts);
+            }
+
+            let cy = y + lane_h * 0.5;
+            let icon_alpha = if strip.is_stale { 140 } else { 255 };
+            self.draw_provider_icon(
+                &mut pixmap,
+                strip.provider,
+                left_x,
+                cy - 7.0,
+                14.0,
+                [TEXT_1[0], TEXT_1[1], TEXT_1[2], icon_alpha],
+                ts,
+            );
+
+            if strip.is_status {
+                let action_w = strip.action.as_ref().map_or(0.0, |a| {
+                    (self.measure_text_width(&a.label, 10.5, Weight::SEMIBOLD, scale) + 14.0)
+                        .ceil()
+                        .max(54.0)
+                });
+                let title_x = left_x + 20.0;
+                let title_w =
+                    (right_x - action_w - if action_w > 0.0 { 6.0 } else { 0.0 } - title_x)
+                        .max(20.0);
+                if let Some(ref st) = strip.status_title {
+                    self.draw_text_clipped(
+                        &mut pixmap,
+                        st,
+                        title_x,
+                        cy - 6.5,
+                        11.5,
+                        Weight::SEMIBOLD,
+                        TEXT_2,
+                        title_w,
+                        scale,
+                    );
+                }
+                if let Some(ref action) = strip.action {
+                    let btn_rect = LogicalRect::new(right_x - action_w, cy - 11.0, action_w, 22.0);
+                    let id = ControlId::CliChoose(strip.provider);
+                    self.draw_button(
+                        &mut pixmap,
+                        btn_rect,
+                        &action.label,
+                        ButtonStyle::Soft,
+                        10.5,
+                        interaction.hovered_control.as_ref() == Some(&id),
+                        interaction.focused_control.as_ref() == Some(&id),
+                        action.pending,
+                        scale,
+                        ts,
+                    );
+                    hit_map.push_control(InteractiveRegion {
+                        id,
+                        rect: btn_rect,
+                        cursor: if action.pending {
+                            CursorKind::Wait
+                        } else {
+                            CursorKind::Hand
+                        },
+                        enabled: !action.pending,
+                        focusable: true,
+                        tooltip: Some(strip.aria_label.clone()),
+                    });
+                }
+                hit_map.push_tooltip(
+                    format!("middle:strip:{}", strip.provider.as_str()),
+                    LogicalRect::new(left_x, y, strip_w, lane_h),
+                    strip.aria_label.clone(),
+                );
+                continue;
+            }
+
+            // Grid: 14px icon | 6 | 16px period | 6 | gauge(flex) | 6 | 40px val | 6 | 50px cd | 6 | 54px chip
+            let period_x = left_x + 14.0 + 6.0;
+            let gauge_x = period_x + 16.0 + 6.0;
+            let chip_x = right_x - 54.0;
+            let cd_right = chip_x - 6.0;
+            let val_right = cd_right - 50.0 - 6.0;
+            let gauge_w = (val_right - 40.0 - 6.0 - gauge_x).max(20.0);
+
+            if let Some(ref period) = strip.period {
+                self.draw_text_clipped(
+                    &mut pixmap,
+                    period,
+                    period_x,
+                    cy - 5.5,
+                    10.0,
+                    Weight::BOLD,
+                    TEXT_2,
+                    18.0,
+                    scale,
+                );
+            }
+
+            if let Some(ref gauge) = strip.gauge {
+                self.draw_pace_gauge(&mut pixmap, gauge_x, cy - 2.5, gauge_w, 5.0, gauge, ts);
+                if let Some(ref val) = strip.value {
+                    let vw = self.measure_text_width(val, 13.0, Weight::BOLD, scale);
+                    let col = usage_tone_color(gauge.tone);
+                    let vx = val_right - vw;
+                    if strip.alert {
+                        self.draw_alert_badge(
+                            &mut pixmap,
+                            vx - 14.0,
+                            cy - 5.5,
+                            11.0,
+                            DANGER,
+                            scale,
+                            ts,
+                        );
+                    }
+                    self.draw_text(
+                        &mut pixmap,
+                        val,
+                        vx,
+                        cy - 7.5,
+                        13.0,
+                        Weight::BOLD,
+                        col,
+                        scale,
+                    );
+                }
+            }
+
+            if let Some(ref cd) = strip.countdown_text {
+                let col = if strip.is_stale { WARN } else { TEXT_3 };
+                let cw = self.measure_text_width(cd, 10.5, Weight::SEMIBOLD, scale);
+                let cx = (cd_right - cw).max(val_right + 4.0);
+                self.draw_text_clipped(
+                    &mut pixmap,
+                    cd,
+                    cx,
+                    cy - 6.0,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    col,
+                    50.0,
+                    scale,
+                );
+            }
+
+            if let Some(ref chip) = strip.weekly_chip {
+                let chip_rect = LogicalRect::new(chip_x, cy - 11.0, 54.0, 22.0);
+                self.draw_weekly_chip(&mut pixmap, chip_rect, chip, scale, ts);
+                hit_map.push_tooltip(
+                    format!("middle:weekly:{}", strip.provider.as_str()),
+                    chip_rect,
+                    chip.label.clone(),
+                );
+            }
+
+            hit_map.push_tooltip(
+                format!("middle:strip:{}", strip.provider.as_str()),
+                LogicalRect::new(left_x, y, chip_x - left_x, lane_h),
+                strip.aria_label.clone(),
+            );
+        }
+
+        self.store_pixmap(pixmap)
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Shared drawing primitives                                           */
+    /* ------------------------------------------------------------------ */
+
+    pub fn draw_card_shell(
+        &self,
+        pixmap: &mut Pixmap,
+        w_f: f32,
+        h_f: f32,
+        radius: f32,
+        ts: Transform,
+    ) {
+        let card_path = rounded_rect_path(0.5, 0.5, w_f - 1.0, h_f - 1.0, radius);
+        let mut bg = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bg.set_color_rgba8(SURFACE[0], SURFACE[1], SURFACE[2], 255);
+        pixmap.fill_path(&card_path, &bg, FillRule::Winding, ts, None);
+
+        // Top sheen: linear-gradient(180deg, rgb(255 255 255 / 2.5%), transparent 40%)
+        if let Some(shader) = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(0.0, h_f * 0.40),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 7)),
+                GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 0)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let sheen = Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
+            pixmap.fill_path(&card_path, &sheen, FillRule::Winding, ts, None);
+        }
+
+        // Subtle inset top highlight (box-shadow: inset 0 1px rgb(255 255 255 / 5%))
+        if let Some(top_line) = Rect::from_xywh(radius, 1.0, (w_f - radius * 2.0).max(0.0), 1.0) {
+            let mut hp = Paint::default();
+            hp.set_color_rgba8(255, 255, 255, 13);
+            pixmap.fill_rect(top_line, &hp, ts, None);
+        }
+
+        // 1px --hairline-strong border
+        let mut border = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        border.set_color_rgba8(
+            HAIRLINE_STRONG[0],
+            HAIRLINE_STRONG[1],
+            HAIRLINE_STRONG[2],
+            HAIRLINE_STRONG[3],
+        );
+        pixmap.stroke_path(
+            &card_path,
+            &border,
+            &Stroke {
+                width: 1.0,
+                ..Default::default()
+            },
+            ts,
+            None,
+        );
+    }
+
+    pub fn draw_focus_ring(
+        &self,
+        pixmap: &mut Pixmap,
+        rect: LogicalRect,
+        radius: f32,
+        ts: Transform,
+    ) {
+        let path = rounded_rect_path(
+            rect.x - 1.5,
+            rect.y - 1.5,
+            rect.w + 3.0,
+            rect.h + 3.0,
+            radius + 1.5,
+        );
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(FOCUS[0], FOCUS[1], FOCUS[2], FOCUS[3]);
+        pixmap.stroke_path(
+            &path,
+            &paint,
+            &Stroke {
+                width: 2.0,
+                ..Default::default()
+            },
+            ts,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_button(
+        &mut self,
+        pixmap: &mut Pixmap,
+        rect: LogicalRect,
+        label: &str,
+        style: ButtonStyle,
+        font_size: f32,
+        hovered: bool,
+        focused: bool,
+        disabled: bool,
+        scale: f32,
+        ts: Transform,
+    ) {
+        let (bg_col, border_col, text_col) = match style {
+            ButtonStyle::Primary => {
+                let bg = if hovered && !disabled {
+                    [0x7a, 0xe9, 0xb8, if disabled { 153 } else { 255 }]
+                } else {
+                    [SAFE[0], SAFE[1], SAFE[2], if disabled { 153 } else { 255 }]
+                };
+                (
+                    bg,
+                    [0, 0, 0, 0],
+                    [0x0d, 0x1f, 0x17, if disabled { 153 } else { 255 }],
+                )
+            }
+            ButtonStyle::Soft => {
+                let a = if hovered && !disabled { 28 } else { 18 };
+                let ta = if disabled { 153 } else { 255 };
+                (
+                    [255, 255, 255, a],
+                    HAIRLINE_STRONG,
+                    [TEXT_1[0], TEXT_1[1], TEXT_1[2], ta],
+                )
+            }
+            ButtonStyle::Ghost => {
+                let a = if hovered && !disabled { 28 } else { 0 };
+                let ta = if disabled { 153 } else { 255 };
+                (
+                    [255, 255, 255, a],
+                    HAIRLINE_STRONG,
+                    [TEXT_2[0], TEXT_2[1], TEXT_2[2], ta],
+                )
+            }
+        };
+
+        let path = rounded_rect_path(rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 8.0);
+        if bg_col[3] > 0 {
+            let mut bp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bp.set_color_rgba8(bg_col[0], bg_col[1], bg_col[2], bg_col[3]);
+            pixmap.fill_path(&path, &bp, FillRule::Winding, ts, None);
+        }
+        if border_col[3] > 0 {
+            let mut bd = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bd.set_color_rgba8(border_col[0], border_col[1], border_col[2], border_col[3]);
+            pixmap.stroke_path(
+                &path,
+                &bd,
+                &Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                },
+                ts,
+                None,
+            );
+        }
+
+        let tw = self.measure_text_width(label, font_size, Weight::SEMIBOLD, scale);
+        let tx = rect.x + ((rect.w - tw) * 0.5).max(4.0);
+        let ty = rect.y + (rect.h - font_size * 1.15) * 0.5;
+        self.draw_text_clipped(
+            pixmap,
+            label,
+            tx,
+            ty,
+            font_size,
+            Weight::SEMIBOLD,
+            text_col,
+            (rect.w - 8.0).max(10.0),
+            scale,
+        );
+        if focused {
+            self.draw_focus_ring(pixmap, rect, 8.0, ts);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_more_button(
+        &self,
+        pixmap: &mut Pixmap,
+        rect: LogicalRect,
+        vertical: bool,
+        hovered: bool,
+        pressed: bool,
+        focused: bool,
+        ts: Transform,
+    ) {
+        if pressed || hovered {
+            let path = rounded_rect_path(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if vertical { 6.0 } else { 8.0 },
+            );
+            let mut bg = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bg.set_color_rgba8(255, 255, 255, if pressed { 31 } else { 20 });
+            pixmap.fill_path(&path, &bg, FillRule::Winding, ts, None);
+        }
+        let dot_col = if pressed {
+            [0xee, 0xf1, 0xf4, 255]
+        } else if hovered {
+            [0xd0, 0xd5, 0xdc, 255]
+        } else {
+            [0x85, 0x8d, 0x98, 255]
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(dot_col[0], dot_col[1], dot_col[2], dot_col[3]);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let step = if vertical { 4.5f32 } else { 6.0f32 };
+        let r = if vertical { 1.15f32 } else { 1.5f32 };
+        for d in [-step, 0.0, step] {
+            let (px, py) = if vertical { (cx, cy + d) } else { (cx + d, cy) };
+            if let Some(c) = PathBuilder::from_circle(px, py, r) {
+                pixmap.fill_path(&c, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        if focused {
+            self.draw_focus_ring(pixmap, rect, if vertical { 6.0 } else { 8.0 }, ts);
+        }
+    }
+
+    pub fn draw_risk_dot(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, ts: Transform) {
+        if let Some(outer) = PathBuilder::from_circle(cx, cy, r + 1.0) {
+            let mut op = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            op.set_color_rgba8(DANGER[0], DANGER[1], DANGER[2], 102);
+            pixmap.fill_path(&outer, &op, FillRule::Winding, ts, None);
+        }
+        if let Some(border) = PathBuilder::from_circle(cx, cy, r) {
+            let mut bp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bp.set_color_rgba8(SURFACE[0], SURFACE[1], SURFACE[2], 255);
+            pixmap.fill_path(&border, &bp, FillRule::Winding, ts, None);
+        }
+        if let Some(inner) = PathBuilder::from_circle(cx, cy, (r - 1.5).max(1.5)) {
+            let mut ip = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            ip.set_color_rgba8(DANGER[0], DANGER[1], DANGER[2], 255);
+            pixmap.fill_path(&inner, &ip, FillRule::Winding, ts, None);
+        }
+    }
+
+    pub fn draw_weekly_chip(
+        &mut self,
+        pixmap: &mut Pixmap,
+        rect: LogicalRect,
+        chip: &WeeklyChipModel,
+        scale: f32,
+        ts: Transform,
+    ) {
+        let (bg, border, val_col) = match chip.state {
+            WeeklyChipState::Ok => ([255, 255, 255, 10], HAIRLINE, TEXT_1),
+            WeeklyChipState::Over => (WARN_SOFT, [WARN[0], WARN[1], WARN[2], 77], WARN),
+            WeeklyChipState::Risk => (DANGER_SOFT, [DANGER[0], DANGER[1], DANGER[2], 92], DANGER),
+        };
+        let path = rounded_rect_path(rect.x + 0.5, rect.y + 0.5, rect.w - 1.0, rect.h - 1.0, 7.0);
+        let mut bp = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bp.set_color_rgba8(bg[0], bg[1], bg[2], bg[3]);
+        pixmap.fill_path(&path, &bp, FillRule::Winding, ts, None);
+        let mut bdp = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bdp.set_color_rgba8(border[0], border[1], border[2], border[3]);
+        pixmap.stroke_path(
+            &path,
+            &bdp,
+            &Stroke {
+                width: 1.0,
+                ..Default::default()
+            },
+            ts,
+            None,
+        );
+
+        let key_w = self.measure_text_width("7d", 10.0, Weight::BOLD, scale);
+        let val_w = self.measure_text_width(&chip.value, 11.0, Weight::SEMIBOLD, scale);
+        let alert_w = if chip.state != WeeklyChipState::Ok {
+            self.measure_text_width("!", 11.0, Weight::BOLD, scale) + 2.0
+        } else {
+            0.0
+        };
+        let total_w = key_w + 4.0 + val_w + alert_w;
+        let mut cx = rect.x + ((rect.w - total_w) * 0.5).max(3.0);
+        cx += self.draw_text(
+            pixmap,
+            "7d",
+            cx,
+            rect.y + 5.5,
+            10.0,
+            Weight::BOLD,
+            TEXT_3,
+            scale,
+        );
+        cx += 4.0;
+        cx += self.draw_text(
+            pixmap,
+            &chip.value,
+            cx,
+            rect.y + 4.5,
+            11.0,
+            Weight::SEMIBOLD,
+            val_col,
+            scale,
+        );
+        if chip.state != WeeklyChipState::Ok {
+            self.draw_text(
+                pixmap,
+                "!",
+                cx + 1.5,
+                rect.y + 4.5,
+                11.0,
+                Weight::BOLD,
+                val_col,
+                scale,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_provider_icon(
+        &self,
+        pixmap: &mut Pixmap,
+        provider: ProviderId,
+        x: f32,
+        y: f32,
+        size: f32,
+        rgba: [u8; 4],
+        ts: Transform,
+    ) {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        match provider {
+            ProviderId::Codex => {
+                let icon_ts = Transform::from_scale(size / 24.0, size / 24.0)
+                    .post_translate(x, y)
+                    .post_concat(ts);
+                pixmap.fill_path(&self.codex_path, &paint, FillRule::Winding, icon_ts, None);
+            }
+            ProviderId::ClaudeCode => {
+                let icon_ts = Transform::from_scale(size / 24.0, size / 24.0)
+                    .post_translate(x, y)
+                    .post_concat(ts);
+                pixmap.fill_path(&self.claude_path, &paint, FillRule::EvenOdd, icon_ts, None);
+            }
+            ProviderId::Antigravity => {
+                let s = size / 84.0;
+                let icon_ts = Transform::from_translate(-13.74, -14.95)
+                    .post_scale(s, s)
+                    .post_translate(x, y)
+                    .post_concat(ts);
+                pixmap.fill_path(&self.ag_path, &paint, FillRule::Winding, icon_ts, None);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_verdict(
+        &mut self,
+        pixmap: &mut Pixmap,
+        verdict: &Verdict,
+        with_detail: bool,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        alert_size: f32,
+        max_w: f32,
+        scale: f32,
+        ts: Transform,
+    ) -> f32 {
+        let col = match verdict.tone {
+            VerdictTone::Ok => SAFE,
+            VerdictTone::Muted => TEXT_2,
+            VerdictTone::Warn => WARN,
+            VerdictTone::Danger => DANGER,
+        };
+        let mut cx = x;
+        match verdict.glyph {
+            VerdictGlyph::Alert => {
+                self.draw_alert_badge(
+                    pixmap,
+                    cx,
+                    y + (font_size - alert_size) * 0.5 + 1.0,
+                    alert_size,
+                    col,
+                    scale,
+                    ts,
+                );
+                cx += alert_size + 4.0;
+            }
+            VerdictGlyph::Check => {
+                let mut pb = PathBuilder::new();
+                let gy = y + font_size * 0.55;
+                pb.move_to(cx + 1.0, gy);
+                pb.line_to(cx + 3.5, gy + 2.6);
+                pb.line_to(cx + 8.0, gy - 2.8);
+                if let Some(p) = pb.finish() {
+                    let mut paint = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    paint.set_color_rgba8(col[0], col[1], col[2], col[3]);
+                    pixmap.stroke_path(
+                        &p,
+                        &paint,
+                        &Stroke {
+                            width: 1.5,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            ..Default::default()
+                        },
+                        ts,
+                        None,
+                    );
+                }
+                cx += 13.0;
+            }
+            VerdictGlyph::Observe => {
+                let mut paint = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                paint.set_color_rgba8(col[0], col[1], col[2], col[3]);
+                let gy = y + font_size * 0.65;
+                for dx in [1.5f32, 4.5, 7.5] {
+                    if let Some(c) = PathBuilder::from_circle(cx + dx, gy, 1.0) {
+                        pixmap.fill_path(&c, &paint, FillRule::Winding, ts, None);
+                    }
+                }
+                cx += 13.0;
+            }
+            VerdictGlyph::Borrow => {
+                let mut pb = PathBuilder::new();
+                let gy = y + font_size * 0.55;
+                pb.move_to(cx + 1.5, gy + 2.5);
+                pb.line_to(cx + 7.5, gy - 3.0);
+                pb.move_to(cx + 3.5, gy - 3.0);
+                pb.line_to(cx + 7.5, gy - 3.0);
+                pb.line_to(cx + 7.5, gy + 1.0);
+                if let Some(p) = pb.finish() {
+                    let mut paint = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    paint.set_color_rgba8(col[0], col[1], col[2], col[3]);
+                    pixmap.stroke_path(
+                        &p,
+                        &paint,
+                        &Stroke {
+                            width: 1.4,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            ..Default::default()
+                        },
+                        ts,
+                        None,
+                    );
+                }
+                cx += 13.0;
+            }
+            VerdictGlyph::None => {}
+        }
+        let body = if with_detail {
+            verdict.phrase()
+        } else {
+            verdict.text.clone()
+        };
+        let avail = (max_w - (cx - x)).max(12.0);
+        let tw = self.draw_text_clipped(
+            pixmap,
+            &body,
+            cx,
+            y,
+            font_size,
+            Weight::SEMIBOLD,
+            col,
+            avail,
+            scale,
+        );
+        (cx - x) + tw
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_alert_badge(
+        &mut self,
+        pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        size: f32,
+        bg_col: [u8; 4],
+        scale: f32,
+        ts: Transform,
+    ) {
+        let r = size * 0.5;
+        if let Some(c) = PathBuilder::from_circle(x + r, y + r, r) {
+            let mut p = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            p.set_color_rgba8(bg_col[0], bg_col[1], bg_col[2], bg_col[3]);
+            pixmap.fill_path(&c, &p, FillRule::Winding, ts, None);
+        }
+        let fs = (size * 0.72).max(7.5);
+        let tw = self.measure_text_width("!", fs, Weight::BOLD, scale);
+        self.draw_text(
+            pixmap,
+            "!",
+            x + (size - tw) * 0.5,
+            y + (size - fs) * 0.25,
+            fs,
+            Weight::BOLD,
+            SURFACE,
+            scale,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_pace_gauge(
+        &mut self,
+        pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w_f: f32,
+        h_f: f32,
+        model: &PaceGaugeModel,
+        ts: Transform,
+    ) {
+        let pw = pixmap.width();
+        let ph = pixmap.height();
+        let r = h_f * 0.5;
+        let track_path = rounded_rect_path(x, y, w_f, h_f, r);
+
+        let mut track_paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        if model.hollow {
+            track_paint.set_color_rgba8(255, 255, 255, 10);
+        } else {
+            track_paint.set_color_rgba8(TRACK[0], TRACK[1], TRACK[2], 255);
+        }
+        pixmap.fill_path(&track_path, &track_paint, FillRule::Winding, ts, None);
+
+        let need_mask = self
+            .mask_buf
+            .as_ref()
+            .is_none_or(|m| m.width() != pw || m.height() != ph);
+        if need_mask {
+            self.mask_buf = Some(Mask::new(pw, ph).expect("mask"));
+            self.stripe_mask_buf = Some(Mask::new(pw, ph).expect("stripe mask"));
+        }
+        let clip_mask = self.mask_buf.as_mut().unwrap();
+        clip_mask.clear();
+        clip_mask.fill_path(&track_path, FillRule::Winding, true, ts);
+
+        let fill_rgb = match model.tone {
+            UsageTone::Normal => SAFE,
+            UsageTone::Warning => WARN,
+            UsageTone::Danger => DANGER,
+        };
+
+        // Borrow span [from..to]
+        if let Some(borrow) = model.borrow {
+            let bx = x + w_f * (borrow.from as f32 / 100.0);
+            let bw = w_f * ((borrow.to - borrow.from).max(0.0) as f32 / 100.0);
+            if bw > 0.4 {
+                if let Some(rect) = Rect::from_xywh(bx, y, bw, h_f) {
+                    let bcol = borrow_stage_color(borrow.stage);
+                    let mut bp = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    bp.set_color_rgba8(bcol[0], bcol[1], bcol[2], 87);
+                    pixmap.fill_rect(rect, &bp, ts, Some(clip_mask));
+                }
+            }
+        }
+
+        let remaining = model.remaining.unwrap_or(0.0) as f32;
+        if model.hollow {
+            let hw = w_f * (remaining.clamp(0.0, 100.0) / 100.0);
+            if hw > 0.5 {
+                let hp = rounded_rect_path(
+                    x + 0.5,
+                    y + 0.5,
+                    (hw - 1.0).max(0.5),
+                    (h_f - 1.0).max(0.5),
+                    r,
+                );
+                let mut fill_p = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                fill_p.set_color_rgba8(fill_rgb[0], fill_rgb[1], fill_rgb[2], 26);
+                pixmap.fill_path(&hp, &fill_p, FillRule::Winding, ts, Some(clip_mask));
+                let mut stroke_p = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                stroke_p.set_color_rgba8(fill_rgb[0], fill_rgb[1], fill_rgb[2], 255);
+                pixmap.stroke_path(
+                    &hp,
+                    &stroke_p,
+                    &Stroke {
+                        width: 1.0,
+                        ..Default::default()
+                    },
+                    ts,
+                    Some(clip_mask),
+                );
+            }
+        } else {
+            let safe_w = w_f * (model.safe.clamp(0.0, 100.0) as f32 / 100.0);
+            if safe_w > 0.0 {
+                if let Some(rect) = Rect::from_xywh(x, y, safe_w, h_f) {
+                    let mut sp = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    sp.set_color_rgba8(fill_rgb[0], fill_rgb[1], fill_rgb[2], 255);
+                    pixmap.fill_rect(rect, &sp, ts, Some(clip_mask));
+                }
+            }
+
+            if let Some(hatch) = model.hatch {
+                let hx = x + w_f * (hatch.from as f32 / 100.0);
+                let hw = w_f * ((hatch.to - hatch.from).max(0.0) as f32 / 100.0);
+                if hw > 0.4 {
+                    if let Some(rect) = Rect::from_xywh(hx, y, hw, h_f) {
+                        let (hcol, tint_a, stripe_a, stroke_w, step) = match hatch.tone {
+                            crate::overlay_model::HatchTone::Risk => {
+                                (DANGER, 77u8, 255u8, 1.8f32, 4.5f32)
+                            }
+                            crate::overlay_model::HatchTone::Provisional => {
+                                (fill_rgb, 32u8, 140u8, 1.5f32, 5.2f32)
+                            }
+                            crate::overlay_model::HatchTone::Confirmed => {
+                                (fill_rgb, 56u8, 235u8, 1.5f32, 5.2f32)
+                            }
+                        };
+                        let mut tint = Paint {
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        tint.set_color_rgba8(hcol[0], hcol[1], hcol[2], tint_a);
+                        pixmap.fill_rect(rect, &tint, ts, Some(clip_mask));
+
+                        let stripe_mask = self.stripe_mask_buf.as_mut().unwrap();
+                        stripe_mask.clear();
+                        stripe_mask.fill_path(
+                            &PathBuilder::from_rect(rect),
+                            FillRule::Winding,
+                            true,
+                            ts,
+                        );
+                        stripe_mask.intersect_path(&track_path, FillRule::Winding, true, ts);
+
+                        let mut pb = PathBuilder::new();
+                        let mut sx = hx - h_f - 4.0;
+                        while sx < hx + hw + h_f + 4.0 {
+                            pb.move_to(sx, y + h_f + 1.0);
+                            pb.line_to(sx + h_f + 2.0, y - 1.0);
+                            sx += step;
+                        }
+                        if let Some(stripe_path) = pb.finish() {
+                            let mut sp = Paint {
+                                anti_alias: true,
+                                ..Default::default()
+                            };
+                            sp.set_color_rgba8(hcol[0], hcol[1], hcol[2], stripe_a);
+                            pixmap.stroke_path(
+                                &stripe_path,
+                                &sp,
+                                &Stroke {
+                                    width: stroke_w,
+                                    ..Default::default()
+                                },
+                                ts,
+                                Some(stripe_mask),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if model.risk {
+            if let Some(rect) = Rect::from_xywh(x, y, 3.0, h_f) {
+                let mut rp = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                rp.set_color_rgba8(DANGER[0], DANGER[1], DANGER[2], 255);
+                pixmap.fill_rect(rect, &rp, ts, Some(clip_mask));
+            }
+        }
+
+        if let Some(planned) = model.planned_remaining {
+            let plan_x = x + w_f * (planned.clamp(0.0, 100.0) as f32 / 100.0);
+            let halo_path = rounded_rect_path(plan_x - 2.0, y - 4.0, 4.0, h_f + 8.0, 1.5);
+            let mut halo_paint = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            halo_paint.set_color_rgba8(SURFACE[0], SURFACE[1], SURFACE[2], 217);
+            pixmap.fill_path(&halo_path, &halo_paint, FillRule::Winding, ts, None);
+
+            let tick_path = rounded_rect_path(plan_x - 1.0, y - 3.0, 2.0, h_f + 6.0, 1.0);
+            let mut tick_paint = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            tick_paint.set_color_rgba8(PLAN[0], PLAN[1], PLAN[2], 255);
+            pixmap.fill_path(&tick_path, &tick_paint, FillRule::Winding, ts, None);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rect_rgba(
+        &self,
+        pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rgba: [u8; 4],
+        ts: Transform,
+    ) {
+        if let Some(rect) = Rect::from_xywh(x, y, w, h) {
+            let mut p = Paint::default();
+            p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+            pixmap.fill_rect(rect, &p, ts, None);
+        }
+    }
+
+    pub fn measure_text_width(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: Weight,
+        scale: f32,
+    ) -> f32 {
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(font_size * scale, (font_size * 1.25) * scale),
+        );
+        let attrs = Attrs::new()
+            .family(Family::Name(&self.family_name))
+            .weight(weight);
+        buffer.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+        let mut max_w = 0.0f32;
+        for run in buffer.layout_runs() {
+            if run.line_w > max_w {
+                max_w = run.line_w;
+            }
+        }
+        max_w / scale
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_clipped(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x_logical: f32,
+        y_logical: f32,
+        font_size: f32,
+        weight: Weight,
+        rgba: [u8; 4],
+        max_width: f32,
+        scale: f32,
+    ) -> f32 {
+        if max_width <= 0.0 || text.is_empty() {
+            return 0.0;
+        }
+        let full_w = self.measure_text_width(text, font_size, weight, scale);
+        if full_w <= max_width + 0.5 {
+            return self.draw_text(
+                pixmap, text, x_logical, y_logical, font_size, weight, rgba, scale,
+            );
+        }
+        let ellipsis = "…";
+        let chars: Vec<char> = text.chars().collect();
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let mut candidate: String = chars[..mid].iter().collect();
+            candidate.push_str(ellipsis);
+            if self.measure_text_width(&candidate, font_size, weight, scale) <= max_width {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let mut truncated: String = chars[..lo].iter().collect();
+        truncated.push_str(ellipsis);
+        self.draw_text(
+            pixmap, &truncated, x_logical, y_logical, font_size, weight, rgba, scale,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_wrapped_2lines(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x_logical: f32,
+        y_logical: f32,
+        font_size: f32,
+        line_height: f32,
+        weight: Weight,
+        rgba: [u8; 4],
+        max_width: f32,
+        scale: f32,
+    ) {
+        if self.measure_text_width(text, font_size, weight, scale) <= max_width {
+            self.draw_text(
+                pixmap, text, x_logical, y_logical, font_size, weight, rgba, scale,
+            );
+            return;
+        }
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut line1 = String::new();
+        let mut split_idx = 0usize;
+        for (i, word) in words.iter().enumerate() {
+            let candidate = if line1.is_empty() {
+                (*word).to_string()
+            } else {
+                format!("{line1} {word}")
+            };
+            if self.measure_text_width(&candidate, font_size, weight, scale) <= max_width
+                || line1.is_empty()
+            {
+                line1 = candidate;
+                split_idx = i + 1;
+            } else {
+                break;
+            }
+        }
+        self.draw_text_clipped(
+            pixmap, &line1, x_logical, y_logical, font_size, weight, rgba, max_width, scale,
+        );
+        if split_idx < words.len() {
+            let rest = words[split_idx..].join(" ");
+            self.draw_text_clipped(
+                pixmap,
+                &rest,
+                x_logical,
+                y_logical + line_height,
+                font_size,
+                weight,
+                rgba,
+                max_width,
+                scale,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x_logical: f32,
+        y_logical: f32,
+        font_size: f32,
+        weight: Weight,
+        rgba: [u8; 4],
+        scale: f32,
+    ) -> f32 {
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(font_size * scale, (font_size * 1.25) * scale),
+        );
+        let attrs = Attrs::new()
+            .family(Family::Name(&self.family_name))
+            .weight(weight);
+        buffer.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+
+        let ox = (x_logical * scale).round() as i32;
+        let oy = (y_logical * scale).round() as i32;
+        let pw = pixmap.width() as i32;
+        let ph = pixmap.height() as i32;
+        let data = pixmap.data_mut();
+        let lut = if scale >= 1.5 {
+            &self.gamma_lut_hi
+        } else {
+            &self.gamma_lut_1x
+        };
+        let mut max_w = 0.0f32;
+        let col = TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+
+        for run in buffer.layout_runs() {
+            if run.line_w > max_w {
+                max_w = run.line_w;
+            }
+            for glyph in run.glyphs.iter() {
+                let physical = glyph.physical((0.0, 0.0), 1.0);
+                let Some(img) = self
+                    .swash_cache
+                    .get_image(&mut self.font_system, physical.cache_key)
+                else {
+                    continue;
+                };
+                let gx = ox + physical.x + img.placement.left;
+                let gy = oy + run.line_y.round() as i32 + physical.y - img.placement.top;
+                let gw = img.placement.width as i32;
+                let gh = img.placement.height as i32;
+
+                for iy in 0..gh {
+                    let dy = gy + iy;
+                    if dy < 0 || dy >= ph {
+                        continue;
+                    }
+                    for ix in 0..gw {
+                        let dx = gx + ix;
+                        if dx < 0 || dx >= pw {
+                            continue;
+                        }
+                        let raw_cov = img.data[(iy * gw + ix) as usize];
+                        if raw_cov == 0 {
+                            continue;
+                        }
+                        let cov = lut[raw_cov as usize];
+                        let sa = (u32::from(cov) * u32::from(col.a()) + 127) / 255;
+                        if sa == 0 {
+                            continue;
+                        }
+                        let sr = (u32::from(col.r()) * sa + 127) / 255;
+                        let sg = (u32::from(col.g()) * sa + 127) / 255;
+                        let sb = (u32::from(col.b()) * sa + 127) / 255;
+
+                        let idx = ((dy * pw + dx) * 4) as usize;
+                        let inv_sa = 255 - sa;
+                        data[idx] =
+                            (sr + (u32::from(data[idx]) * inv_sa + 127) / 255).min(255) as u8;
+                        data[idx + 1] =
+                            (sg + (u32::from(data[idx + 1]) * inv_sa + 127) / 255).min(255) as u8;
+                        data[idx + 2] =
+                            (sb + (u32::from(data[idx + 2]) * inv_sa + 127) / 255).min(255) as u8;
+                        data[idx + 3] =
+                            (sa + (u32::from(data[idx + 3]) * inv_sa + 127) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        max_w / scale
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ButtonStyle {
+    Primary,
+    Soft,
+    Ghost,
+}
+
+pub fn usage_tone_color(tone: UsageTone) -> [u8; 4] {
+    match tone {
+        UsageTone::Normal => TEXT_1,
+        UsageTone::Warning => WARN,
+        UsageTone::Danger => DANGER,
+    }
+}
+
+pub fn borrow_stage_color(stage: PlanColorStage) -> [u8; 4] {
+    match stage {
+        PlanColorStage::Reserve => SAFE,
+        PlanColorStage::Near | PlanColorStage::Borrow1 => BORROW_1,
+        PlanColorStage::Borrow2 => BORROW_2,
+        PlanColorStage::Borrow3 => BORROW_3,
+    }
+}
+
+pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> SkiaPath {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish().expect("rounded rect")
+}
+
+fn parse_svg_path(d: &str) -> Option<SkiaPath> {
+    let mut pb = PathBuilder::new();
+    let (mut cx, mut cy) = (0.0f64, 0.0f64);
+    let (mut sx, mut sy) = (0.0f64, 0.0f64);
+    let mut last_ctrl: Option<(f64, f64)> = None;
+
+    for seg in PathParser::from(d) {
+        let seg = seg.ok()?;
+        match seg {
+            PathSegment::MoveTo { abs, x, y } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                pb.move_to(nx as f32, ny as f32);
+                cx = nx;
+                cy = ny;
+                sx = nx;
+                sy = ny;
+                last_ctrl = None;
+            }
+            PathSegment::LineTo { abs, x, y } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                pb.line_to(nx as f32, ny as f32);
+                cx = nx;
+                cy = ny;
+                last_ctrl = None;
+            }
+            PathSegment::HorizontalLineTo { abs, x } => {
+                let nx = if abs { x } else { cx + x };
+                pb.line_to(nx as f32, cy as f32);
+                cx = nx;
+                last_ctrl = None;
+            }
+            PathSegment::VerticalLineTo { abs, y } => {
+                let ny = if abs { y } else { cy + y };
+                pb.line_to(cx as f32, ny as f32);
+                cy = ny;
+                last_ctrl = None;
+            }
+            PathSegment::Quadratic { abs, x1, y1, x, y } => {
+                let (q1x, q1y) = if abs { (x1, y1) } else { (cx + x1, cy + y1) };
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                pb.quad_to(q1x as f32, q1y as f32, nx as f32, ny as f32);
+                last_ctrl = Some((q1x, q1y));
+                cx = nx;
+                cy = ny;
+            }
+            PathSegment::SmoothQuadratic { abs, x, y } => {
+                let (q1x, q1y) = match last_ctrl {
+                    Some((px, py)) => (2.0 * cx - px, 2.0 * cy - py),
+                    None => (cx, cy),
+                };
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                pb.quad_to(q1x as f32, q1y as f32, nx as f32, ny as f32);
+                last_ctrl = Some((q1x, q1y));
+                cx = nx;
+                cy = ny;
+            }
+            PathSegment::CurveTo {
+                abs,
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                let (c1x, c1y) = if abs { (x1, y1) } else { (cx + x1, cy + y1) };
+                let (c2x, c2y) = if abs { (x2, y2) } else { (cx + x2, cy + y2) };
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                pb.cubic_to(
+                    c1x as f32, c1y as f32, c2x as f32, c2y as f32, nx as f32, ny as f32,
+                );
+                last_ctrl = Some((c2x, c2y));
+                cx = nx;
+                cy = ny;
+            }
+            PathSegment::EllipticalArc {
+                abs,
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let (nx, ny) = if abs { (x, y) } else { (cx + x, cy + y) };
+                arc_to_beziers(
+                    &mut pb,
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    x_axis_rotation,
+                    large_arc,
+                    sweep,
+                    nx,
+                    ny,
+                );
+                cx = nx;
+                cy = ny;
+                last_ctrl = None;
+            }
+            PathSegment::ClosePath { .. } => {
+                pb.close();
+                cx = sx;
+                cy = sy;
+                last_ctrl = None;
+            }
+            _ => {}
+        }
+    }
+    pb.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn arc_to_beziers(
+    pb: &mut PathBuilder,
+    x1: f64,
+    y1: f64,
+    mut rx: f64,
+    mut ry: f64,
+    phi_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    x2: f64,
+    y2: f64,
+) {
+    if (x1 - x2).abs() < 1e-6 && (y1 - y2).abs() < 1e-6 {
+        return;
+    }
+    rx = rx.abs();
+    ry = ry.abs();
+    if rx < 1e-6 || ry < 1e-6 {
+        pb.line_to(x2 as f32, y2 as f32);
+        return;
+    }
+    let phi = phi_deg.to_radians();
+    let (sin_p, cos_p) = phi.sin_cos();
+    let dx2 = (x1 - x2) * 0.5;
+    let dy2 = (y1 - y2) * 0.5;
+    let x1p = cos_p * dx2 + sin_p * dy2;
+    let y1p = -sin_p * dx2 + cos_p * dy2;
+
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let num = (rx2 * ry2 - rx2 * y1p * y1p - ry2 * x1p * x1p).max(0.0);
+    let den = (rx2 * y1p * y1p + ry2 * x1p * x1p).max(1e-12);
+    let coef = (num / den).sqrt() * if large_arc == sweep { -1.0 } else { 1.0 };
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+
+    let cx = cos_p * cxp - sin_p * cyp + (x1 + x2) * 0.5;
+    let cy = sin_p * cxp + cos_p * cyp + (y1 + y2) * 0.5;
+
+    let angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
+        let dot = ux * vx + uy * vy;
+        let len = ((ux * ux + uy * uy) * (vx * vx + vy * vy))
+            .sqrt()
+            .max(1e-12);
+        let a = (dot / len).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            -a
+        } else {
+            a
+        }
+    };
+
+    let theta1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let mut dtheta = angle(
+        (x1p - cxp) / rx,
+        (y1p - cyp) / ry,
+        (-x1p - cxp) / rx,
+        (-y1p - cyp) / ry,
+    );
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f64::consts::TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += std::f64::consts::TAU;
+    }
+
+    let segs = (dtheta.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let delta = dtheta / segs as f64;
+    let t = (4.0 / 3.0) * (delta * 0.25).tan();
+
+    let mut th = theta1;
+    for _ in 0..segs {
+        let th2 = th + delta;
+        let (s1, c1) = th.sin_cos();
+        let (s2, c2) = th2.sin_cos();
+        let map = |px: f64, py: f64| -> (f32, f32) {
+            let ex = rx * px;
+            let ey = ry * py;
+            (
+                (cos_p * ex - sin_p * ey + cx) as f32,
+                (sin_p * ex + cos_p * ey + cy) as f32,
+            )
+        };
+        let (p1x, p1y) = map(c1 - t * s1, s1 + t * c1);
+        let (p2x, p2y) = map(c2 + t * s2, s2 - t * c2);
+        let (ex, ey) = map(c2, s2);
+        pb.cubic_to(p1x, p1y, p2x, p2y, ex, ey);
+        th = th2;
+    }
+}

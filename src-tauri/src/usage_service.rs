@@ -543,6 +543,7 @@ impl AggregatorRuntime {
             *catalog = self.core.scope_catalog();
         }
         crate::sync_provider_menus(&self.app, &next_state);
+        crate::notify_native_usage_changed(&self.app, &next_state);
         let _ = self.app.emit("usage://view-changed", next_state);
     }
 }

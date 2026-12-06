@@ -120,3 +120,28 @@ if (!isWindowsTarget) {
 process.stdout.write(
   `Prepared sidecar: ${path.relative(repoRoot, destination)}\n`,
 );
+
+if (isWindowsTarget) {
+  const fontSourceDir = path.join(
+    repoRoot,
+    "node_modules",
+    "pretendard",
+    "dist",
+    "public",
+    "static",
+    "alternative",
+  );
+  const fontDestDir = path.join(repoRoot, "src-tauri", "resources", "fonts");
+  fs.mkdirSync(fontDestDir, { recursive: true });
+  for (const fontFile of ["Pretendard-SemiBold.ttf", "Pretendard-Bold.ttf"]) {
+    const src = path.join(fontSourceDir, fontFile);
+    if (!fs.existsSync(src)) {
+      throw new Error(`Expected Pretendard font file was not found: ${src}`);
+    }
+    const dst = path.join(fontDestDir, fontFile);
+    fs.copyFileSync(src, dst);
+    process.stdout.write(
+      `Prepared font resource: ${path.relative(repoRoot, dst)}\n`,
+    );
+  }
+}
