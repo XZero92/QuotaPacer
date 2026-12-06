@@ -49,7 +49,7 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 
 ## 현재 구현 기준선
 
-현재 버전은 `Tauri 2 + React + TypeScript + Rust` 구조의 데스크톱 앱입니다. Windows에서는 상시 오버레이와 레인 팝오버를 WebView2 없는 네이티브 Win32 레이어드 창(`tiny-skia` + `cosmic-text` + `UpdateLayeredWindow` + `accesskit_windows` UIA)으로 그려 상시 WebView2 프로세스를 0개로 유지하고, 설정 창만 열 때 지연 생성하고 닫을 때 파괴합니다. 시작 전에 `QUOTAPACER_OVERLAY_RENDERER=webview`를 지정하면 기존 WebView 오버레이·팝오버 경로로 되돌릴 수 있으며, macOS·Linux는 기존 WebView 경로를 유지합니다. 오버레이·팝오버의 표시 문자열과 게이지·레이아웃 투영은 크로스 플랫폼 Rust 모델(`overlay_model.rs`)과 TS 계약 골든 테스트로 동기화합니다.
+현재 버전은 `Tauri 2 + React + TypeScript + Rust` 구조의 데스크톱 앱입니다. Windows와 Linux에서는 상시 오버레이와 레인 팝오버를 WebView 없는 네이티브 창(공통 `tiny-skia` + `cosmic-text` 렌더러; Windows는 Win32 레이어드 창 `UpdateLayeredWindow` + `accesskit_windows` UIA, Linux는 GTK3 `DrawingArea` + Cairo ARGB32 + `input_shape_combine_region` + Wayland `gdk_window_move_to_rect` 팝오버 + GTK3 ATK/AT-SPI2 + 런타임 감지 `gtk-layer-shell`)으로 그려 상시 WebView 프로세스를 0개로 유지하고, 설정 창만 열 때 지연 생성하고 닫을 때 파괴합니다. 시작 전에 `QUOTAPACER_OVERLAY_RENDERER=webview`를 지정하면 기존 WebView 오버레이·팝오버 경로로 되돌릴 수 있으며, macOS는 기존 WebView 경로를 유지합니다. 오버레이·팝오버의 표시 문자열과 게이지·레이아웃 투영은 크로스 플랫폼 Rust 모델(`overlay_model.rs`)과 TS 계약 골든 테스트로 동기화합니다.
 
 ### 오버레이
 
