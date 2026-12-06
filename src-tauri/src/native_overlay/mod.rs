@@ -594,7 +594,7 @@ impl NativeOverlayController {
                     self.redraw();
                 }
             }
-            Action::Click => {
+            Action::Click | Action::Expand | Action::Collapse => {
                 let target = {
                     let guard = self.state.lock().unwrap();
                     guard
@@ -605,7 +605,16 @@ impl NativeOverlayController {
                         .map(|c| c.rect)
                 };
                 if let Some(rect) = target {
-                    self.activate_control(app, id, Some(rect));
+                    match (action, id) {
+                        (Action::Click, id) => self.activate_control(app, id, Some(rect)),
+                        (Action::Expand, ControlId::PeekToggle(window_id)) => {
+                            self.set_peek_open(app, window_id, Some(true));
+                        }
+                        (Action::Collapse, ControlId::PeekToggle(window_id)) => {
+                            self.set_peek_open(app, window_id, Some(false));
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -972,6 +981,25 @@ impl NativeOverlayController {
         }
     }
 
+    fn set_peek_open(&self, app: &AppHandle, window_id: String, requested_open: Option<bool>) {
+        let open = {
+            let mut state = self.state.lock().unwrap();
+            let current = state.interaction.peek_window_id.as_deref() == Some(window_id.as_str());
+            let open = requested_open.unwrap_or(!current);
+            if open == current {
+                return;
+            }
+            state.interaction.peek_window_id = open.then_some(window_id);
+            open
+        };
+        self.redraw();
+        if open {
+            self.sync_popover(app);
+        } else {
+            self.popover.close();
+        }
+    }
+
     fn activate_control(&self, app: &AppHandle, id: ControlId, rect: Option<LogicalRect>) {
         match id {
             ControlId::MoreMenu => {
@@ -1000,22 +1028,7 @@ impl NativeOverlayController {
                     crate::apply_display_provider_toggle(app, provider, !currently_active, true);
             }
             ControlId::PeekToggle(window_id) => {
-                let opened = {
-                    let mut guard = self.state.lock().unwrap();
-                    if guard.interaction.peek_window_id.as_deref() == Some(window_id.as_str()) {
-                        guard.interaction.peek_window_id = None;
-                        false
-                    } else {
-                        guard.interaction.peek_window_id = Some(window_id);
-                        true
-                    }
-                };
-                self.redraw();
-                if opened {
-                    self.sync_popover(app);
-                } else {
-                    self.popover.close();
-                }
+                self.set_peek_open(app, window_id, None);
             }
             ControlId::ConsentGrant(provider) => {
                 let language = {
