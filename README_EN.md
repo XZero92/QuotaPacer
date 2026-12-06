@@ -100,6 +100,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 
 ## Platform notes
 
+- On Windows, the always-on-top overlay and lane popover render natively on Win32 layered windows (`tiny-skia` + `cosmic-text` + `UpdateLayeredWindow` + Windows UIA via `accesskit_windows`) with zero steady-state WebView2 processes; only the Settings window lazily creates a WebView2 instance on open and destroys it on close. Set `QUOTAPACER_OVERLAY_RENDERER=webview` before launch to fall back to the WebView overlay and popover path. macOS and Linux remain on the WebView path unchanged.
 - The transparent macOS window uses Tauri's private API, so the current configuration is not eligible for Mac App Store distribution.
 - On macOS, the first Claude usage query may show a Keychain access prompt.
 - Always-on-top, focus, transparency, and window positioning on Linux can vary between X11, Wayland, and desktop environments.

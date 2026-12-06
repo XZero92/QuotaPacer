@@ -247,7 +247,7 @@ pub fn build_small_a11y_tree(
     if let Some(ref guide) = model.empty_guide {
         let gid = b.alloc_id();
         let mut gnode = Node::new(Role::Label);
-        gnode.set_label(guide.small_heading.as_str());
+        gnode.set_value(guide.small_heading.as_str());
         gnode.set_bounds(b.phys_rect(LogicalRect::new(10.0, 6.0, lw - 20.0, 20.0)));
         root_children.push(b.push_node(gid, gnode));
 
@@ -330,7 +330,7 @@ pub fn build_middle_a11y_tree(
     if let Some(ref guide) = model.empty_guide {
         let gid = b.alloc_id();
         let mut gnode = Node::new(Role::Label);
-        gnode.set_label(guide.title.as_str());
+        gnode.set_value(guide.title.as_str());
         gnode.set_bounds(b.phys_rect(LogicalRect::new(12.0, 12.0, lw - 110.0, 48.0)));
         root_children.push(b.push_node(gid, gnode));
 
@@ -495,7 +495,7 @@ pub fn build_large_a11y_tree(
     if let Some(ref guide) = model.empty_guide {
         let gid = b.alloc_id();
         let mut gnode = Node::new(Role::Label);
-        gnode.set_label(format!("{} — {}", guide.title, guide.large_description));
+        gnode.set_value(format!("{} — {}", guide.title, guide.large_description));
         gnode.set_bounds(b.phys_rect(LogicalRect::new(24.0, 60.0, lw - 48.0, 90.0)));
         root_children.push(b.push_node(gid, gnode));
 
@@ -600,7 +600,7 @@ pub fn build_large_a11y_tree(
                     LargeRowModel::Footnote(foot) => {
                         let fid = b.alloc_id();
                         let mut fnode = Node::new(Role::Label);
-                        fnode.set_label(foot.text.as_str());
+                        fnode.set_value(foot.text.as_str());
                         fnode.set_bounds(b.phys_rect(LogicalRect::new(
                             12.0,
                             lh - 22.0,
@@ -655,8 +655,7 @@ pub fn build_popover_a11y_tree(
             Some(d) if !d.is_empty() => format!("{}: {} ({})", stat.label, stat.value, d),
             _ => format!("{}: {}", stat.label, stat.value),
         };
-        node.set_label(full);
-        node.set_value(stat.value.as_str());
+        node.set_value(full);
         node.set_bounds(b.phys_rect(LogicalRect::new(12.0 + i as f32 * 106.0, 10.0, 106.0, 66.0)));
         stat_ids.push(b.push_node(id, node));
     }
@@ -676,7 +675,7 @@ pub fn build_popover_a11y_tree(
     } else if let Some(ref pend) = model.allocation_pending {
         let aid = b.alloc_id();
         let mut anode = Node::new(Role::Label);
-        anode.set_label(format!("{}: {}", pend.heading, pend.message));
+        anode.set_value(format!("{}: {}", pend.heading, pend.message));
         anode.set_bounds(b.phys_rect(LogicalRect::new(11.0, 84.0, 322.0, 66.0)));
         root_children.push(b.push_node(aid, anode));
     }
@@ -695,7 +694,7 @@ pub fn build_popover_a11y_tree(
         (Some(k), Some(v)) => format!("{k} {v} — {rates_summary}"),
         _ => rates_summary,
     };
-    bnode.set_label(basis_label);
+    bnode.set_value(basis_label);
     bnode.set_bounds(b.phys_rect(LogicalRect::new(11.0, lh - 96.0, 322.0, 36.0)));
     root_children.push(b.push_node(bid, bnode));
 
