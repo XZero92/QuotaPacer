@@ -972,7 +972,7 @@ fn set_display_provider_visible(
     apply_display_provider_toggle(&app, provider, visible, true)
 }
 
-fn apply_display_provider_toggle(
+pub(crate) fn apply_display_provider_toggle(
     app: &tauri::AppHandle,
     provider: ProviderId,
     visible: bool,
@@ -1401,6 +1401,8 @@ fn save_editable_settings(
         native_overlay::notify_display_providers_changed(&app, saved_display.clone());
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
+    #[cfg(windows)]
+    native_overlay::notify_settings_saved(&app, &state.settings);
     emit_language_update(&app, saved.language);
     let provider_discovery = collect_provider_discovery(&state);
     Ok(SettingsSession {
@@ -1449,7 +1451,7 @@ fn get_effective_overlay_appearance(
 
 fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdate) {
     #[cfg(windows)]
-    native_overlay::notify_appearance_opacity(app, update.appearance.overlay_opacity);
+    native_overlay::notify_appearance_update(app, update);
     let _ = app.emit_to("main", "ui://overlay-appearance-updated", update);
 }
 

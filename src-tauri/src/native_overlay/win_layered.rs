@@ -4,6 +4,7 @@
 #![cfg(windows)]
 #![allow(dead_code)]
 
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 use std::ptr;
 use tiny_skia::Pixmap;
@@ -14,6 +15,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources};
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+    OPENFILENAMEW,
+};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_APPS, VK_DOWN, VK_ESCAPE, VK_F10,
@@ -332,6 +337,14 @@ pub fn screen_cursor_pos() -> Option<(i32, i32)> {
     (ok != 0).then_some((pt.x, pt.y))
 }
 
+pub fn extract_hwnd(window: &tauri::Window) -> Result<isize, String> {
+    let handle = window.window_handle().map_err(|e| e.to_string())?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Ok(h.hwnd.get()),
+        _ => Err("expected Win32 HWND".to_string()),
+    }
+}
+
 pub fn query_gui_handles() -> (u32, u32) {
     unsafe {
         let proc = GetCurrentProcess();
@@ -340,6 +353,31 @@ pub fn query_gui_handles() -> (u32, u32) {
             GetGuiResources(proc, GR_USEROBJECTS),
         )
     }
+}
+
+/// Opens the native Windows file picker parented to `owner_hwnd` without pulling `TaskDialogIndirect`
+/// (ComCtl32 v6), so unit-test harnesses without a SxS manifest link and run cleanly.
+pub fn pick_file_dialog(owner_hwnd: isize, title: &str) -> Option<std::path::PathBuf> {
+    let mut file_buf = vec![0u16; 4096];
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner_hwnd;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrTitle = title_wide.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+    if len == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&file_buf[..len]);
+    Some(std::path::PathBuf::from(path))
 }
 
 struct SubclassState {
