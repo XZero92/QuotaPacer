@@ -46,11 +46,11 @@ pub(crate) fn notify_native_usage_changed(app: &tauri::AppHandle, usage: &UsageV
     let _ = (app, usage);
 }
 
-pub(crate) fn notify_native_pace_changed(app: &tauri::AppHandle, pace: &PaceViewState) {
+pub(crate) fn notify_native_pace_changed(app: &tauri::AppHandle) {
     #[cfg(windows)]
-    native_overlay::notify_pace_changed(app, pace.clone());
+    native_overlay::notify_pace_changed(app);
     #[cfg(not(windows))]
-    let _ = (app, pace);
+    let _ = app;
 }
 
 use lane_popover::{LaneAnchor, LanePopover, LanePopoverContent, PopoverSide};

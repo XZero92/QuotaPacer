@@ -303,7 +303,7 @@ impl PaceService {
             (view, notifications)
         };
 
-        crate::notify_native_pace_changed(&self.app, &view);
+        crate::notify_native_pace_changed(&self.app);
         let _ = self.app.emit("pace://state-changed", view);
         for notification in notifications {
             let _ = self
@@ -348,7 +348,7 @@ impl PaceService {
             runtime.view = view.clone();
             view
         };
-        crate::notify_native_pace_changed(&self.app, &view);
+        crate::notify_native_pace_changed(&self.app);
         let _ = self.app.emit("pace://state-changed", view);
     }
 

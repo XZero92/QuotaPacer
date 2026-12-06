@@ -366,6 +366,9 @@ impl NativeOverlayController {
             .unwrap_or(false);
         let (size, layout_changed) = {
             let mut guard = self.state.lock().unwrap();
+            if usage.revision <= guard.usage.revision {
+                return;
+            }
             let old_layout = guard.usage.layout.clone();
             guard.usage = usage;
             let changed = guard.usage.layout != old_layout;
@@ -383,6 +386,9 @@ impl NativeOverlayController {
 
     pub fn on_pace_changed(&self, app: &AppHandle, pace: PaceViewState) {
         if let Ok(mut guard) = self.state.lock() {
+            if guard.pace == pace {
+                return;
+            }
             guard.pace = pace;
         }
         self.redraw();
@@ -1240,21 +1246,26 @@ fn compute_initial_position(
 }
 
 pub fn notify_usage_changed(app: &AppHandle, usage: UsageViewState) {
-    let Some(ctrl) = app.try_state::<Arc<NativeOverlayController>>() else {
-        return;
-    };
-    let ctrl = Arc::clone(&ctrl);
     let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || ctrl.on_usage_changed(&app_clone, usage));
+    // Early provider updates may arrive while setup is building the native
+    // window. Resolve its controller after the main thread finishes setup.
+    let _ = app.run_on_main_thread(move || {
+        if let Some(ctrl) = app_clone.try_state::<Arc<NativeOverlayController>>() {
+            ctrl.on_usage_changed(&app_clone, usage);
+        }
+    });
 }
 
-pub fn notify_pace_changed(app: &AppHandle, pace: PaceViewState) {
-    let Some(ctrl) = app.try_state::<Arc<NativeOverlayController>>() else {
-        return;
-    };
-    let ctrl = Arc::clone(&ctrl);
+pub fn notify_pace_changed(app: &AppHandle) {
     let app_clone = app.clone();
-    let _ = app.run_on_main_thread(move || ctrl.on_pace_changed(&app_clone, pace));
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(ctrl), Some(state)) = (
+            app_clone.try_state::<Arc<NativeOverlayController>>(),
+            app_clone.try_state::<AppState>(),
+        ) {
+            ctrl.on_pace_changed(&app_clone, state.pace.state());
+        }
+    });
 }
 
 pub fn notify_size_changed(app: &AppHandle, size: OverlaySize) {
