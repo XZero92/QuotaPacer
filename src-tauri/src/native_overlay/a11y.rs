@@ -260,7 +260,12 @@ impl TreeBuilder {
         }
         if let Some(exp) = expanded {
             node.set_expanded(exp);
-            if !disabled && matches!(&ctrl_id, ControlId::PeekToggle(_)) {
+            if !disabled
+                && matches!(
+                    &ctrl_id,
+                    ControlId::PeekToggle(_) | ControlId::PopoverLegend
+                )
+            {
                 node.add_action(if exp {
                     Action::Collapse
                 } else {
@@ -888,25 +893,30 @@ mod tests {
 
     #[test]
     fn uia_peek_control_exposes_the_appropriate_expand_collapse_action() {
-        for (expanded, action) in [(false, Action::Expand), (true, Action::Collapse)] {
-            let mut builder = TreeBuilder::new(1.0, None);
-            let id = builder.push_control_button(
-                ControlId::PeekToggle("lane".into()),
-                "Lane details",
-                &OverlayHitMap::default(),
-                LogicalRect::new(0.0, 0.0, 20.0, 20.0),
-                false,
-                None,
-                Some(expanded),
-            );
-            let node = &builder
-                .nodes
-                .iter()
-                .find(|(node_id, _)| *node_id == id)
-                .unwrap()
-                .1;
-            assert_eq!(node.is_expanded(), Some(expanded));
-            assert!(node.supports_action(action));
+        for ctrl in [
+            ControlId::PeekToggle("lane".into()),
+            ControlId::PopoverLegend,
+        ] {
+            for (expanded, action) in [(false, Action::Expand), (true, Action::Collapse)] {
+                let mut builder = TreeBuilder::new(1.0, None);
+                let id = builder.push_control_button(
+                    ctrl.clone(),
+                    "Details",
+                    &OverlayHitMap::default(),
+                    LogicalRect::new(0.0, 0.0, 20.0, 20.0),
+                    false,
+                    None,
+                    Some(expanded),
+                );
+                let node = &builder
+                    .nodes
+                    .iter()
+                    .find(|(node_id, _)| *node_id == id)
+                    .unwrap()
+                    .1;
+                assert_eq!(node.is_expanded(), Some(expanded));
+                assert!(node.supports_action(action));
+            }
         }
     }
     use crate::native_overlay::painter::{OverlayPainter, PaintInteraction, PopoverInteraction};

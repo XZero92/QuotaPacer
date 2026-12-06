@@ -56,6 +56,43 @@ impl PopoverState {
             legend_open: self.legend_open(),
         }
     }
+
+    /// Updates state for opening, switching lanes, or refreshing data in place.
+    /// Only bumps `dismiss` generation when actually opening or switching lanes so an in-place
+    /// data refresh cannot cancel a pending light-dismiss debounce after both windows lose focus.
+    fn apply_show_or_update(&mut self, drawer: LaneDrawerModel, scale: f64) -> PopoverInteraction {
+        let was_open = self.open_window_id.is_some();
+        let switched = self.open_window_id.as_deref() != Some(drawer.window_id.as_str());
+        if switched {
+            self.legend_hovered = false;
+            self.legend_pinned = false;
+            self.hovered_control = None;
+            self.focused_control = None;
+        }
+        self.open_window_id = Some(drawer.window_id.clone());
+        self.scale = scale;
+        self.latest_model = Some(drawer);
+        if !was_open || switched {
+            self.dismiss.opened();
+        }
+        self.interaction()
+    }
+
+    /// Explicitly applies a UIA Expand/Collapse request for the legend bubble without toggling
+    /// stale requests when the legend is already in the requested state.
+    fn set_legend_open(&mut self, requested_open: bool) -> bool {
+        if requested_open == self.legend_open() {
+            return false;
+        }
+        if requested_open {
+            self.legend_pinned = true;
+            self.focused_control = Some(ControlId::PopoverLegend);
+        } else {
+            self.legend_pinned = false;
+            self.legend_hovered = false;
+        }
+        true
+    }
 }
 
 struct PopoverWin {
@@ -117,21 +154,11 @@ impl NativeLanePopover {
         let (win_x, win_y, win_w, win_h, (pad_l, pad_t, pad_r, pad_b)) =
             popover_outer_rect(card_pos, card_size, scale);
 
-        let interaction = {
-            let mut st = self.state.lock().unwrap();
-            let switched = st.open_window_id.as_deref() != Some(drawer.window_id.as_str());
-            if switched {
-                st.legend_hovered = false;
-                st.legend_pinned = false;
-                st.hovered_control = None;
-                st.focused_control = None;
-            }
-            st.open_window_id = Some(drawer.window_id.clone());
-            st.scale = scale;
-            st.latest_model = Some(drawer.clone());
-            st.dismiss.opened();
-            st.interaction()
-        };
+        let interaction = self
+            .state
+            .lock()
+            .unwrap()
+            .apply_show_or_update(drawer.clone(), scale);
 
         let (pop_window, pop_hwnd, hit_insets) =
             self.ensure_window(app, owner_hwnd, &drawer, scale)?;
@@ -532,6 +559,18 @@ impl NativeLanePopover {
                 false
             }
             Action::Click => self.activate_control(app, id, painter),
+            Action::Expand if id == ControlId::PopoverLegend => {
+                if self.state.lock().unwrap().set_legend_open(true) {
+                    self.repaint_current(painter);
+                }
+                false
+            }
+            Action::Collapse if id == ControlId::PopoverLegend => {
+                if self.state.lock().unwrap().set_legend_open(false) {
+                    self.repaint_current(painter);
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -560,5 +599,108 @@ impl NativeLanePopover {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay_model::{BasisBlockModel, DrawerFooterModel, StatTileModel, StatTone};
+
+    fn sample_drawer(window_id: &str) -> LaneDrawerModel {
+        LaneDrawerModel {
+            window_id: window_id.to_string(),
+            long: false,
+            risk: false,
+            aria_label: "Lane details".to_string(),
+            height: 174.0,
+            stats: [
+                StatTileModel {
+                    label: "Basis".to_string(),
+                    value: "—".to_string(),
+                    detail: None,
+                    tone: StatTone::Neutral,
+                },
+                StatTileModel {
+                    label: "At reset".to_string(),
+                    value: "—".to_string(),
+                    detail: None,
+                    tone: StatTone::Neutral,
+                },
+                StatTileModel {
+                    label: "Confidence".to_string(),
+                    value: "Observing".to_string(),
+                    detail: None,
+                    tone: StatTone::Muted,
+                },
+            ],
+            allocation: None,
+            allocation_pending: None,
+            basis: BasisBlockModel {
+                basis_key: None,
+                basis_value: None,
+                confidence: crate::pace::ForecastConfidence::Collecting,
+                confidence_label: Some("Observing".to_string()),
+                forecast_key: "Forecast".to_string(),
+                forecast_rate: "—".to_string(),
+                average_key: "Average".to_string(),
+                average_rate: "16.0 pp/h".to_string(),
+            },
+            timeline: None,
+            risk_block: None,
+            footer: DrawerFooterModel {
+                as_of: "As of 4:09 AM".to_string(),
+                session_badge: None,
+                session_badge_tooltip: None,
+                legend_aria_label: "Legend".to_string(),
+                legend_lines: vec!["Line 1".to_string()],
+                weekly_plan_link: None,
+            },
+        }
+    }
+
+    #[test]
+    fn in_place_data_refresh_preserves_pending_light_dismiss_generation() {
+        let mut st = PopoverState::default();
+        st.apply_show_or_update(sample_drawer("codex:5h"), 1.0);
+
+        // Both windows lose focus -> light dismiss scheduled with `gen`.
+        assert_eq!(st.dismiss.focus_changed(PopoverSide::Popover, true), None);
+        let gen = st
+            .dismiss
+            .focus_changed(PopoverSide::Popover, false)
+            .expect("scheduled dismiss generation");
+        assert!(st.dismiss.should_dismiss(gen));
+
+        // Data refresh for the same lane during the 100ms debounce must NOT invalidate `gen`.
+        st.apply_show_or_update(sample_drawer("codex:5h"), 1.0);
+        assert!(st.dismiss.should_dismiss(gen));
+
+        // Switching to a different lane IS a new open and cancels the stale dismiss.
+        st.apply_show_or_update(sample_drawer("codex:7d"), 1.0);
+        assert!(!st.dismiss.should_dismiss(gen));
+    }
+
+    #[test]
+    fn uia_legend_expand_collapse_sets_explicit_state_without_toggling() {
+        let mut st = PopoverState::default();
+        assert!(!st.legend_open());
+        assert!(!st.set_legend_open(false));
+
+        assert!(st.set_legend_open(true));
+        assert!(st.legend_open());
+        assert!(st.legend_pinned);
+        assert_eq!(st.focused_control, Some(ControlId::PopoverLegend));
+
+        // Stale Expand does not toggle closed.
+        assert!(!st.set_legend_open(true));
+        assert!(st.legend_open());
+
+        // Collapse clears both pinned and hovered states.
+        st.legend_hovered = true;
+        assert!(st.set_legend_open(false));
+        assert!(!st.legend_open());
+        assert!(!st.legend_pinned);
+        assert!(!st.legend_hovered);
     }
 }
