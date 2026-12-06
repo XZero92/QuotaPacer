@@ -94,18 +94,27 @@ fn load_api() -> Option<&'static LayerShellApi> {
 /// Returns `true` when `libgtk-layer-shell` is dynamically loadable and the active compositor
 /// advertises `zwlr_layer_shell_v1` (always `false` on X11 and GNOME Mutter).
 pub fn is_supported() -> bool {
+    if !crate::native_overlay::gtk_presenter::is_wayland_display() {
+        return false;
+    }
+    if std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .is_some_and(|d| d.to_ascii_uppercase().contains("GNOME"))
+    {
+        return false;
+    }
     load_api().is_some_and(|api| unsafe { (api.is_supported)() != 0 })
 }
 
 /// Initializes layer-shell positioning (`LAYER_TOP`, top-right anchored) on `window` before
 /// it is realized/shown, when supported by the compositor. Returns `true` if activated.
 pub fn try_attach_overlay(window: &gtk::ApplicationWindow) -> bool {
+    if !is_supported() {
+        return false;
+    }
     let Some(api) = load_api() else {
         return false;
     };
-    if unsafe { (api.is_supported)() == 0 } {
-        return false;
-    }
     let raw_win: *mut gtk::ffi::GtkWindow = window.upcast_ref::<gtk::Window>().to_glib_none().0;
     let ptr = raw_win as *mut c_void;
     unsafe {

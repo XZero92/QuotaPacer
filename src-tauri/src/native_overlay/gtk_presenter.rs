@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use crate::native_overlay::layout::{CursorKind, KeyEvent, WindowInputEvent};
+use crate::native_overlay::linux_a11y::QpDrawingArea;
 use gdk::prelude::*;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -166,13 +167,13 @@ struct CairoFrameState {
 
 /// Single-threaded GTK3 `DrawingArea` + reusable Cairo `ImageSurface(Format::ARgb32)` presenter.
 pub struct CairoPresenter {
-    drawing_area: gtk::DrawingArea,
+    drawing_area: QpDrawingArea,
     frame: Rc<RefCell<CairoFrameState>>,
 }
 
 impl CairoPresenter {
     pub fn new() -> Self {
-        let drawing_area = gtk::DrawingArea::new();
+        let drawing_area = QpDrawingArea::new();
         drawing_area.set_app_paintable(true);
         drawing_area.set_can_focus(true);
         drawing_area.set_hexpand(true);
@@ -228,7 +229,7 @@ impl CairoPresenter {
         }
     }
 
-    pub fn widget(&self) -> &gtk::DrawingArea {
+    pub fn widget(&self) -> &QpDrawingArea {
         &self.drawing_area
     }
 
@@ -310,7 +311,7 @@ impl CursorCache {
         }
     }
 
-    pub fn apply(&mut self, widget: &gtk::DrawingArea, kind: CursorKind) {
+    pub fn apply(&mut self, widget: &gtk::Widget, kind: CursorKind) {
         if self.current == kind {
             return;
         }
@@ -390,7 +391,7 @@ pub struct InputDispatchOutcome {
 
 /// Connects pointer, scroll, keyboard, and scale-factor events on `drawing_area`.
 pub fn connect_drawing_area_events<F, S>(
-    drawing_area: &gtk::DrawingArea,
+    drawing_area: &QpDrawingArea,
     gtk_window: gtk::Window,
     on_event: F,
     on_scale_changed: S,
@@ -422,7 +423,9 @@ pub fn connect_drawing_area_events<F, S>(
                 x: (lx * scale).round() as i32,
                 y: (ly * scale).round() as i32,
             });
-            cursors.borrow_mut().apply(widget, outcome.cursor);
+            cursors
+                .borrow_mut()
+                .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
             glib::Propagation::Stop
         });
     }
@@ -435,7 +438,9 @@ pub fn connect_drawing_area_events<F, S>(
                 return glib::Propagation::Proceed;
             }
             let outcome = on_event(WindowInputEvent::Leave);
-            cursors.borrow_mut().apply(widget, outcome.cursor);
+            cursors
+                .borrow_mut()
+                .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
             glib::Propagation::Proceed
         });
     }
@@ -453,7 +458,9 @@ pub fn connect_drawing_area_events<F, S>(
             match ev.button() {
                 1 => {
                     let outcome = on_event(WindowInputEvent::LeftDown { x: px, y: py });
-                    cursors.borrow_mut().apply(widget, outcome.cursor);
+                    cursors
+                        .borrow_mut()
+                        .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
                     if outcome.begin_drag {
                         let (rx, ry) = ev.root();
                         win.begin_move_drag(1, rx.round() as i32, ry.round() as i32, ev.time());
@@ -464,7 +471,9 @@ pub fn connect_drawing_area_events<F, S>(
                     // Dispatch context menu on button press so Wayland xdg_popup menus get the
                     // live press input serial (matching GTK3/Mutter conventions).
                     let outcome = on_event(WindowInputEvent::RightUp { x: px, y: py });
-                    cursors.borrow_mut().apply(widget, outcome.cursor);
+                    cursors
+                        .borrow_mut()
+                        .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -483,7 +492,9 @@ pub fn connect_drawing_area_events<F, S>(
                     x: (lx * scale).round() as i32,
                     y: (ly * scale).round() as i32,
                 });
-                cursors.borrow_mut().apply(widget, outcome.cursor);
+                cursors
+                    .borrow_mut()
+                    .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
