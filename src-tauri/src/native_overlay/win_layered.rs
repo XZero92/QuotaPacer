@@ -25,19 +25,26 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_APPS, VK_DOWN, VK_ESCAPE, VK_F10,
-    VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_APPS, VK_DOWN,
+    VK_ESCAPE, VK_F10, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, LoadCursorW, SetCursor, SetWindowLongPtrW,
-    SetWindowPos, UpdateLayeredWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_NO, IDC_WAIT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, ULW_ALPHA, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONUP,
-    WM_SETCURSOR, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, LoadCursorW, SendMessageW, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, UpdateLayeredWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCAPTION,
+    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_NO, IDC_WAIT, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const c_void, size: u32) -> i32;
+}
+
+const DWMWA_CLOAK: u32 = 13;
 
 /// Single toggle controlling whether the main overlay window is hidden from Alt-Tab.
 ///
@@ -246,6 +253,24 @@ pub fn configure_layered_styles(hwnd: isize, tool_window: bool, no_activate: boo
     }
 }
 
+/// Hides a window from DWM composition, or shows it again, without changing its state.
+///
+/// tao's `show()` rewrites `GWL_EXSTYLE` without `WS_EX_LAYERED`, which turns a layered window
+/// into an unpainted ordinary one until the next `UpdateLayeredWindow`; DWM can compose that
+/// state as a white frame. Showing a window while it is cloaked, restoring the style and
+/// presenting, and only then uncloaking keeps that frame off the screen.
+pub fn set_cloaked(hwnd: isize, cloaked: bool) {
+    let value = i32::from(cloaked);
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &value as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 pub fn configure_tooltip_styles(hwnd: isize) {
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -385,6 +410,18 @@ pub fn hit_test_insets(
     client_x >= left && client_x < win_w - right && client_y >= top && client_y < win_h - bottom
 }
 
+thread_local! {
+    static DRAG_REQUESTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Asks the input subclass to start an OS window move for the left press it is dispatching.
+///
+/// The move has to start before tao sees that `WM_LBUTTONDOWN`: tao captures the mouse on it,
+/// and with the capture held a `WM_NCLBUTTONDOWN(HTCAPTION)` never enters the move loop.
+pub fn request_drag() {
+    DRAG_REQUESTED.with(|requested| requested.set(true));
+}
+
 struct SubclassState {
     tracking: Cell<bool>,
     cursor: Cell<CursorKind>,
@@ -502,7 +539,16 @@ unsafe extern "system" fn subclass_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
+            DRAG_REQUESTED.with(|requested| requested.set(false));
             dispatch(WindowInputEvent::LeftDown { x, y });
+            if DRAG_REQUESTED.with(|requested| requested.replace(false)) && !state.destroyed.get() {
+                // Run the OS move loop here and keep this press away from tao.
+                let (sx, sy) = screen_cursor_pos().unwrap_or((0, 0));
+                let point = ((sy as u16 as u32) << 16) | (sx as u16 as u32);
+                ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, point as LPARAM);
+                return 0;
+            }
         }
         WM_LBUTTONUP => {
             let x = (lparam & 0xffff) as i16 as i32;
@@ -631,6 +677,87 @@ mod tests {
 
         assert_eq!(phase.load(Ordering::Relaxed), 2);
         assert_eq!(Arc::strong_count(&phase), 1);
+    }
+
+    /// Counts what reaches the window below the input subclass: (WM_LBUTTONDOWN, WM_NCLBUTTONDOWN).
+    unsafe extern "system" fn record_below(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid: usize,
+        ref_data: usize,
+    ) -> LRESULT {
+        let counts = &*(ref_data as *const [std::sync::atomic::AtomicU32; 2]);
+        match msg {
+            WM_LBUTTONDOWN => {
+                counts[0].fetch_add(1, Ordering::Relaxed);
+                0
+            }
+            // Recorded instead of letting DefWindowProc start a real move loop.
+            WM_NCLBUTTONDOWN if wparam == HTCAPTION as WPARAM => {
+                counts[1].fetch_add(1, Ordering::Relaxed);
+                0
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    #[test]
+    fn requested_drag_starts_the_move_and_keeps_the_press_from_the_window() {
+        let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        for drag in [false, true] {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    ptr::null(),
+                    0,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    ptr::null(),
+                )
+            };
+            assert_ne!(hwnd, 0);
+            let counts = Box::leak(Box::new([
+                std::sync::atomic::AtomicU32::new(0),
+                std::sync::atomic::AtomicU32::new(0),
+            ]));
+            unsafe {
+                SetWindowSubclass(
+                    hwnd,
+                    Some(record_below),
+                    0x5150_00ff,
+                    counts as *const _ as usize,
+                )
+            };
+            install_input_subclass(
+                hwnd,
+                MAIN_SUBCLASS_UID,
+                Box::new(move |event| {
+                    if drag && matches!(event, WindowInputEvent::LeftDown { .. }) {
+                        request_drag();
+                    }
+                    CursorKind::Arrow
+                }),
+            )
+            .unwrap();
+            unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, 0, 0) };
+            let seen = (
+                counts[0].load(Ordering::Relaxed),
+                counts[1].load(Ordering::Relaxed),
+            );
+            assert_eq!(seen, if drag { (0, 1) } else { (1, 0) }, "drag={drag}");
+            unsafe {
+                RemoveWindowSubclass(hwnd, Some(record_below), 0x5150_00ff);
+                DestroyWindow(hwnd);
+            }
+        }
     }
 
     #[test]

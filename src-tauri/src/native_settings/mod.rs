@@ -276,10 +276,14 @@ fn position(window: &Window, app: &AppHandle) -> f32 {
 }
 
 fn reveal(window: &Window, generation: u64) {
+    with_host(generation, |host| host.platform.before_show());
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    with_host(generation, |host| host.platform.focus());
+    with_host(generation, |host| {
+        host.platform.after_show();
+        host.platform.focus();
+    });
 }
 
 pub(super) fn focus(app: &AppHandle, section: Option<String>) {

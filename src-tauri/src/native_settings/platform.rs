@@ -19,11 +19,10 @@ mod imp {
     use super::*;
     use crate::native_overlay::a11y::WindowA11y;
     use crate::native_overlay::win_layered::{
-        configure_layered_styles, extract_hwnd, install_input_subclass, set_window_pos_rect,
-        LayeredPresenter,
+        configure_layered_styles, extract_hwnd, install_input_subclass, request_drag, set_cloaked,
+        set_window_pos_rect, LayeredPresenter,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
 
     pub fn pick(
         window: &Window,
@@ -45,6 +44,7 @@ mod imp {
     }
 
     pub struct Platform {
+        hwnd: isize,
         presenter: LayeredPresenter,
         tree: WindowA11y,
     }
@@ -112,14 +112,14 @@ mod imp {
                             ReleaseCapture();
                         }
                         if result.drag_title {
-                            ReleaseCapture();
-                            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                            request_drag();
                         }
                     }
                     result.cursor.unwrap_or(CursorKind::Arrow)
                 }),
             )?;
             Ok(Self {
+                hwnd,
                 presenter: LayeredPresenter::new(hwnd),
                 tree,
             })
@@ -135,6 +135,18 @@ mod imp {
 
         pub fn update_tree(&mut self, snapshot: A11yTreeSnapshot, _scale: f32) {
             self.tree.update(snapshot);
+        }
+
+        /// Keeps the window out of DWM composition until `after_show`.
+        pub fn before_show(&self) {
+            set_cloaked(self.hwnd, true);
+        }
+
+        /// tao's `show()` drops `WS_EX_LAYERED`; restore it and the last frame, then uncloak.
+        pub fn after_show(&self) {
+            configure_layered_styles(self.hwnd, false, false);
+            let _ = self.presenter.present_cached_with_alpha(255);
+            set_cloaked(self.hwnd, false);
         }
 
         pub fn focus(&self) {}
@@ -230,6 +242,10 @@ mod imp {
                 tree.update(snapshot, f64::from(scale));
             }
         }
+
+        pub fn before_show(&self) {}
+
+        pub fn after_show(&self) {}
 
         pub fn focus(&self) {
             self.presenter.widget().grab_focus();

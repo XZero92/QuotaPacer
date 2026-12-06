@@ -23,7 +23,8 @@ use crate::native_overlay::tooltip::{position_tooltip, reveal_tooltip_window, Na
 use crate::native_overlay::transitions::TransitionTracker;
 use crate::native_overlay::win_layered::{
     configure_layered_styles, extract_hwnd, get_window_rect, install_input_subclass,
-    pick_file_dialog, set_window_pos_rect, LayeredPresenter, HIDE_FROM_ALT_TAB, MAIN_SUBCLASS_UID,
+    pick_file_dialog, request_drag, set_cloaked, set_window_pos_rect, LayeredPresenter,
+    HIDE_FROM_ALT_TAB, MAIN_SUBCLASS_UID,
 };
 use crate::overlay_model::{
     build_lane_drawer, build_large_overlay, build_middle_overlay, build_small_overlay, ClockContext,
@@ -199,12 +200,13 @@ impl NativeOverlayController {
         )
         .map_err(|e| e.to_string())?;
 
-        // Show window, then IMMEDIATELY reapply WS_EX_LAYERED (tao::Window::show overwrites GWL_EXSTYLE).
+        // tao::Window::show overwrites GWL_EXSTYLE, so reapply WS_EX_LAYERED and present the
+        // first frame while the window is cloaked.
+        set_cloaked(hwnd, true);
         let _ = window.show();
         configure_layered_styles(hwnd, HIDE_FROM_ALT_TAB, false);
-
-        // First paint & present.
         controller.redraw();
+        set_cloaked(hwnd, false);
         Ok(controller)
     }
 
@@ -525,6 +527,7 @@ impl NativeOverlayController {
     }
 
     pub fn show_and_reveal(&self, settings: &SettingsStore) {
+        set_cloaked(self.hwnd, true);
         let _ = self.window.show();
         let _ = self.window.unminimize();
         configure_layered_styles(self.hwnd, HIDE_FROM_ALT_TAB, false);
@@ -535,6 +538,7 @@ impl NativeOverlayController {
         }
         let _ = self.window.set_focus();
         self.redraw();
+        set_cloaked(self.hwnd, false);
     }
 
     pub fn hide(&self) {
@@ -940,7 +944,7 @@ impl NativeOverlayController {
                         self.redraw();
                     }
                     // Non-interactive surface -> OS native window drag.
-                    let _ = self.window.start_dragging();
+                    request_drag();
                 }
                 cursor
             }

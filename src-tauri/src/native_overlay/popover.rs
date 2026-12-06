@@ -24,7 +24,7 @@ use crate::native_overlay::painter::{
 #[cfg(windows)]
 use crate::native_overlay::win_layered::{
     configure_layered_styles, extract_hwnd, install_input_subclass_with_insets, pack_hit_insets,
-    set_window_owner, set_window_topmost_rect, CursorKind, KeyEvent, LayeredPresenter,
+    set_cloaked, set_window_owner, set_window_topmost_rect, CursorKind, KeyEvent, LayeredPresenter,
     WindowInputEvent, POPOVER_SUBCLASS_UID,
 };
 #[cfg(windows)]
@@ -186,16 +186,21 @@ impl NativeLanePopover {
             Ordering::Relaxed,
         );
 
-        // Position and show OUTSIDE all locks, then reapply WS_EX_LAYERED | WS_EX_TOOLWINDOW.
+        // Position and show OUTSIDE all locks, then reapply WS_EX_LAYERED | WS_EX_TOOLWINDOW
+        // and present while cloaked, since tao's show() drops WS_EX_LAYERED.
         let was_visible = pop_window.is_visible().unwrap_or(false);
         set_window_topmost_rect(pop_hwnd, win_x, win_y, win_w, win_h);
         if !was_visible {
+            set_cloaked(pop_hwnd, true);
             let _ = pop_window.show();
             configure_layered_styles(pop_hwnd, true, false);
             set_window_topmost_rect(pop_hwnd, win_x, win_y, win_w, win_h);
         }
 
         self.paint_and_present(&drawer, &interaction, scale, painter);
+        if !was_visible {
+            set_cloaked(pop_hwnd, false);
+        }
         Ok(())
     }
 
