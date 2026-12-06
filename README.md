@@ -101,7 +101,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 ## 플랫폼 참고 사항
 
 - Windows와 Linux는 오버레이, 레인 팝오버, 설정 창을 네이티브 렌더러로 그립니다. 세 화면은 `tiny-skia`와 `cosmic-text`를 공유합니다. Windows는 Win32 레이어드 창과 UI Automation을, Linux는 GTK3 DrawingArea와 Cairo 및 ATK/AT-SPI를 사용합니다.
-- 설정 창은 요청할 때 생성하고 닫을 때 파괴합니다. 열려 있는 창에 다시 접근하면 포커스를 돌려주고 요청받은 섹션으로 스크롤합니다. CLI 파일은 운영체제의 파일 선택 창에서 고릅니다.
+- 설정 창은 요청할 때 생성하고 닫을 때 파괴합니다. 열려 있는 창에 다시 접근하면 포커스를 돌려주고 요청받은 섹션으로 스크롤합니다. CLI 파일은 운영체제의 파일 선택 창에서 고릅니다. Linux 네이티브 경로는 XDG 데스크톱 포털로 데스크톱의 기본 창(GNOME, KDE 등)을 띄우고, 포털이 응답하지 않으면 GTK 창을 띄웁니다.
 - macOS는 WebView 경로를 사용합니다. Windows와 Linux에서 시작 전에 `QUOTAPACER_OVERLAY_RENDERER=webview`를 지정하면 오버레이, 레인 팝오버, 설정에 WebView 경로를 사용합니다.
 - macOS 투명 창은 Tauri private API를 사용하므로 현재 구성은 Mac App Store 배포 대상이 아닙니다.
 - macOS에서 Claude 사용량을 처음 조회할 때 Keychain 접근 허용 창이 뜰 수 있습니다.

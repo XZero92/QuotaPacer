@@ -100,7 +100,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 
 ## Platform notes
 
-- On Windows and Linux, the always-on-top overlay and lane popover render natively without a steady-state WebView (shared `tiny-skia` + `cosmic-text` renderer; Win32 layered windows + `UpdateLayeredWindow` + `accesskit_windows` UIA on Windows, GTK3 `DrawingArea` + Cairo ARGB32 + `input_shape_combine_region` + GTK3 ATK/AT-SPI2 + runtime-detected optional `gtk-layer-shell` on Linux). Only the Settings window lazily creates a WebView on open and destroys it on close. Set `QUOTAPACER_OVERLAY_RENDERER=webview` before launch to fall back to the WebView overlay and popover path. macOS remains on the WebView path unchanged.
+- On Windows and Linux, the overlay, lane popover, and Settings window are drawn by the native renderer. All three share `tiny-skia` and `cosmic-text`. Windows uses Win32 layered windows and UI Automation; Linux uses a GTK3 DrawingArea with Cairo and ATK/AT-SPI.
+- The Settings window is created on request and destroyed on close. Opening it again while it is open returns focus to it and scrolls to the requested section. CLI files are chosen in the operating system's file dialog. On the Linux native path, the desktop's own dialog (GNOME, KDE, ...) opens through the XDG Desktop Portal, and GTK's dialog opens when no portal answers.
+- macOS uses the WebView path. On Windows and Linux, setting `QUOTAPACER_OVERLAY_RENDERER=webview` before launch uses the WebView path for the overlay, lane popover, and Settings.
 - The transparent macOS window uses Tauri's private API, so the current configuration is not eligible for Mac App Store distribution.
 - On macOS, the first Claude usage query may show a Keychain access prompt.
 - Always-on-top, focus, transparency, and window positioning on Linux can vary between X11, Wayland, and desktop environments.
