@@ -4720,6 +4720,29 @@ impl OverlayPainter {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) fn measure_wrapped_height(
+        &mut self,
+        text: &str,
+        size: f32,
+        line_height: f32,
+        weight: Weight,
+        max_width: f32,
+        max_height: f32,
+        scale: f32,
+    ) -> f32 {
+        let buffer = self.layout_wrapped(
+            text,
+            size,
+            line_height,
+            weight,
+            max_width,
+            max_height,
+            scale,
+        );
+        (buffer.layout_runs().count() as f32 * line_height).clamp(line_height, max_height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn layout_wrapped(
         &mut self,
         text: &str,

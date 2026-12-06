@@ -6,8 +6,8 @@ use super::model::{
 use crate::native_overlay::a11y::{A11yTreeSnapshot, ROOT_NODE_ID};
 use crate::native_overlay::layout::{ControlId, LogicalRect as R};
 use crate::native_overlay::painter::{
-    rounded_rect_path, OverlayPainter, DANGER, DANGER_SOFT, HAIRLINE, SAFE, SAFE_TINT, SURFACE,
-    SURFACE_2, SURFACE_3, TEXT_1, TEXT_2, TEXT_3, TRACK,
+    rounded_rect_path, OverlayPainter, DANGER, HAIRLINE, SAFE, SURFACE, SURFACE_2, SURFACE_3,
+    TEXT_1, TEXT_2, TRACK, WARN,
 };
 use crate::settings::Language;
 use crate::usage::ProviderId;
@@ -25,6 +25,20 @@ const FOOTER: f32 = 52.0;
 const LEFT: f32 = 20.0;
 const CARD: f32 = WIDTH - LEFT * 2.0;
 const INNER: f32 = LEFT + 17.0;
+const CONTENT: f32 = CARD - 34.0;
+const CARD_BORDER: [u8; 4] = [255, 255, 255, 20];
+const CONTROL: [u8; 4] = [0x1d, 0x21, 0x28, 255];
+const CONTROL_HOVER: [u8; 4] = [0x26, 0x2b, 0x33, 255];
+const CONTROL_BORDER: [u8; 4] = [0x36, 0x3c, 0x46, 255];
+const CONTROL_BORDER_HOVER: [u8; 4] = [0x4b, 0x53, 0x60, 255];
+const SAFE_STRONG: [u8; 4] = [0x3f, 0xbf, 0x86, 255];
+const SELECTED_INK: [u8; 4] = [0xb8, 0xf5, 0xd4, 255];
+const PRIMARY_INK: [u8; 4] = [0x0d, 0x18, 0x12, 255];
+const THUMB_RADIUS: f32 = 9.0;
+const TOOLTIP_SIZE: f32 = 11.0;
+const TOOLTIP_LINE: f32 = 15.0;
+const TOOLTIP_PAD_X: f32 = 7.0;
+const TOOLTIP_PAD_Y: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Area {
@@ -47,12 +61,23 @@ impl Slider {
     fn fraction(self) -> f32 {
         ((self.value - self.min) / (self.max - self.min).max(1.0)) as f32
     }
+
+    pub fn thumb_fraction_at(self, rect: R, x: f32, y: f32) -> f32 {
+        if self.vertical {
+            (rect.bottom() - THUMB_RADIUS - y) / (rect.h - THUMB_RADIUS * 2.0)
+        } else {
+            (x - rect.x - THUMB_RADIUS) / (rect.w - THUMB_RADIUS * 2.0)
+        }
+    }
 }
 
 enum Visual {
     Box([u8; 4], f32),
+    BorderedBox([u8; 4], [u8; 4], f32),
     Card,
     Text(f32, [u8; 4], bool),
+    Tooltip,
+    TooltipArrow,
     Button(Button),
     Switch(bool),
     Slider(Slider),
@@ -62,6 +87,9 @@ enum Visual {
 #[derive(Clone, Copy)]
 pub enum Button {
     Normal,
+    Compact,
+    Detected,
+    Scope { observed: bool, locked: bool },
     Selected,
     Primary,
     Danger,
@@ -82,6 +110,7 @@ struct Element {
     live: bool,
     tooltip: Option<String>,
     centered: bool,
+    right_aligned: bool,
 }
 
 impl Element {
@@ -100,6 +129,7 @@ impl Element {
             live: false,
             tooltip: None,
             centered: false,
+            right_aligned: false,
         }
     }
 }
@@ -129,6 +159,14 @@ impl Frame {
     fn box_at(&mut self, area: Area, rect: R, color: [u8; 4], radius: f32) {
         self.elements
             .push(Element::new(area, rect, Visual::Box(color, radius)));
+    }
+
+    fn bordered_box(&mut self, area: Area, rect: R, fill: [u8; 4], border: [u8; 4], radius: f32) {
+        self.elements.push(Element::new(
+            area,
+            rect,
+            Visual::BorderedBox(fill, border, radius),
+        ));
     }
 
     fn panel(&mut self, area: Area, rect: R, label: &str) {
@@ -176,9 +214,21 @@ impl Frame {
     }
 
     fn switch(&mut self, y: f32, target: Target, name: &str, checked: bool, enabled: bool) {
+        self.switch_at(INNER + CONTENT - 44.0, y, target, name, checked, enabled);
+    }
+
+    fn switch_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        target: Target,
+        name: &str,
+        checked: bool,
+        enabled: bool,
+    ) {
         let mut entry = Element::new(
             Area::Body,
-            R::new(437.0, y, 44.0, 24.0),
+            R::new(x, y, 44.0, 24.0),
             Visual::Switch(checked),
         );
         entry.target = Some(target);
@@ -266,28 +316,10 @@ impl Frame {
             frame.status_dialog(model, path, *action);
         } else if model.list.is_none() {
             if let Some((anchor, text)) = &model.tooltip {
-                let w = 420.0;
-                let h = if text.chars().count() > 100 {
-                    82.0
-                } else {
-                    37.0
-                };
-                let x = anchor.x.clamp(8.0, WIDTH - w - 8.0);
-                let y = if anchor.bottom() + h + 6.0 < height - 6.0 {
-                    anchor.bottom() + 6.0
-                } else {
-                    (anchor.y - h - 6.0).max(7.0)
-                };
-                frame.box_at(Area::Chrome, R::new(x, y, w, h), SURFACE_3, 8.0);
-                frame.text(
-                    Area::Chrome,
-                    R::new(x + 9.0, y + 6.0, w - 18.0, h - 12.0),
-                    text,
-                    11.0,
-                    TEXT_1,
-                    false,
-                );
-                frame.elements.last_mut().unwrap().role = Some(Role::Tooltip);
+                let mut entry = Element::new(Area::Chrome, *anchor, Visual::Tooltip);
+                entry.text = text.clone();
+                entry.role = Some(Role::Tooltip);
+                frame.elements.push(entry);
             }
         }
         frame
@@ -295,15 +327,9 @@ impl Frame {
 
     fn header(&mut self, model: &Model) {
         self.box_at(Area::Chrome, R::new(0.0, 0.0, WIDTH, HEADER), SURFACE, 0.0);
-        self.box_at(
-            Area::Chrome,
-            R::new(0.0, HEADER - 1.0, WIDTH, 1.0),
-            HAIRLINE,
-            0.0,
-        );
         self.text(
             Area::Chrome,
-            R::new(20.0, 15.0, 150.0, 16.0),
+            R::new(20.0, 12.0, 150.0, 16.0),
             "QUOTAPACER",
             11.0,
             SAFE,
@@ -311,7 +337,7 @@ impl Frame {
         );
         self.text(
             Area::Chrome,
-            R::new(20.0, 32.0, 440.0, 25.0),
+            R::new(20.0, 27.0, 440.0, 25.0),
             model.text("설정", "Settings"),
             18.0,
             TEXT_1,
@@ -327,7 +353,7 @@ impl Frame {
         );
         let close = self.elements.last_mut().unwrap();
         close.name = model.text("설정 닫기", "Close settings").into();
-        close.tooltip = Some(close.name.clone());
+        close.tooltip = Some(model.text("닫기", "Close").into());
     }
 
     fn footer(&mut self, model: &Model) {
@@ -336,12 +362,12 @@ impl Frame {
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, 1.0), HAIRLINE, 0.0);
         self.status(
             Area::Chrome,
-            R::new(20.0, y + 10.0, 373.0, 40.0),
+            R::new(20.0, y + 10.0, 392.0, 36.0),
             &model.message,
         );
         self.button(
             Area::Chrome,
-            R::new(424.0, y + 11.0, 76.0, 30.0),
+            R::new(424.0, y + 12.0, 76.0, 30.0),
             Target::Save,
             model.text("저장", "Save"),
             model.ready() && model.dirty(),
@@ -352,7 +378,7 @@ impl Frame {
     fn heading(&mut self, y: f32, label: &str) {
         self.text(
             Area::Body,
-            R::new(INNER, y, CARD - 32.0, 22.0),
+            R::new(INNER, y, CONTENT, 22.0),
             label,
             15.0,
             TEXT_1,
@@ -363,13 +389,13 @@ impl Frame {
 
     fn display(&mut self, model: &Model, y: f32) -> f32 {
         let language = model.text("언어", "Language");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 72.0), language);
-        self.heading(y + 14.0, language);
+        self.panel(Area::Body, R::new(LEFT, y, CARD, 74.0), language);
+        self.heading(y + 15.0, language);
         self.describe(
             Area::Body,
             INNER,
-            y + 36.0,
-            304.0,
+            y + 38.0,
+            288.0,
             model.text(
                 "오버레이, 메뉴와 알림에 사용할 언어입니다.",
                 "Used for the overlay, menus, and notifications.",
@@ -377,7 +403,7 @@ impl Frame {
         );
         self.button(
             Area::Body,
-            R::new(341.0, y + 18.0, 142.0, 36.0),
+            R::new(341.0, y + 19.0, 142.0, 36.0),
             Target::Language,
             model.text("한국어", "English"),
             model.ready(),
@@ -387,28 +413,33 @@ impl Frame {
         entry.role = Some(Role::ComboBox);
         entry.name = model.text("표시 언어", "Display language").into();
 
-        let y = y + 84.0;
+        let y = y + 86.0;
         let launch = model.text("로그인 시 자동 실행", "Launch at login");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 82.0), launch);
-        self.heading(y + 14.0, launch);
+        let h = if model.draft.language == Language::En {
+            92.0
+        } else {
+            74.0
+        };
+        self.panel(Area::Body, R::new(LEFT, y, CARD, h), launch);
+        self.heading(y + 15.0, launch);
         self.describe(
             Area::Body,
             INNER,
-            y + 36.0,
-            396.0,
+            y + 38.0,
+            384.0,
             model.text(
                 "시스템에 로그인하면 QuotaPacer와 오버레이를 자동으로 시작합니다.",
                 "Automatically starts QuotaPacer and its overlay when you sign in to the system.",
             ),
         );
         self.switch(
-            y + 25.0,
+            y + (h - 24.0) / 2.0,
             Target::Launch,
             model.text("로그인 시 자동 실행 사용", "Launch QuotaPacer at login"),
             model.launch,
             model.ready(),
         );
-        y + 94.0
+        y + h + 12.0
     }
 
     fn language_list(&mut self, model: &Model, index: usize) {
@@ -416,15 +447,18 @@ impl Frame {
             return;
         };
         let anchor = self.project(trigger);
-        let y = if anchor.bottom() + 77.0 < self.viewport.bottom() {
-            anchor.bottom() + 4.0
+        let h = 82.0;
+        let w = 164.0;
+        let x = anchor.right() - w;
+        let y = if anchor.bottom() + h + 6.0 < self.viewport.bottom() {
+            anchor.bottom() + 6.0
         } else {
-            anchor.y - 76.0
+            anchor.y - h - 6.0
         };
         let mut list = Element::new(
             Area::Popup,
-            R::new(anchor.x, y, anchor.w, 72.0),
-            Visual::Box(SURFACE_3, 8.0),
+            R::new(x, y, w, h),
+            Visual::BorderedBox(SURFACE_2, CONTROL_BORDER, 10.0),
         );
         list.role = Some(Role::ListBox);
         list.name = model
@@ -434,12 +468,7 @@ impl Frame {
         for (option, label) in LANGUAGE_LABELS.into_iter().enumerate() {
             self.button(
                 Area::Popup,
-                R::new(
-                    anchor.x + 3.0,
-                    y + 3.0 + option as f32 * 33.0,
-                    anchor.w - 6.0,
-                    31.0,
-                ),
+                R::new(x + 6.0, y + 6.0 + option as f32 * 36.0, w - 12.0, 34.0),
                 Target::Option(option),
                 label,
                 true,
@@ -457,21 +486,23 @@ impl Frame {
 
     fn weekly_plan(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("주간 사용 계획", "Weekly usage plan");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 440.0), title);
-        self.heading(y + 14.0, title);
+        self.panel(Area::Body, R::new(LEFT, y, CARD, 465.0), title);
+        self.heading(y + 15.0, title);
+        let total_width = 100.0;
         self.text(
             Area::Body,
-            R::new(393.0, y + 16.0, 87.0, 19.0),
+            R::new(INNER + CONTENT - total_width, y + 16.0, total_width, 19.0),
             model.text("합계 100.0%", "Total 100.0%"),
             12.0,
             SAFE,
             true,
         );
+        self.elements.last_mut().unwrap().right_aligned = true;
         self.describe(
             Area::Body,
             INNER,
-            y + 36.0,
-            CARD - 32.0,
+            y + 41.0,
+            CONTENT,
             model.text(
                 "요일별 상대 강도를 정하면 실제 배분을 100%로 계산합니다.",
                 "Set a relative intensity for each day; allocation is normalized to 100%.",
@@ -489,8 +520,8 @@ impl Frame {
             .join(", ");
         let mut allocation = Element::new(
             Area::Body,
-            R::new(INNER, y + 66.0, CARD - 32.0, 12.0),
-            Visual::Box(TRACK, 4.0),
+            R::new(INNER, y + 74.0, CONTENT, 12.0),
+            Visual::Box(TRACK, 6.0),
         );
         allocation.name = format!(
             "{}, {share_description}",
@@ -500,16 +531,16 @@ impl Frame {
         self.elements.push(allocation);
         let mut x = INNER;
         for (index, share) in shares.into_iter().enumerate() {
-            let width = f32::from(share) * (CARD - 32.0) / 1000.0;
+            let width = f32::from(share) * CONTENT / 1000.0;
             if width >= 1.0 {
                 let fill = match index {
                     5 | 6 => [0xd6, 0xa1, 0x58, 255],
-                    i if i % 2 == 0 => [0x3f, 0xbf, 0x86, 255],
+                    i if i % 2 == 0 => SAFE_STRONG,
                     _ => [0x66, 0xc1, 0x8f, 255],
                 };
                 self.box_at(
                     Area::Body,
-                    R::new(x, y + 66.0, width - 1.0, 12.0),
+                    R::new(x, y + 74.0, width - 1.0, 12.0),
                     fill,
                     2.0,
                 );
@@ -525,7 +556,7 @@ impl Frame {
             let selected = weights == PRESETS[index];
             self.button(
                 Area::Body,
-                R::new(preset_x, y + 92.0, widths[index], 28.0),
+                R::new(preset_x, y + 98.0, widths[index], 28.0),
                 Target::Preset(index),
                 label,
                 model.ready(),
@@ -538,15 +569,16 @@ impl Frame {
             self.elements.last_mut().unwrap().selected = Some(selected);
             preset_x += widths[index] + 6.0;
         }
-        self.box_at(
+        self.bordered_box(
             Area::Body,
-            R::new(INNER, y + 131.0, CARD - 34.0, 263.0),
+            R::new(INNER, y + 138.0, CONTENT, 286.0),
             SURFACE_2,
-            10.0,
+            CONTROL_BORDER,
+            12.0,
         );
         self.text(
             Area::Body,
-            R::new(INNER + 8.0, y + 136.0, 219.0, 19.0),
+            R::new(INNER + 11.0, y + 150.0, 212.0, 19.0),
             model.text("요일별 사용 강도", "Daily usage intensity"),
             13.0,
             TEXT_1,
@@ -554,7 +586,7 @@ impl Frame {
         );
         self.text(
             Area::Body,
-            R::new(INNER + 240.0, y + 137.0, 198.0, 17.0),
+            R::new(INNER + 225.0, y + 151.0, CONTENT - 237.0, 17.0),
             model.text(
                 "막대는 자동으로 움직이지 않습니다",
                 "Bars do not move automatically",
@@ -563,12 +595,14 @@ impl Frame {
             TEXT_2,
             false,
         );
+        self.elements.last_mut().unwrap().right_aligned = true;
         let short_days = match model.draft.language {
             Language::Ko => ["월", "화", "수", "목", "금", "토", "일"],
             Language::En => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
         };
+        let cell_width = (CONTENT - 22.0 - 24.0) / 7.0;
         for index in 0..7 {
-            let x = INNER + 9.0 + index as f32 * 63.0;
+            let x = INNER + 11.0 + (cell_width + 4.0) * index as f32;
             let weight = weights[index];
             let share = percentage(shares[index]);
             let label = weight_label(model.draft.language, weight);
@@ -584,16 +618,16 @@ impl Frame {
             };
             self.text(
                 Area::Body,
-                R::new(x, y + 161.0, 48.0, 14.0),
+                R::new(x, y + 186.0, cell_width, 14.0),
                 label,
                 10.0,
-                SAFE,
+                [0x82, 0xde, 0xb0, 255],
                 false,
             );
             self.elements.last_mut().unwrap().centered = true;
             self.slider_at(
                 Area::Body,
-                R::new(x, y + 181.0, 48.0, 152.0),
+                R::new(x + (cell_width - 48.0) / 2.0, y + 210.0, 48.0, 158.0),
                 Target::Weight(index),
                 &name,
                 description,
@@ -608,19 +642,19 @@ impl Frame {
             );
             self.text(
                 Area::Body,
-                R::new(x, y + 336.0, 48.0, 15.0),
+                R::new(x, y + 372.0, cell_width, 16.0),
                 short_days[index],
-                11.0,
+                12.0,
                 TEXT_1,
                 true,
             );
             self.elements.last_mut().unwrap().centered = true;
             self.text(
                 Area::Body,
-                R::new(x, y + 352.0, 48.0, 15.0),
+                R::new(x, y + 389.0, cell_width, 15.0),
                 share,
                 11.0,
-                SAFE,
+                [0xb4, 0xbd, 0xc7, 255],
                 false,
             );
             self.elements.last_mut().unwrap().centered = true;
@@ -633,41 +667,42 @@ impl Frame {
         } else {
             &model.weight_message
         };
-        let help_rect = R::new(INNER, y + 370.0, CARD - 32.0, 30.0);
+        let help_rect = R::new(INNER + 11.0, y + 406.0, CONTENT - 22.0, 17.0);
         self.weight_help = Some(help_rect);
-        self.status(Area::Body, help_rect, help);
-        self.describe(
+        self.text(Area::Body, help_rect, help, 11.0, TEXT_2, false);
+        self.elements.last_mut().unwrap().live = true;
+        self.text(
             Area::Body,
-            INNER,
-            y + 399.0,
-            CARD - 32.0,
+            R::new(INNER, y + 442.0, CONTENT, 18.0),
             model.text(
                 "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
                 "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
             ),
+            11.0,
+            TEXT_2,
+            false,
         );
-        y + 452.0
+        y + 477.0
     }
 
     fn opacity(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("오버레이 투명도", "Overlay opacity");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 108.0), title);
-        self.heading(y + 14.0, title);
+        self.panel(Area::Body, R::new(LEFT, y, CARD, 116.0), title);
+        self.heading(y + 15.0, title);
         self.describe(
             Area::Body,
             INNER,
-            y + 36.0,
-            CARD - 32.0,
+            y + 38.0,
+            CONTENT,
             model.text(
                 "낮을수록 배경이 더 많이 비칩니다. 최소 40%입니다.",
                 "Lower values reveal more of the background. The minimum is 40%.",
             ),
         );
         let opacity = model.draft.overlay_opacity;
-        let width = CARD - 48.0;
         self.slider_at(
             Area::Body,
-            R::new(INNER + 8.0, y + 69.0, width, 23.0),
+            R::new(INNER, y + 71.0, CONTENT, 23.0),
             Target::Opacity,
             title,
             model
@@ -686,23 +721,32 @@ impl Frame {
             model.ready(),
         );
         if model.active == Some(Target::Opacity) || model.opacity_tooltip_until.is_some() {
-            let x = INNER + 8.0 + width * (f32::from(opacity) - 40.0) / 60.0;
+            let thumb_x = INNER
+                + THUMB_RADIUS
+                + (CONTENT - THUMB_RADIUS * 2.0) * (f32::from(opacity) - 40.0) / 60.0;
+            let x = thumb_x.clamp(INNER + 21.0, INNER + CONTENT - 21.0);
             self.box_at(
                 Area::Body,
-                R::new(x - 19.0, y + 46.0, 38.0, 22.0),
-                SURFACE_3,
+                R::new(x - 21.0, y + 43.0, 42.0, 24.0),
+                SAFE,
                 6.0,
             );
+            self.elements.push(Element::new(
+                Area::Body,
+                R::new(x - 4.0, y + 66.0, 8.0, 5.0),
+                Visual::TooltipArrow,
+            ));
             self.text(
                 Area::Body,
-                R::new(x - 13.0, y + 50.0, 33.0, 15.0),
+                R::new(x - 21.0, y + 48.0, 42.0, 16.0),
                 format!("{opacity}%"),
-                11.0,
-                TEXT_1,
+                12.0,
+                PRIMARY_INK,
                 true,
             );
+            self.elements.last_mut().unwrap().centered = true;
         }
-        y + 120.0
+        y + 128.0
     }
 
     fn close_dialog(&mut self, model: &Model) {
@@ -1022,7 +1066,35 @@ impl Frame {
         snapshot
     }
 
-    pub fn paint(&self, model: &Model, painter: &mut OverlayPainter, scale: f32) -> Pixmap {
+    pub fn paint(&mut self, model: &Model, painter: &mut OverlayPainter, scale: f32) -> Pixmap {
+        if let (Some(entry), Some((anchor, text))) = (self.elements.last_mut(), &model.tooltip) {
+            if matches!(entry.visual, Visual::Tooltip) {
+                let width = painter
+                    .measure_text_width(text, TOOLTIP_SIZE, Weight::SEMIBOLD, scale)
+                    .ceil()
+                    .clamp(1.0, 300.0);
+                let max_height = (self.height - (TOOLTIP_PAD_Y + 6.0) * 2.0).max(TOOLTIP_LINE);
+                let height = painter.measure_wrapped_height(
+                    text,
+                    TOOLTIP_SIZE,
+                    TOOLTIP_LINE,
+                    Weight::SEMIBOLD,
+                    width,
+                    max_height,
+                    scale,
+                );
+                let w = width + TOOLTIP_PAD_X * 2.0;
+                let h = height + TOOLTIP_PAD_Y * 2.0;
+                let x = (anchor.x + (anchor.w - w) / 2.0).clamp(6.0, WIDTH - w - 6.0);
+                let below = anchor.bottom() + 5.0;
+                let y = if below + h <= self.height - 6.0 {
+                    below
+                } else {
+                    (anchor.y - h - 5.0).max(6.0)
+                };
+                entry.rect = R::new(x, y, w, h);
+            }
+        }
         let width = (WIDTH * scale).round() as u32;
         let height = (self.height * scale).round() as u32;
         let mut canvas = painter.ensure_pixmap(width, height);
@@ -1061,11 +1133,16 @@ impl Frame {
         let target = entry.target.as_ref();
         let focused = target.is_some() && target == model.focus.as_ref();
         let hovered = target.is_some() && target == model.hover.as_ref();
+        let active = target.is_some() && target == model.active.as_ref();
         match entry.visual {
             Visual::Box(fill, radius) => fill_rect(canvas, rect, fill, radius, scale),
+            Visual::BorderedBox(fill, border, radius) => {
+                fill_rect(canvas, rect, fill, radius, scale);
+                stroke_outline(canvas, rect, border, radius, scale);
+            }
             Visual::Card => {
-                fill_rect(canvas, rect, [0x18, 0x1a, 0x1e, 255], 14.0, scale);
-                stroke_outline(canvas, rect, [255, 255, 255, 23], 14.0, scale);
+                fill_rect(canvas, rect, [255, 255, 255, 9], 14.0, scale);
+                stroke_outline(canvas, rect, CARD_BORDER, 14.0, scale);
             }
             Visual::Icon(provider) => painter.draw_provider_icon(
                 canvas,
@@ -1073,7 +1150,7 @@ impl Frame {
                 rect.x,
                 rect.y,
                 rect.w,
-                TEXT_2,
+                TEXT_1,
                 Transform::from_scale(scale, scale),
             ),
             Visual::Text(size, ink, bold) => {
@@ -1093,9 +1170,14 @@ impl Frame {
                         scale,
                     );
                 } else {
-                    let offset = if entry.centered {
+                    let offset = if entry.centered || entry.right_aligned {
                         let width = painter.measure_text_width(&entry.text, size, weight, scale);
-                        (rect.w - width).max(0.0) / 2.0
+                        let spare = (rect.w - width).max(0.0);
+                        if entry.centered {
+                            spare / 2.0
+                        } else {
+                            spare
+                        }
                     } else {
                         0.0
                     };
@@ -1112,34 +1194,148 @@ impl Frame {
                     );
                 }
             }
-            Visual::Button(style) => {
-                let (fill, ink) = match style {
-                    Button::Primary if entry.enabled => (SAFE, SURFACE),
-                    Button::Primary => ([0x31, 0x6c, 0x57, 255], SURFACE),
-                    Button::Danger => (DANGER_SOFT, DANGER),
-                    Button::Selected => (SAFE_TINT, SAFE),
-                    Button::Close if !hovered => (SURFACE, TEXT_2),
-                    _ => (SURFACE_3, if entry.enabled { TEXT_1 } else { TEXT_3 }),
-                };
-                fill_rect(
+            Visual::Tooltip => {
+                fill_rect(canvas, rect, SURFACE_3, 5.0, scale);
+                stroke_outline(canvas, rect, CONTROL_BORDER, 5.0, scale);
+                painter.draw_text_wrapped(
                     canvas,
-                    rect,
-                    if hovered && entry.enabled && matches!(style, Button::Normal | Button::Close) {
-                        TRACK
-                    } else {
-                        fill
-                    },
-                    8.0,
+                    &entry.text,
+                    rect.x + TOOLTIP_PAD_X,
+                    rect.y + TOOLTIP_PAD_Y,
+                    TOOLTIP_SIZE,
+                    TOOLTIP_LINE,
+                    Weight::SEMIBOLD,
+                    TEXT_1,
+                    rect.w - TOOLTIP_PAD_X * 2.0,
+                    rect.h - TOOLTIP_PAD_Y * 2.0,
                     scale,
                 );
-                if !matches!(style, Button::Close | Button::Primary) {
-                    let outline = if matches!(style, Button::Selected) {
-                        [0x61, 0xa9, 0x85, 190]
-                    } else {
-                        [0x35, 0x3a, 0x46, 255]
-                    };
-                    stroke_outline(canvas, rect, outline, 8.0, scale);
+            }
+            Visual::TooltipArrow => {
+                let mut path = tiny_skia::PathBuilder::new();
+                path.move_to(rect.x, rect.y);
+                path.line_to(rect.right(), rect.y);
+                path.line_to(rect.x + rect.w / 2.0, rect.bottom());
+                path.close();
+                let mut paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                paint.set_color(color(SAFE));
+                if let Some(path) = path.finish() {
+                    canvas.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::from_scale(scale, scale),
+                        None,
+                    );
                 }
+            }
+            Visual::Button(style) => {
+                let opacity = if entry.enabled {
+                    1.0
+                } else if matches!(style, Button::Scope { locked: true, .. }) {
+                    0.72
+                } else if matches!(style, Button::Detected | Button::Scope { .. })
+                    || matches!(target, Some(Target::Language | Target::Preset(_)))
+                {
+                    0.55
+                } else {
+                    0.45
+                };
+                let (fill, ink, outline, radius) = match style {
+                    Button::Primary => {
+                        let fill = if active {
+                            [0x5f, 0xd7, 0x9a, 255]
+                        } else if hovered {
+                            [0x8a, 0xef, 0xbc, 255]
+                        } else {
+                            SAFE
+                        };
+                        (fill, PRIMARY_INK, None, 8.0)
+                    }
+                    Button::Danger => ([255, 107, 110, 26], [255, 157, 162, 255], None, 8.0),
+                    Button::Close => {
+                        let alpha = if active {
+                            33
+                        } else if hovered {
+                            20
+                        } else {
+                            0
+                        };
+                        (
+                            [255, 255, 255, alpha],
+                            if hovered { TEXT_1 } else { TEXT_2 },
+                            None,
+                            15.0,
+                        )
+                    }
+                    Button::Detected => (
+                        [95, 224, 166, if hovered { 51 } else { 31 }],
+                        SAFE,
+                        Some([95, 224, 166, 89]),
+                        rect.h / 2.0,
+                    ),
+                    Button::Scope { .. } if entry.selected == Some(true) => {
+                        ([95, 224, 166, 41], SELECTED_INK, Some(SAFE_STRONG), 8.0)
+                    }
+                    Button::Scope { .. } if hovered && entry.enabled => {
+                        (CONTROL_HOVER, TEXT_1, Some(CONTROL_BORDER_HOVER), 8.0)
+                    }
+                    Button::Scope { .. } => (CONTROL, TEXT_2, Some(CONTROL_BORDER), 8.0),
+                    _ if matches!(target, Some(Target::Option(_))) => {
+                        let fill = if matches!(style, Button::Selected) {
+                            [95, 224, 166, 46]
+                        } else {
+                            [0; 4]
+                        };
+                        let ink = if entry.selected == Some(true) {
+                            SELECTED_INK
+                        } else if matches!(style, Button::Selected) {
+                            [238, 251, 244, 255]
+                        } else {
+                            [199, 205, 213, 255]
+                        };
+                        (fill, ink, None, 7.0)
+                    }
+                    _ if target == Some(&Target::Language) => {
+                        if hovered || model.list.is_some() {
+                            (CONTROL_HOVER, TEXT_1, Some(CONTROL_BORDER_HOVER), 8.0)
+                        } else {
+                            (CONTROL, TEXT_1, Some(CONTROL_BORDER), 8.0)
+                        }
+                    }
+                    _ if matches!(target, Some(Target::Preset(_))) && (hovered || active) => (
+                        if active { SURFACE } else { CONTROL_HOVER },
+                        [213, 219, 226, 255],
+                        Some(CONTROL_BORDER_HOVER),
+                        8.0,
+                    ),
+                    Button::Selected => ([95, 224, 166, 41], SELECTED_INK, Some(SAFE_STRONG), 8.0),
+                    _ if matches!(target, Some(Target::Preset(_))) => {
+                        (CONTROL, [178, 186, 196, 255], Some(CONTROL_BORDER), 8.0)
+                    }
+                    Button::Normal | Button::Compact => {
+                        let alpha = if active {
+                            33
+                        } else if hovered {
+                            20
+                        } else {
+                            15
+                        };
+                        ([255, 255, 255, alpha], TEXT_1, None, 8.0)
+                    }
+                };
+                fill_rect(canvas, rect, dim(fill, opacity), radius, scale);
+                if let Some(outline) = outline {
+                    stroke_outline(canvas, rect, dim(outline, opacity), radius, scale);
+                }
+                let ink = if matches!(style, Button::Primary) && !entry.enabled {
+                    PRIMARY_INK
+                } else {
+                    dim(ink, opacity)
+                };
                 let display = entry.text.as_str();
                 if matches!(style, Button::Close) {
                     let x = rect.x + rect.w / 2.0;
@@ -1156,6 +1352,63 @@ impl Frame {
                     painter_focus(painter, canvas, rect, scale, focused);
                     return;
                 }
+                if let Button::Scope { observed, .. } = style {
+                    let selected = entry.selected == Some(true);
+                    let x = rect.x + 9.0;
+                    let y = rect.y + (rect.h - 14.0) / 2.0;
+                    let check = R::new(x, y, 14.0, 14.0);
+                    if selected {
+                        fill_rect(canvas, check, dim(SAFE, opacity), 4.0, scale);
+                        draw_mark(
+                            canvas,
+                            &[
+                                [(x + 3.5, y + 7.0), (x + 6.0, y + 9.5)],
+                                [(x + 6.0, y + 9.5), (x + 10.5, y + 4.5)],
+                            ],
+                            dim(PRIMARY_INK, opacity),
+                            scale,
+                        );
+                    } else {
+                        stroke_outline(
+                            canvas,
+                            check,
+                            dim(CONTROL_BORDER_HOVER, opacity),
+                            4.0,
+                            scale,
+                        );
+                    }
+                    let note = model.text("미관측", "Not observed");
+                    let note_width = if observed {
+                        0.0
+                    } else {
+                        painter.measure_text_width(note, 10.0, Weight::SEMIBOLD, scale) + 6.0
+                    };
+                    let text_width = painter.draw_text_clipped(
+                        canvas,
+                        display,
+                        x + 20.0,
+                        rect.y + (rect.h - 15.0) / 2.0,
+                        12.0,
+                        Weight::SEMIBOLD,
+                        ink,
+                        rect.w - 39.0 - note_width,
+                        scale,
+                    );
+                    if !observed {
+                        painter.draw_text(
+                            canvas,
+                            note,
+                            x + 26.0 + text_width,
+                            rect.y + (rect.h - 12.5) / 2.0,
+                            10.0,
+                            Weight::SEMIBOLD,
+                            dim(TEXT_2, opacity),
+                            scale,
+                        );
+                    }
+                    painter_focus(painter, canvas, rect, scale, focused);
+                    return;
+                }
                 if target == Some(&Target::Language) {
                     let x = rect.right() - 17.0;
                     let y = rect.y + rect.h / 2.0;
@@ -1163,8 +1416,8 @@ impl Frame {
                     draw_mark(
                         canvas,
                         &[
-                            [(x - 4.0, y - sign * 2.0), (x, y + sign * 2.0)],
-                            [(x, y + sign * 2.0), (x + 4.0, y - sign * 2.0)],
+                            [(x - 5.0, y - sign * 2.5), (x, y + sign * 2.5)],
+                            [(x, y + sign * 2.5), (x + 5.0, y - sign * 2.5)],
                         ],
                         ink,
                         scale,
@@ -1183,142 +1436,159 @@ impl Frame {
                         scale,
                     );
                 }
-                let size = if target == Some(&Target::Language) {
-                    14.0
+                let is_language = matches!(target, Some(Target::Language | Target::Option(_)));
+                let size = if is_language {
+                    16.0
+                } else if matches!(style, Button::Compact | Button::Detected) {
+                    11.0
                 } else {
                     12.0
                 };
+                let weight = if matches!(target, Some(Target::Preset(_) | Target::Language))
+                    || (is_language && entry.selected != Some(true))
+                {
+                    Weight::SEMIBOLD
+                } else {
+                    Weight::BOLD
+                };
+                let text_space = if is_language {
+                    rect.w - 36.0
+                } else {
+                    rect.w - 10.0
+                };
                 let width = painter
-                    .measure_text_width(display, size, Weight::SEMIBOLD, scale)
-                    .min(rect.w - 10.0);
+                    .measure_text_width(display, size, weight, scale)
+                    .min(text_space);
                 painter.draw_text_clipped(
                     canvas,
                     display,
-                    if target == Some(&Target::Language)
-                        || matches!(target, Some(Target::Option(_)))
-                    {
-                        rect.x + 11.0
+                    if is_language {
+                        rect.x
+                            + if target == Some(&Target::Language) {
+                                12.0
+                            } else {
+                                9.0
+                            }
                     } else {
                         rect.x + (rect.w - width) / 2.0
                     },
                     rect.y + (rect.h - size * 1.25) / 2.0,
                     size,
-                    Weight::SEMIBOLD,
+                    weight,
                     ink,
                     width + 1.0,
                     scale,
                 );
             }
             Visual::Switch(checked) => {
+                let opacity = if entry.enabled { 1.0 } else { 0.55 };
                 fill_rect(
                     canvas,
                     rect,
-                    if checked && entry.enabled {
-                        SAFE
-                    } else {
-                        TRACK
-                    },
-                    11.0,
+                    dim(if checked { SAFE_STRONG } else { TRACK }, opacity),
+                    12.0,
                     scale,
                 );
                 let x = if checked {
-                    rect.right() - 19.0
+                    rect.right() - 21.0
                 } else {
                     rect.x + 3.0
                 };
                 fill_rect(
                     canvas,
-                    R::new(x - 1.0, rect.y + 3.0, 18.0, 18.0),
-                    if checked {
-                        [255; 4]
-                    } else {
-                        [0x96, 0x9a, 0xa1, 255]
-                    },
+                    R::new(x, rect.y + 3.0, 18.0, 18.0),
+                    dim(TEXT_1, opacity),
                     9.0,
                     scale,
                 );
             }
             Visual::Slider(_) if target == Some(&Target::Scroll) => {
+                let thumb = self.scroll_thumb(rect);
                 fill_rect(
                     canvas,
-                    self.scroll_thumb(rect),
-                    if hovered { TEXT_3 } else { TRACK },
-                    4.0,
+                    R::new(thumb.x + 2.0, thumb.y, 4.0, thumb.h),
+                    if hovered {
+                        [80, 88, 102, 255]
+                    } else {
+                        [58, 65, 76, 255]
+                    },
+                    3.0,
                     scale,
                 );
             }
             Visual::Slider(slider) => {
-                let ink = if entry.enabled { SAFE } else { TEXT_3 };
-                if slider.vertical {
-                    let track_width = 30.0;
-                    let x = rect.x + (rect.w - track_width) / 2.0;
-                    let track = R::new(x, rect.y, track_width, rect.h);
-                    fill_rect(canvas, track, TRACK, 15.0, scale);
-                    stroke_outline(canvas, track, [0x35, 0x3a, 0x46, 255], 15.0, scale);
-                    let filled = slider.fraction() * rect.h;
-                    let thumb = rect.bottom() - filled;
-                    let filled_ink = if entry.enabled {
-                        [0x3c, 0xb8, 0x7b, 255]
-                    } else {
-                        TEXT_3
-                    };
-                    if filled >= 29.0 {
+                let opacity = if entry.enabled { 1.0 } else { 0.55 };
+                let fraction = slider.fraction().clamp(0.0, 1.0);
+                let center_x = rect.x + rect.w / 2.0;
+                let center_y = rect.y + rect.h / 2.0;
+                let (track, progress, thumb_x, thumb_y) = if slider.vertical {
+                    for tick in 0..=10 {
+                        let y = rect.y
+                            + THUMB_RADIUS
+                            + (rect.h - THUMB_RADIUS * 2.0) * tick as f32 / 10.0;
                         fill_rect(
                             canvas,
-                            R::new(x + 0.5, thumb, track_width - 1.0, filled - 14.0),
-                            filled_ink,
+                            R::new(center_x - 13.0, y - 0.5, 26.0, 1.0),
+                            CONTROL_BORDER,
                             0.0,
                             scale,
                         );
-                        fill_rect(
-                            canvas,
-                            R::new(x + 0.5, rect.bottom() - 29.0, track_width - 1.0, 29.0),
-                            filled_ink,
-                            14.5,
-                            scale,
-                        );
-                    } else if filled > 0.0 {
-                        fill_rect(
-                            canvas,
-                            R::new(x + 0.5, thumb, track_width - 1.0, filled),
-                            filled_ink,
-                            6.0,
-                            scale,
-                        );
                     }
-                    let center = x + track_width / 2.0;
-                    let thumb = thumb.clamp(rect.y + 9.0, rect.bottom() - 9.0);
-                    fill_rect(
-                        canvas,
-                        R::new(center - 9.0, thumb - 9.0, 18.0, 18.0),
-                        ink,
-                        9.0,
-                        scale,
-                    );
-                    fill_rect(
-                        canvas,
-                        R::new(center - 6.0, thumb - 6.0, 12.0, 12.0),
-                        [0xd9, 0xf8, 0xe8, 255],
-                        6.0,
-                        scale,
-                    );
+                    let filled = rect.h * fraction;
+                    (
+                        R::new(center_x - 3.0, rect.y, 6.0, rect.h),
+                        R::new(center_x - 3.0, rect.bottom() - filled, 6.0, filled),
+                        center_x,
+                        rect.bottom() - THUMB_RADIUS - (rect.h - THUMB_RADIUS * 2.0) * fraction,
+                    )
                 } else {
-                    let y = rect.y + (rect.h - 6.0) / 2.0;
-                    let filled = rect.w * slider.fraction();
-                    fill_rect(canvas, R::new(rect.x, y, rect.w, 6.0), TRACK, 3.0, scale);
-                    fill_rect(canvas, R::new(rect.x, y, filled, 6.0), ink, 3.0, scale);
-                    fill_rect(
-                        canvas,
-                        R::new(rect.x + filled - 7.0, y - 4.0, 14.0, 14.0),
-                        ink,
-                        7.0,
-                        scale,
-                    );
-                }
+                    (
+                        R::new(rect.x, center_y - 3.0, rect.w, 6.0),
+                        R::new(rect.x, center_y - 3.0, rect.w * fraction, 6.0),
+                        rect.x + THUMB_RADIUS + (rect.w - THUMB_RADIUS * 2.0) * fraction,
+                        center_y,
+                    )
+                };
+                fill_rect(canvas, track, dim(TRACK, opacity), 3.0, scale);
+                fill_rect(canvas, progress, dim(SAFE_STRONG, opacity), 3.0, scale);
+                stroke_outline(canvas, track, dim(HAIRLINE, opacity), 3.0, scale);
+                let highlighted = entry.enabled && (hovered || active);
+                let border = if highlighted { SAFE } else { SAFE_STRONG };
+                let center = if highlighted {
+                    [0xf0, 0xff, 0xf7, 255]
+                } else {
+                    [0xd9, 0xf8, 0xe8, 255]
+                };
+                fill_rect(
+                    canvas,
+                    R::new(thumb_x - 10.0, thumb_y - 8.0, 20.0, 20.0),
+                    dim([0, 0, 0, 72], opacity),
+                    10.0,
+                    scale,
+                );
+                fill_rect(
+                    canvas,
+                    R::new(thumb_x - THUMB_RADIUS, thumb_y - THUMB_RADIUS, 18.0, 18.0),
+                    dim(border, opacity),
+                    THUMB_RADIUS,
+                    scale,
+                );
+                fill_rect(
+                    canvas,
+                    R::new(thumb_x - 6.0, thumb_y - 6.0, 12.0, 12.0),
+                    dim(center, opacity),
+                    6.0,
+                    scale,
+                );
             }
         }
         painter_focus(painter, canvas, rect, scale, focused);
     }
+}
+
+fn dim(mut color: [u8; 4], opacity: f32) -> [u8; 4] {
+    color[3] = (f32::from(color[3]) * opacity).round() as u8;
+    color
 }
 
 fn painter_focus(

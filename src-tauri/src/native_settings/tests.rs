@@ -437,6 +437,41 @@ fn opacity_tooltip_is_transient_and_values_are_integral() {
 }
 
 #[test]
+fn tooltip_fits_short_labels_and_wraps_long_values_inside_the_window() {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let mut painter = OverlayPainter::new(Some(&resources));
+    let mut model = model(Language::En);
+    let frame = Frame::build(&mut model);
+    let (anchor, label) = frame.tooltip_at(493.0, 30.0).unwrap();
+    assert_eq!(label, "Close");
+    let tooltip_bounds = |model: &mut Model, painter: &mut OverlayPainter| {
+        let mut frame = Frame::build(model);
+        frame.paint(model, painter, 2.0);
+        frame
+            .tree(model, 2.0)
+            .tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Tooltip)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap()
+    };
+    model.tooltip = Some((anchor, label));
+    let compact = tooltip_bounds(&mut model, &mut painter);
+    assert!(compact.x1 - compact.x0 < 100.0);
+    assert!(compact.y0 >= f64::from(anchor.bottom()) * 2.0);
+
+    let path = format!("C:/{}", "deeply-nested-folder/".repeat(15));
+    model.tooltip = Some((anchor, path));
+    let wrapped = tooltip_bounds(&mut model, &mut painter);
+    assert!(wrapped.y1 - wrapped.y0 > compact.y1 - compact.y0);
+    assert!(wrapped.x0 >= 0.0 && wrapped.x1 <= 1040.0);
+    assert!(wrapped.y0 >= 0.0 && wrapped.y1 <= 1320.0);
+}
+
+#[test]
 fn settings_cpu_raster_matches_golden_pngs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let resources = root.join("resources");
@@ -454,7 +489,7 @@ fn settings_cpu_raster_matches_golden_pngs() {
             model.section = Some(Section::Services);
             model.profiles = vec![profile(StatusLineStatus::ConnectedStale)];
         }
-        let frame = Frame::build(&mut model);
+        let mut frame = Frame::build(&mut model);
         let mut painter = OverlayPainter::new(Some(&resources));
         let rendered = frame.paint(&model, &mut painter, scale);
         let path = fixtures.join(filename);

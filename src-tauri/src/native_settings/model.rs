@@ -717,11 +717,7 @@ impl Model {
             let value = ((y - top - thumb.h / 2.0) / travel).clamp(0.0, 1.0);
             return self.value(target, f64::from(value * frame.max_scroll), frame);
         }
-        let fraction = if slider.vertical {
-            1.0 - (y - rect.y) / rect.h
-        } else {
-            (x - rect.x) / rect.w
-        };
+        let fraction = slider.thumb_fraction_at(rect, x, y);
         self.value(target, slider.at_fraction(fraction), frame)
     }
 

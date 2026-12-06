@@ -5,23 +5,42 @@ use crate::native_overlay::state::provider_display_name;
 use crate::overlay_model::{format_reset_time, short_group_label, ClockContext};
 use crate::usage::ProviderId;
 
+const ROW_LEFT: f32 = INNER + 13.0;
+const ROW_RIGHT: f32 = INNER + CONTENT - 13.0;
+const ROW_WIDTH: f32 = ROW_RIGHT - ROW_LEFT;
+const ROW_BORDER: [u8; 4] = [255, 255, 255, 15];
+const PATH_INK: [u8; 4] = [0xd5, 0xdb, 0xe2, 255];
+
+fn label_width(label: &str, size: f32) -> f32 {
+    let ems: f32 = label
+        .chars()
+        .map(|ch| match ch {
+            ' ' | '·' | 'i' | 'l' | 'I' | '.' => 0.31,
+            'M' | 'W' | 'm' | 'w' => 0.9,
+            ch if ch.is_ascii() => 0.59,
+            _ => 1.0,
+        })
+        .sum();
+    (ems * size).ceil()
+}
+
 impl Frame {
     pub(super) fn services(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("서비스 연결", "Connected services");
         let section = self.elements.len();
         self.panel(Area::Body, R::new(LEFT, y, CARD, 0.0), title);
-        self.heading(y + 14.0, title);
+        self.heading(y + 15.0, title);
         self.describe(
             Area::Body,
             INNER,
-            y + 37.0,
-            CARD - 32.0,
+            y + 38.0,
+            CONTENT,
             model.text(
                 "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
                 "Manage connected AI services, CLI paths, and per-service OS notifications.",
             ),
         );
-        let mut row = y + 75.0;
+        let mut row = y + 69.0;
         for provider in &model.draft.providers {
             row = self.provider(model, provider, row);
         }
@@ -36,28 +55,71 @@ impl Frame {
         );
         self.status(
             Area::Body,
-            R::new(INNER, row + 4.0, CARD - 32.0, 18.0),
+            R::new(INNER, row - 2.0, CONTENT, 18.0),
             &permission,
         );
-        row += 36.0;
+        row += 33.0;
         self.elements[section].rect.h = row - y;
 
         let history = row + 12.0;
         let title = model.text("최근 이력", "Recent history");
-        self.panel(Area::Body, R::new(LEFT, history, CARD, 87.0), title);
-        self.heading(history + 13.0, title);
-        self.describe(Area::Body, INNER, history + 38.0, 310.0,
+        let button_width = match model.draft.language {
+            Language::Ko => 68.0,
+            Language::En => 101.0,
+        };
+        let height = match model.draft.language {
+            Language::Ko => 92.0,
+            Language::En => 110.0,
+        };
+        self.panel(Area::Body, R::new(LEFT, history, CARD, height), title);
+        self.heading(history + 15.0, title);
+        self.text(Area::Body, R::new(INNER, history + 38.0, CONTENT - button_width - 16.0, height - 49.0),
             model.text("최근 사용률 이력과 알림 중복 방지 상태를 최대 25시간 보존합니다. 계정 정보는 저장하지 않습니다.",
-                "Usage history and notification deduplication state are kept for up to 25 hours. Account information is not stored."));
+                "Usage history and notification deduplication state are kept for up to 25 hours. Account information is not stored."),
+            12.0, TEXT_2, false);
         self.button(
             Area::Body,
-            R::new(365.0, history + 30.0, 118.0, 30.0),
+            R::new(
+                INNER + CONTENT - button_width,
+                history + (height - 30.0) / 2.0,
+                button_width,
+                30.0,
+            ),
             Target::DeleteHistory,
             model.text("이력 삭제", "Delete history"),
             !model.clearing_history && !model.saving,
             Button::Normal,
         );
-        history + 101.0
+        history + height + 14.0
+    }
+
+    fn row_separator(&mut self, y: f32) -> f32 {
+        self.box_at(
+            Area::Body,
+            R::new(ROW_LEFT, y, ROW_WIDTH, 1.0),
+            ROW_BORDER,
+            0.0,
+        );
+        y + 9.0
+    }
+
+    fn badge(&mut self, x: f32, y: f32, width: f32, text: &str, tone: [u8; 4]) {
+        let fill = match tone {
+            SAFE => [95, 224, 166, 31],
+            WARN => [244, 185, 95, 31],
+            DANGER => [255, 107, 110, 31],
+            _ => HAIRLINE,
+        };
+        self.box_at(Area::Body, R::new(x, y, width, 18.0), fill, 9.0);
+        self.text(
+            Area::Body,
+            R::new(x + 6.0, y + 2.0, width - 12.0, 15.0),
+            text,
+            11.0,
+            tone,
+            false,
+        );
+        self.elements.last_mut().unwrap().centered = true;
     }
 
     fn provider(
@@ -74,59 +136,66 @@ impl Frame {
             .find(|probe| probe.provider == provider);
         let (badge, tone) = details::provider_badge(model, draft, info);
         let group = self.elements.len();
-        self.panel(Area::Body, R::new(INNER, top, CARD - 32.0, 0.0), name);
-        self.elements[group].visual = Visual::Box(SURFACE, 10.0);
+        self.panel(Area::Body, R::new(INNER, top, CONTENT, 0.0), name);
+        self.elements[group].visual = Visual::BorderedBox([255, 255, 255, 8], CARD_BORDER, 10.0);
         self.elements.push(Element::new(
             Area::Body,
-            R::new(44.0, top + 14.0, 16.0, 16.0),
+            R::new(ROW_LEFT, top + 17.0, 16.0, 16.0),
             Visual::Icon(provider),
         ));
+        let name_x = ROW_LEFT + 23.0;
+        let name_width = match provider {
+            ProviderId::Codex => 45.0,
+            ProviderId::ClaudeCode => 86.0,
+            ProviderId::Antigravity => 75.0,
+        };
         self.text(
             Area::Body,
-            R::new(66.0, top + 13.0, 100.0, 20.0),
+            R::new(name_x, top + 16.0, name_width, 20.0),
             name,
-            13.0,
+            14.0,
             TEXT_1,
             true,
         );
-        self.text(
-            Area::Body,
-            R::new(169.0, top + 14.0, 242.0, 20.0),
-            badge,
-            11.0,
-            tone,
-            true,
-        );
+        let badge_x = name_x + name_width + 7.0;
+        let badge_width = (label_width(&badge, 11.0) + 14.0).min(ROW_RIGHT - 54.0 - badge_x);
+        self.badge(badge_x, top + 16.0, badge_width, &badge, tone);
         if !draft.enabled
             && info
                 .is_some_and(|info| info.initial_scan_completed && info.detected && info.compatible)
         {
+            let hint = model.text("발견됨 · 켜기", "Detected · Turn on");
             self.button(
                 Area::Body,
-                R::new(263.0, top + 9.0, 147.0, 25.0),
+                R::new(
+                    badge_x + badge_width + 8.0,
+                    top + 15.0,
+                    label_width(hint, 11.0) + 17.0,
+                    20.0,
+                ),
                 Target::Detected(provider),
-                model.text("발견됨 · 켜기", "Detected · Turn on"),
+                hint,
                 model.ready(),
-                Button::Selected,
+                Button::Detected,
             );
         }
-        self.switch(
-            top + 11.0,
+        self.switch_at(
+            ROW_RIGHT - 44.0,
+            top + 13.0,
             Target::Enabled(provider),
             model.text(&format!("{name} 사용"), &format!("Enable {name}")),
             draft.enabled,
             model.ready(),
         );
 
-        let mut y = top + 45.0;
-        self.box_at(Area::Body, R::new(44.0, y - 4.0, 428.0, 1.0), HAIRLINE, 0.0);
+        let mut y = self.row_separator(top + 47.0);
         self.text(
             Area::Body,
-            R::new(44.0, y, 262.0, 17.0),
+            R::new(ROW_LEFT, y, 262.0, 17.0),
             model.text("실행 파일", "Executable"),
             12.0,
-            TEXT_1,
-            true,
+            TEXT_2,
+            false,
         );
         let path = draft.executable_path.clone().unwrap_or_else(|| {
             match info.and_then(|probe| probe.detected_path.as_ref()) {
@@ -139,23 +208,33 @@ impl Frame {
                 None => model.text("자동 탐지", "Auto-detect").into(),
             }
         });
-        let path_width = if draft.executable_path.is_some() {
-            210.0
+        let choosing = model.inspecting == Some(provider);
+        let choice = if choosing {
+            model.text("확인 중", "Checking")
         } else {
-            338.0
+            model.text("선택", "Choose")
         };
-        self.full_value(R::new(44.0, y + 19.0, path_width, 20.0), &path);
+        let choice_width = label_width(choice, 11.0) + 18.0;
+        let choice_x = ROW_RIGHT - choice_width;
+        let reset_label = model.text("자동 탐지로 되돌리기", "Reset to auto-detect");
+        let reset_width = label_width(reset_label, 11.0) + 18.0;
+        let reset_x = choice_x - 6.0 - reset_width;
+        let path_right = if draft.executable_path.is_some() {
+            reset_x
+        } else {
+            choice_x
+        };
+        self.full_value(
+            R::new(ROW_LEFT, y + 16.0, path_right - ROW_LEFT - 10.0, 16.0),
+            &path,
+        );
         self.button(
             Area::Body,
-            R::new(412.0, y + 6.0, 62.0, 29.0),
+            R::new(choice_x, y + 3.0, choice_width, 24.0),
             Target::Choose(provider),
-            if model.inspecting == Some(provider) {
-                model.text("확인 중", "Checking")
-            } else {
-                model.text("선택", "Choose")
-            },
+            choice,
             model.ready(),
-            Button::Normal,
+            Button::Compact,
         );
         self.elements.last_mut().unwrap().name = model
             .text(
@@ -166,28 +245,31 @@ impl Frame {
         if draft.executable_path.is_some() {
             self.button(
                 Area::Body,
-                R::new(259.0, y + 6.0, 145.0, 29.0),
+                R::new(reset_x, y + 3.0, reset_width, 24.0),
                 Target::Reset(provider),
-                model.text("자동 탐지로 되돌리기", "Reset to auto-detect"),
+                reset_label,
                 model.ready(),
-                Button::Normal,
+                Button::Compact,
             );
         }
-        y += 48.0;
+        y += 38.0;
 
         if provider == ProviderId::ClaudeCode {
+            y = self.row_separator(y);
             self.text(
                 Area::Body,
-                R::new(44.0, y, 380.0, 18.0),
+                R::new(ROW_LEFT, y, ROW_WIDTH - 54.0, 18.0),
                 model.text("사용량 조회 동의", "Usage API consent"),
                 12.0,
-                TEXT_1,
-                true,
+                TEXT_2,
+                false,
             );
-            self.describe(Area::Body, 44.0, y + 21.0, 389.0,
+            self.text(Area::Body, R::new(ROW_LEFT, y + 20.0, ROW_WIDTH - 54.0, 34.0),
                 model.text("로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
-                    "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed."));
-            self.switch(
+                    "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed."),
+                11.0, TEXT_2, false);
+            self.switch_at(
+                ROW_RIGHT - 44.0,
                 y + 14.0,
                 Target::Consent,
                 model.text(
@@ -197,31 +279,37 @@ impl Frame {
                 draft.oauth_consent,
                 model.ready(),
             );
-            y += 65.0;
-            y = self.statusline(model, y);
+            y += 60.0;
+            if !model.profiles.is_empty() || !model.profile_feedback.is_empty() {
+                y = self.row_separator(y);
+                y = self.statusline(model, y);
+            }
         }
 
         let scopes = details::scopes(model, draft, info);
         if !scopes.is_empty() {
+            y = self.row_separator(y);
             self.text(
                 Area::Body,
-                R::new(44.0, y, 420.0, 17.0),
+                R::new(ROW_LEFT, y, ROW_WIDTH, 17.0),
                 model.text("표시할 모델", "Visible models"),
                 12.0,
-                TEXT_1,
-                true,
+                TEXT_2,
+                false,
             );
-            self.describe(
+            self.text(
                 Area::Body,
-                44.0,
-                y + 19.0,
-                420.0,
+                R::new(ROW_LEFT, y + 19.0, ROW_WIDTH, 17.0),
                 model.text(
                     "숨긴 모델은 오버레이, 페이스 상세, 알림에서 모두 제외됩니다.",
                     "Hidden models are excluded from the overlay, pace details, and notifications.",
                 ),
+                11.0,
+                TEXT_2,
+                false,
             );
-            y += 47.0;
+            y += 41.0;
+            let mut x = ROW_LEFT;
             for scope in scopes {
                 let short = short_group_label(&scope.name);
                 let short = if short.is_empty() {
@@ -229,23 +317,25 @@ impl Frame {
                 } else {
                     &short
                 };
-                let prefix = if scope.visible { "✓   " } else { "□   " };
-                let suffix = if scope.observed {
-                    ""
+                let note_width = if scope.observed {
+                    0.0
                 } else {
-                    model.text("  · 미관측", "  · Not observed")
+                    6.0 + label_width(model.text("미관측", "Not observed"), 10.0)
                 };
-                let label = format!("{prefix}{short}{suffix}");
+                let width = (39.0 + label_width(short, 12.0) + note_width).min(ROW_WIDTH);
+                if x + width > ROW_RIGHT {
+                    x = ROW_LEFT;
+                    y += 32.0;
+                }
                 self.button(
                     Area::Body,
-                    R::new(44.0, y, 428.0, 28.0),
+                    R::new(x, y, width, 26.0),
                     Target::Scope(provider, scope.name.clone()),
-                    &label,
+                    short,
                     model.ready() && !scope.locked,
-                    if scope.visible {
-                        Button::Selected
-                    } else {
-                        Button::Normal
+                    Button::Scope {
+                        observed: scope.observed,
+                        locked: scope.locked,
                     },
                 );
                 let entry = self.elements.last_mut().unwrap();
@@ -271,75 +361,84 @@ impl Frame {
                 } else {
                     None
                 };
-                y += 32.0;
+                x += width + 6.0;
             }
+            y += 36.0;
         }
+        y = self.row_separator(y);
         let title = model.text("OS 경고 알림", "OS warning notifications");
         self.text(
             Area::Body,
-            R::new(44.0, y + 6.0, 369.0, 20.0),
+            R::new(ROW_LEFT, y + 4.0, ROW_WIDTH - 54.0, 20.0),
             title,
             12.0,
-            TEXT_1,
-            true,
+            TEXT_2,
+            false,
         );
-        self.switch(
-            y + 3.0,
+        self.switch_at(
+            ROW_RIGHT - 44.0,
+            y,
             Target::Notifications(provider),
             &format!("{name} {title}"),
             draft.notifications_enabled,
             model.ready(),
         );
-        self.elements[group].rect.h = y + 36.0 - top;
-        y + 45.0
+        self.elements[group].rect.h = y + 37.0 - top;
+        y + 47.0
     }
 
     fn full_value(&mut self, rect: R, text: &str) {
-        self.text(Area::Body, rect, text, 11.0, TEXT_2, false);
+        self.text(Area::Body, rect, text, 11.0, PATH_INK, false);
         self.elements.last_mut().unwrap().tooltip = Some(text.into());
     }
 
     fn statusline(&mut self, model: &Model, mut y: f32) -> f32 {
-        for profile in &model.profiles {
+        for (index, profile) in model.profiles.iter().enumerate() {
+            if index > 0 {
+                y += 6.0;
+            }
             let (badge, tone) = details::status_badge(model, profile.status);
-            let section = self.elements.len();
-            self.box_at(Area::Body, R::new(44.0, y, 428.0, 0.0), SURFACE_2, 8.0);
             self.text(
                 Area::Body,
-                R::new(52.0, y + 9.0, 60.0, 18.0),
+                R::new(ROW_LEFT, y + 4.0, 68.0, 18.0),
                 "statusLine",
                 12.0,
-                TEXT_1,
-                true,
+                TEXT_2,
+                false,
             );
-            self.text(
-                Area::Body,
-                R::new(113.0, y + 10.0, 164.0, 18.0),
+            let mut x = ROW_RIGHT;
+            let badge_x = ROW_LEFT + 67.0;
+            let badge_index = self.elements.len();
+            self.badge(
+                badge_x,
+                y + 2.0,
+                label_width(badge, 11.0) + 14.0,
                 badge,
-                11.0,
                 tone,
-                true,
             );
-            let mut x = 463.0;
             for &action in details::status_actions(profile.status).iter().rev() {
-                let (label, width) = match action {
+                let label = match action {
                     StatusLineAction::Connect => {
-                        (model.text("statusLine 연결", "Connect statusLine"), 127.0)
+                        model.text("statusLine 연결", "Connect statusLine")
                     }
-                    StatusLineAction::Reconnect => (model.text("다시 연결", "Reconnect"), 94.0),
-                    StatusLineAction::Disconnect => (model.text("해제", "Disconnect"), 80.0),
+                    StatusLineAction::Reconnect => model.text("다시 연결", "Reconnect"),
+                    StatusLineAction::Disconnect => model.text("해제", "Disconnect"),
                 };
+                let width = label_width(label, 11.0) + 18.0;
                 x -= width;
                 self.button(
                     Area::Body,
-                    R::new(x, y + 6.0, width, 25.0),
+                    R::new(x, y, width, 24.0),
                     Target::StatusLine(profile.settings_path.clone(), action),
                     label,
                     model.profile_running.is_none(),
-                    Button::Normal,
+                    Button::Compact,
                 );
                 x -= 6.0;
             }
+            let badge_width = self.elements[badge_index].rect.w.min(x - badge_x);
+            self.elements[badge_index].rect.w = badge_width;
+            self.elements[badge_index + 1].rect.w = badge_width - 12.0;
             let received = profile
                 .last_received_at
                 .map(|time| {
@@ -348,7 +447,7 @@ impl Frame {
                 .unwrap_or_else(|| model.text("수신 기록 없음", "No data received yet").into());
             self.text(
                 Area::Body,
-                R::new(52.0, y + 36.0, 410.0, 18.0),
+                R::new(ROW_LEFT, y + 29.0, ROW_WIDTH, 16.0),
                 format!(
                     "{} {received}",
                     model.text("마지막 수신:", "Last received:")
@@ -357,53 +456,60 @@ impl Frame {
                 TEXT_2,
                 false,
             );
-            let top = y;
-            y += 57.0;
+            y += 47.0;
             if model.profiles.len() > 1 {
-                self.full_value(R::new(52.0, y, 410.0, 18.0), &profile.settings_path);
-                y += 20.0;
+                self.full_value(R::new(ROW_LEFT, y, ROW_WIDTH, 16.0), &profile.settings_path);
+                y += 17.0;
             }
             if let Some(command) = profile
                 .decoded_original_command
                 .as_ref()
                 .or(profile.current_command.as_ref())
             {
+                self.bordered_box(
+                    Area::Body,
+                    R::new(ROW_LEFT, y, ROW_WIDTH, 21.0),
+                    [0, 0, 0, 66],
+                    HAIRLINE,
+                    5.0,
+                );
                 self.full_value(
-                    R::new(52.0, y, 410.0, 18.0),
+                    R::new(ROW_LEFT + 6.0, y + 3.0, ROW_WIDTH - 12.0, 16.0),
                     &format!(
                         "{} {command}",
                         model.text("원래 명령:", "Original command:")
                     ),
                 );
-                y += 21.0;
+                y += 25.0;
             }
-            for message in [
-                details::status_guidance(model, profile),
-                profile
-                    .ipc_issue
-                    .map(|issue| details::ipc_message(model, issue)),
+            for (message, ink) in [
+                (details::status_guidance(model, profile), WARN),
+                (
+                    profile
+                        .ipc_issue
+                        .map(|issue| details::ipc_message(model, issue)),
+                    TEXT_2,
+                ),
             ]
             .into_iter()
-            .flatten()
             {
+                let Some(message) = message else { continue };
                 self.text(
                     Area::Body,
-                    R::new(52.0, y, 409.0, 56.0),
+                    R::new(ROW_LEFT, y, ROW_WIDTH, 56.0),
                     message,
                     11.0,
-                    TEXT_2,
+                    ink,
                     false,
                 );
                 self.elements.last_mut().unwrap().live = profile.ipc_issue.is_some();
                 y += 57.0;
             }
-            self.elements[section].rect.h = y - top + 5.0;
-            y += 13.0;
         }
         if !model.profile_feedback.is_empty() {
             self.status(
                 Area::Body,
-                R::new(44.0, y, 425.0, 38.0),
+                R::new(ROW_LEFT, y, ROW_WIDTH, 38.0),
                 &model.profile_feedback,
             );
             y += 42.0;
