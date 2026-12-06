@@ -1699,20 +1699,6 @@ pub fn run() {
                         let _ = app.emit_to("main", "ui://language-changed", settings.language());
                         let _ = app.emit_to("main", "usage://view-changed", initial_usage.clone());
                     }
-                    let popover_app = app.handle().clone();
-                    std::thread::Builder::new()
-                        .name("lane-popover-prewarm".to_string())
-                        .spawn(move || {
-                            std::thread::sleep(Duration::from_millis(1200));
-                            let exiting = popover_app
-                                .try_state::<AppState>()
-                                .map(|state| state.exiting.load(Ordering::SeqCst))
-                                .unwrap_or(true);
-                            if !exiting {
-                                lane_popover::prewarm(&popover_app);
-                            }
-                        })
-                        .ok();
                 }
             }
             Ok(())

@@ -297,15 +297,6 @@ pub fn content(app: &AppHandle) -> Option<LanePopoverContent> {
     .flatten()
 }
 
-/// Pre-creates the hidden popover window in the background so the first click
-/// opens without waiting for WebView2 initialization.
-pub fn prewarm(app: &AppHandle) {
-    if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
-        return;
-    }
-    let _ = ensure_window(app);
-}
-
 pub fn show(
     app: &AppHandle,
     window_id: String,
@@ -347,14 +338,24 @@ pub fn close(app: &AppHandle, notify_main: bool) {
     #[cfg(windows)]
     crate::native_overlay::close_popover(app, notify_main);
     let was_open = with_state(app, |state| state.close()).unwrap_or(false);
-    if let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) {
-        let _ = window.hide();
-    }
+    hide_popover_window(app);
     if was_open {
         let _ = app.emit_to(LANE_POPOVER_LABEL, CLEAR_EVENT, ());
     }
     if was_open && notify_main {
         let _ = app.emit_to(MAIN_WINDOW_LABEL, CLOSED_EVENT, ());
+    }
+}
+
+fn hide_popover_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    macos_child::detach_and_hide(app, &window);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.hide();
     }
 }
 
@@ -372,17 +373,21 @@ pub fn on_focus_changed(app: &AppHandle, side: PopoverSide, focused: bool) {
         .spawn(move || {
             std::thread::sleep(DISMISS_DEBOUNCE);
             if with_state(&app, |state| state.dismiss_if_unfocused(generation)).unwrap_or(false) {
-                if let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) {
-                    let _ = window.hide();
-                }
+                hide_popover_window(&app);
                 let _ = app.emit_to(LANE_POPOVER_LABEL, CLEAR_EVENT, ());
                 let _ = app.emit_to(MAIN_WINDOW_LABEL, CLOSED_EVENT, ());
             }
         });
 }
 
-/// Creates the popover window on first use (or startup pre-warm); afterwards
-/// it is only hidden/shown.
+/// Creates the popover window lazily on first open; afterwards it is only
+/// hidden/shown.
+///
+/// On macOS, calling `.parent(&main)` during creation triggers AppKit's
+/// `addChildWindow:ordered:NSWindowAbove`, which orders an otherwise hidden
+/// window onto the screen as an empty dark rectangle. macOS therefore defers
+/// parent attachment until `apply_layout` shows the ready popover, and detaches
+/// before hiding in `hide_popover_window`.
 fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) {
         return Ok(window);
@@ -397,10 +402,11 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) {
         return Ok(window);
     }
+    #[cfg(not(target_os = "macos"))]
     let main = app
         .get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "오버레이 창을 찾을 수 없습니다.".to_string())?;
-    let window = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         LANE_POPOVER_LABEL,
         WebviewUrl::App("index.html".into()),
@@ -418,11 +424,10 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .focused(false)
     .focusable(false)
     .visible(false)
-    .background_color(POPOVER_SURFACE)
-    .parent(&main)
-    .map_err(|error| error.to_string())?
-    .build()
-    .map_err(|error| error.to_string())?;
+    .background_color(POPOVER_SURFACE);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.parent(&main).map_err(|error| error.to_string())?;
+    let window = builder.build().map_err(|error| error.to_string())?;
     let handle = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Focused(focused) => on_focus_changed(&handle, PopoverSide::Popover, *focused),
@@ -498,7 +503,75 @@ fn apply_layout(app: &AppHandle) -> Result<(), String> {
     if !popover.is_visible().unwrap_or(false) {
         popover.show().map_err(|error| error.to_string())?;
     }
+    #[cfg(target_os = "macos")]
+    macos_child::attach_child_window(app, &main, &popover);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_child {
+    use std::ffi::{c_char, c_void};
+    use tauri::{AppHandle, Manager, WebviewWindow};
+
+    const NS_WINDOW_ABOVE: isize = 1;
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    pub fn attach_child_window(app: &AppHandle, main: &WebviewWindow, popover: &WebviewWindow) {
+        let app_check = app.clone();
+        let main = main.clone();
+        let popover = popover.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !super::is_open(&app_check) {
+                return;
+            }
+            let (Ok(parent_ptr), Ok(child_ptr)) = (main.ns_window(), popover.ns_window()) else {
+                return;
+            };
+            if parent_ptr.is_null() || child_ptr.is_null() {
+                return;
+            }
+            unsafe {
+                let sel = sel_registerName(c"addChildWindow:ordered:".as_ptr());
+                let msg_send: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, isize) =
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, isize),
+                    >(objc_msgSend);
+                msg_send(parent_ptr, sel, child_ptr, NS_WINDOW_ABOVE);
+            }
+        });
+    }
+
+    pub fn detach_and_hide(app: &AppHandle, popover: &WebviewWindow) {
+        let main = app.get_webview_window(super::MAIN_WINDOW_LABEL);
+        let popover = popover.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(main) = main {
+                if let (Ok(parent_ptr), Ok(child_ptr)) = (main.ns_window(), popover.ns_window()) {
+                    if !parent_ptr.is_null() && !child_ptr.is_null() {
+                        unsafe {
+                            let sel = sel_registerName(c"removeChildWindow:".as_ptr());
+                            let msg_send: unsafe extern "C" fn(
+                                *mut c_void,
+                                *mut c_void,
+                                *mut c_void,
+                            ) = std::mem::transmute::<
+                                unsafe extern "C" fn(),
+                                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                            >(objc_msgSend);
+                            msg_send(parent_ptr, sel, child_ptr);
+                        }
+                    }
+                }
+            }
+            let _ = popover.hide();
+        });
+    }
 }
 
 #[cfg(test)]
@@ -793,7 +866,7 @@ mod tests {
         ));
         state.close();
 
-        // Once mounted (e.g. startup pre-warm), opening from hidden shows right away.
+        // Once mounted after the first open, reopening from hidden shows right away.
         state.mark_mounted();
         let ShowAction::ShowNow(first) = state.show("codex:primary".into(), lane(40.0), 174.0)
         else {
