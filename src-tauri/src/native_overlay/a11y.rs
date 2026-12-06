@@ -62,6 +62,7 @@ pub struct WindowA11y {
     adapter: SubclassingAdapter,
     latest_tree: Arc<Mutex<TreeUpdate>>,
     control_map: Arc<Mutex<HashMap<NodeId, ControlId>>>,
+    control_node_ids: ControlNodeIds,
 }
 
 // SAFETY: All AccessKit updates are dispatched exclusively on the main UI thread.
@@ -92,10 +93,12 @@ impl WindowA11y {
             adapter,
             latest_tree,
             control_map,
+            control_node_ids: ControlNodeIds::default(),
         }
     }
 
     pub fn update(&mut self, snapshot: A11yTreeSnapshot) {
+        let snapshot = self.control_node_ids.remap(snapshot);
         if let Ok(mut map) = self.control_map.lock() {
             *map = snapshot.control_map;
         }
@@ -105,6 +108,56 @@ impl WindowA11y {
         if let Some(events) = self.adapter.update_if_active(|| snapshot.tree) {
             events.raise();
         }
+    }
+}
+
+struct ControlNodeIds {
+    active: HashMap<ControlId, NodeId>,
+    next: u64,
+}
+
+impl Default for ControlNodeIds {
+    fn default() -> Self {
+        Self {
+            active: HashMap::new(),
+            // Reserve a range above the traversal IDs for non-interactive nodes.
+            next: 1 << 32,
+        }
+    }
+}
+
+impl ControlNodeIds {
+    fn remap(&mut self, mut snapshot: A11yTreeSnapshot) -> A11yTreeSnapshot {
+        let previous = std::mem::take(&mut self.active);
+        let mut remapped = HashMap::with_capacity(snapshot.control_map.len());
+        for (temporary, control) in std::mem::take(&mut snapshot.control_map) {
+            // A UIA client can retain old element providers across tree updates.
+            // Keep surviving controls stable and never reuse a retired action ID.
+            let stable = previous.get(&control).copied().unwrap_or_else(|| {
+                let id = NodeId(self.next);
+                self.next += 1;
+                id
+            });
+            remapped.insert(temporary, stable);
+            self.active.insert(control.clone(), stable);
+            snapshot.control_map.insert(stable, control);
+        }
+
+        let stable_id = |id| remapped.get(&id).copied().unwrap_or(id);
+        for (id, node) in &mut snapshot.tree.nodes {
+            *id = stable_id(*id);
+            if node.children().iter().any(|id| remapped.contains_key(id)) {
+                node.set_children(
+                    node.children()
+                        .iter()
+                        .copied()
+                        .map(stable_id)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        snapshot.tree.focus = stable_id(snapshot.tree.focus);
+        snapshot
     }
 }
 
@@ -766,6 +819,49 @@ pub fn build_popover_a11y_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uia_control_ids_survive_reordering_and_retire_on_removal() {
+        fn snapshot(controls: &[ControlId]) -> A11yTreeSnapshot {
+            let mut builder = TreeBuilder::new(1.0, controls.last());
+            let hit_map = OverlayHitMap::default();
+            let children = controls
+                .iter()
+                .map(|control| {
+                    builder.push_control_button(
+                        control.clone(),
+                        "Button",
+                        &hit_map,
+                        LogicalRect::new(0.0, 0.0, 10.0, 10.0),
+                        false,
+                        None,
+                        None,
+                    )
+                })
+                .collect();
+            builder.finish(Role::Window, "QuotaPacer", 100.0, 100.0, children)
+        }
+
+        let menu = ControlId::MoreMenu;
+        let settings = ControlId::OpenSettings;
+        let mut ids = ControlNodeIds::default();
+        let first = ids.remap(snapshot(&[menu.clone(), settings.clone()]));
+        let settings_id = first.tree.focus;
+        let menu_id = ids.active[&menu];
+
+        let reordered = ids.remap(snapshot(&[settings.clone(), menu.clone()]));
+        assert_eq!(
+            reordered.tree.nodes[0].1.children(),
+            &[settings_id, menu_id]
+        );
+        assert_eq!(reordered.tree.focus, menu_id);
+        assert_eq!(reordered.control_map[&settings_id], settings);
+
+        let hidden = ids.remap(snapshot(std::slice::from_ref(&menu)));
+        assert!(!hidden.control_map.contains_key(&settings_id));
+        let restored = ids.remap(snapshot(&[menu, settings]));
+        assert_ne!(restored.tree.focus, settings_id);
+    }
     use crate::native_overlay::painter::{OverlayPainter, PaintInteraction, PopoverInteraction};
     use crate::overlay_model::{
         build_lane_drawer, build_large_overlay, build_middle_overlay, build_small_overlay,
