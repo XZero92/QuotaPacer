@@ -534,8 +534,14 @@ impl Model {
                     self.focus = Some(target);
                 }
             }
-            Action::Click => return self.activate(&target),
-            Action::Expand if self.list.is_none() => return self.activate(&target),
+            Action::Click => {
+                self.reveal(&target, frame);
+                return self.activate(&target);
+            }
+            Action::Expand if self.list.is_none() => {
+                self.reveal(&target, frame);
+                return self.activate(&target);
+            }
             Action::Collapse => self.list = None,
             Action::SetValue => return self.value(&target, value.unwrap_or(f64::NAN), frame),
             Action::Increment | Action::Decrement => {

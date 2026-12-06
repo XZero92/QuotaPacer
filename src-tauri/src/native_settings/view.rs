@@ -22,9 +22,9 @@ pub const WIDTH: f32 = 520.0;
 pub const HEIGHT: f32 = 660.0;
 const HEADER: f32 = 60.0;
 const FOOTER: f32 = 52.0;
-const LEFT: f32 = 16.0;
-const CARD: f32 = WIDTH - LEFT * 2.0 - 8.0;
-const INNER: f32 = LEFT + 16.0;
+const LEFT: f32 = 20.0;
+const CARD: f32 = WIDTH - LEFT * 2.0;
+const INNER: f32 = LEFT + 17.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Area {
@@ -51,6 +51,7 @@ impl Slider {
 
 enum Visual {
     Box([u8; 4], f32),
+    Card,
     Text(f32, [u8; 4], bool),
     Button(Button),
     Switch(bool),
@@ -80,6 +81,7 @@ struct Element {
     selected: Option<bool>,
     live: bool,
     tooltip: Option<String>,
+    centered: bool,
 }
 
 impl Element {
@@ -97,6 +99,7 @@ impl Element {
             selected: None,
             live: false,
             tooltip: None,
+            centered: false,
         }
     }
 }
@@ -126,7 +129,7 @@ impl Frame {
     }
 
     fn panel(&mut self, area: Area, rect: R, label: &str) {
-        let mut entry = Element::new(area, rect, Visual::Box(SURFACE_2, 14.0));
+        let mut entry = Element::new(area, rect, Visual::Card);
         entry.role = Some(Role::Group);
         entry.name = label.into();
         self.elements.push(entry);
@@ -172,7 +175,7 @@ impl Frame {
     fn switch(&mut self, y: f32, target: Target, name: &str, checked: bool, enabled: bool) {
         let mut entry = Element::new(
             Area::Body,
-            R::new(444.0, y, 38.0, 22.0),
+            R::new(437.0, y, 44.0, 24.0),
             Visual::Switch(checked),
         );
         entry.target = Some(target);
@@ -335,7 +338,7 @@ impl Frame {
         );
         self.button(
             Area::Chrome,
-            R::new(405.0, y + 9.0, 95.0, 34.0),
+            R::new(424.0, y + 11.0, 76.0, 30.0),
             Target::Save,
             model.text("저장", "Save"),
             model.ready() && model.dirty(),
@@ -371,7 +374,7 @@ impl Frame {
         );
         self.button(
             Area::Body,
-            R::new(362.0, y + 20.0, 115.0, 32.0),
+            R::new(341.0, y + 18.0, 142.0, 36.0),
             Target::Language,
             model.text("한국어", "English"),
             model.ready(),
@@ -510,11 +513,16 @@ impl Frame {
             }
             x += width;
         }
+        let widths = match model.draft.language {
+            Language::Ko => [63.0, 63.0, 63.0],
+            Language::En => [49.0, 108.0, 113.0],
+        };
+        let mut preset_x = INNER;
         for (index, label) in preset_labels(model.draft.language).into_iter().enumerate() {
             let selected = weights == PRESETS[index];
             self.button(
                 Area::Body,
-                R::new(INNER + index as f32 * 151.0, y + 88.0, 144.0, 29.0),
+                R::new(preset_x, y + 92.0, widths[index], 28.0),
                 Target::Preset(index),
                 label,
                 model.ready(),
@@ -525,11 +533,12 @@ impl Frame {
                 },
             );
             self.elements.last_mut().unwrap().selected = Some(selected);
+            preset_x += widths[index] + 6.0;
         }
         self.box_at(
             Area::Body,
-            R::new(INNER, y + 127.0, CARD - 32.0, 263.0),
-            SURFACE,
+            R::new(INNER, y + 131.0, CARD - 34.0, 263.0),
+            SURFACE_2,
             10.0,
         );
         self.text(
@@ -572,12 +581,13 @@ impl Frame {
             };
             self.text(
                 Area::Body,
-                R::new(x, y + 161.0, 59.0, 14.0),
+                R::new(x, y + 161.0, 48.0, 14.0),
                 label,
                 10.0,
-                TEXT_2,
+                SAFE,
                 false,
             );
+            self.elements.last_mut().unwrap().centered = true;
             self.slider_at(
                 Area::Body,
                 R::new(x, y + 181.0, 48.0, 152.0),
@@ -595,20 +605,22 @@ impl Frame {
             );
             self.text(
                 Area::Body,
-                R::new(x + 8.0, y + 336.0, 48.0, 15.0),
+                R::new(x, y + 336.0, 48.0, 15.0),
                 short_days[index],
                 11.0,
                 TEXT_1,
                 true,
             );
+            self.elements.last_mut().unwrap().centered = true;
             self.text(
                 Area::Body,
-                R::new(x + 8.0, y + 352.0, 49.0, 15.0),
+                R::new(x, y + 352.0, 48.0, 15.0),
                 share,
                 11.0,
                 SAFE,
                 false,
             );
+            self.elements.last_mut().unwrap().centered = true;
         }
         let help = if model.weight_message.is_empty() {
             model.text(
@@ -1042,6 +1054,10 @@ impl Frame {
         let hovered = target.is_some() && target == model.hover.as_ref();
         match entry.visual {
             Visual::Box(fill, radius) => fill_rect(canvas, rect, fill, radius, scale),
+            Visual::Card => {
+                fill_rect(canvas, rect, [0x18, 0x1a, 0x1e, 255], 14.0, scale);
+                stroke_outline(canvas, rect, [255, 255, 255, 23], 14.0, scale);
+            }
             Visual::Icon(provider) => painter.draw_provider_icon(
                 canvas,
                 provider,
@@ -1068,10 +1084,16 @@ impl Frame {
                         scale,
                     );
                 } else {
+                    let offset = if entry.centered {
+                        let width = painter.measure_text_width(&entry.text, size, weight, scale);
+                        (rect.w - width).max(0.0) / 2.0
+                    } else {
+                        0.0
+                    };
                     painter.draw_text_clipped(
                         canvas,
                         &entry.text,
-                        rect.x,
+                        rect.x + offset,
                         rect.y,
                         size,
                         weight,
@@ -1084,6 +1106,7 @@ impl Frame {
             Visual::Button(style) => {
                 let (fill, ink) = match style {
                     Button::Primary if entry.enabled => (SAFE, SURFACE),
+                    Button::Primary => ([0x31, 0x6c, 0x57, 255], SURFACE),
                     Button::Danger => (DANGER_SOFT, DANGER),
                     Button::Selected => (SAFE_TINT, SAFE),
                     Button::Close if !hovered => (SURFACE, TEXT_2),
@@ -1100,6 +1123,14 @@ impl Frame {
                     8.0,
                     scale,
                 );
+                if !matches!(style, Button::Close | Button::Primary) {
+                    let outline = if matches!(style, Button::Selected) {
+                        [0x61, 0xa9, 0x85, 190]
+                    } else {
+                        [0x35, 0x3a, 0x46, 255]
+                    };
+                    stroke_outline(canvas, rect, outline, 8.0, scale);
+                }
                 let display = entry.text.as_str();
                 if matches!(style, Button::Close) {
                     let x = rect.x + rect.w / 2.0;
@@ -1143,14 +1174,24 @@ impl Frame {
                         scale,
                     );
                 }
-                let size = 12.0;
+                let size = if target == Some(&Target::Language) {
+                    14.0
+                } else {
+                    12.0
+                };
                 let width = painter
                     .measure_text_width(display, size, Weight::SEMIBOLD, scale)
                     .min(rect.w - 10.0);
                 painter.draw_text_clipped(
                     canvas,
                     display,
-                    rect.x + (rect.w - width) / 2.0,
+                    if target == Some(&Target::Language)
+                        || matches!(target, Some(Target::Option(_)))
+                    {
+                        rect.x + 11.0
+                    } else {
+                        rect.x + (rect.w - width) / 2.0
+                    },
                     rect.y + (rect.h - size * 1.25) / 2.0,
                     size,
                     Weight::SEMIBOLD,
@@ -1178,9 +1219,13 @@ impl Frame {
                 };
                 fill_rect(
                     canvas,
-                    R::new(x, rect.y + 3.0, 16.0, 16.0),
-                    [255; 4],
-                    8.0,
+                    R::new(x - 1.0, rect.y + 3.0, 18.0, 18.0),
+                    if checked {
+                        [255; 4]
+                    } else {
+                        [0x96, 0x9a, 0xa1, 255]
+                    },
+                    9.0,
                     scale,
                 );
             }
@@ -1196,31 +1241,56 @@ impl Frame {
             Visual::Slider(slider) => {
                 let ink = if entry.enabled { SAFE } else { TEXT_3 };
                 if slider.vertical {
-                    let x = rect.x + (rect.w - 8.0) / 2.0;
-                    for mark in 0..=10 {
-                        let y = rect.y + rect.h * mark as f32 / 10.0;
+                    let track_width = 30.0;
+                    let x = rect.x + (rect.w - track_width) / 2.0;
+                    let track = R::new(x, rect.y, track_width, rect.h);
+                    fill_rect(canvas, track, TRACK, 15.0, scale);
+                    stroke_outline(canvas, track, [0x35, 0x3a, 0x46, 255], 15.0, scale);
+                    let filled = slider.fraction() * rect.h;
+                    let thumb = rect.bottom() - filled;
+                    let filled_ink = if entry.enabled {
+                        [0x3c, 0xb8, 0x7b, 255]
+                    } else {
+                        TEXT_3
+                    };
+                    if filled >= 29.0 {
                         fill_rect(
                             canvas,
-                            R::new(rect.x + 6.0, y, rect.w - 12.0, 1.0),
-                            HAIRLINE,
+                            R::new(x + 0.5, thumb, track_width - 1.0, filled - 14.0),
+                            filled_ink,
                             0.0,
                             scale,
                         );
+                        fill_rect(
+                            canvas,
+                            R::new(x + 0.5, rect.bottom() - 29.0, track_width - 1.0, 29.0),
+                            filled_ink,
+                            14.5,
+                            scale,
+                        );
+                    } else if filled > 0.0 {
+                        fill_rect(
+                            canvas,
+                            R::new(x + 0.5, thumb, track_width - 1.0, filled),
+                            filled_ink,
+                            6.0,
+                            scale,
+                        );
                     }
-                    let thumb = rect.bottom() - slider.fraction() * rect.h;
-                    fill_rect(canvas, R::new(x, rect.y, 8.0, rect.h), TRACK, 4.0, scale);
+                    let center = x + track_width / 2.0;
+                    let thumb = thumb.clamp(rect.y + 9.0, rect.bottom() - 9.0);
                     fill_rect(
                         canvas,
-                        R::new(x, thumb, 8.0, rect.bottom() - thumb),
+                        R::new(center - 9.0, thumb - 9.0, 18.0, 18.0),
                         ink,
-                        4.0,
+                        9.0,
                         scale,
                     );
                     fill_rect(
                         canvas,
-                        R::new(x - 4.0, thumb - 4.0, 16.0, 8.0),
-                        ink,
-                        4.0,
+                        R::new(center - 6.0, thumb - 6.0, 12.0, 12.0),
+                        [0xd9, 0xf8, 0xe8, 255],
+                        6.0,
                         scale,
                     );
                 } else {
@@ -1292,6 +1362,31 @@ fn bounds(rect: R, scale: f32) -> Rect {
 
 fn color(rgba: [u8; 4]) -> Color {
     Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3])
+}
+
+fn stroke_outline(canvas: &mut Pixmap, rect: R, rgba: [u8; 4], radius: f32, scale: f32) {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(color(rgba));
+    let path = rounded_rect_path(
+        rect.x + 0.5,
+        rect.y + 0.5,
+        rect.w - 1.0,
+        rect.h - 1.0,
+        radius - 0.5,
+    );
+    canvas.stroke_path(
+        &path,
+        &paint,
+        &tiny_skia::Stroke {
+            width: 1.0,
+            ..Default::default()
+        },
+        Transform::from_scale(scale, scale),
+        None,
+    );
 }
 
 fn fill_rect(canvas: &mut Pixmap, rect: R, rgba: [u8; 4], r: f32, scale: f32) {
