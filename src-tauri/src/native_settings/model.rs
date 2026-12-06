@@ -1,7 +1,12 @@
 use super::view::{Frame, Slider};
 use crate::native_overlay::layout::{CursorKind, KeyEvent, LogicalRect, WindowInputEvent};
-use crate::settings::{EditableSettings, Language};
+use crate::provider::CliInfo;
+use crate::settings::{EditableProviderSettings, EditableSettings, Language};
+use crate::statusline::StatusLineProfileView;
+use crate::usage::ProviderId;
 use crate::{ProviderDiscoveryInfo, SettingsSession};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 pub const PRESETS: [[u8; 7]; 3] = [[5; 7], [8, 8, 8, 8, 8, 5, 5], [4, 4, 4, 4, 4, 10, 10]];
 pub const LANGUAGES: [Language; 2] = [Language::Ko, Language::En];
@@ -21,6 +26,24 @@ pub(crate) enum Target {
     KeepEditing,
     Discard,
     SaveAndClose,
+    Enabled(ProviderId),
+    Detected(ProviderId),
+    Choose(ProviderId),
+    Reset(ProviderId),
+    Consent,
+    Scope(ProviderId, String),
+    Notifications(ProviderId),
+    DeleteHistory,
+    StatusLine(String, StatusLineAction),
+    ConfirmStatusLine,
+    CancelStatusLine,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StatusLineAction {
+    Connect,
+    Reconnect,
+    Disconnect,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +72,10 @@ pub enum Effect {
     },
     Language(u64, u64, Language),
     Opacity(u64, u64, u8),
+    Choose(ProviderId, String),
+    Notifications(ProviderId),
+    StatusLine(String, StatusLineAction),
+    ClearHistory,
 }
 
 #[derive(Default)]
@@ -66,12 +93,22 @@ pub struct Model {
     pub discovery: Vec<ProviderDiscoveryInfo>,
     pub launch: bool,
     pub saving: bool,
+    pub inspecting: Option<ProviderId>,
+    pub requesting_permission: bool,
+    pub permission: Option<bool>,
+    pub clearing_history: bool,
+    pub inspected_versions: HashMap<ProviderId, String>,
+    pub profiles: Vec<StatusLineProfileView>,
+    pub profile_feedback: String,
+    pub pending_profile: Option<(String, StatusLineAction)>,
+    pub profile_running: Option<String>,
     pub message: String,
     pub weight_message: String,
     pub list: Option<usize>,
     pub confirm_close: bool,
     pub focus: Option<Target>,
     pub hover: Option<Target>,
+    pub tooltip: Option<(LogicalRect, String)>,
     pub active: Option<Target>,
     pub opacity_tooltip_until: Option<std::time::Instant>,
     pub scroll: f32,
@@ -90,12 +127,22 @@ impl Model {
             discovery: Vec::new(),
             launch: false,
             saving: false,
+            inspecting: None,
+            requesting_permission: false,
+            permission: None,
+            clearing_history: false,
+            inspected_versions: HashMap::new(),
+            profiles: Vec::new(),
+            profile_feedback: String::new(),
+            pending_profile: None,
+            profile_running: None,
             message: String::new(),
             weight_message: String::new(),
             list: None,
             confirm_close: false,
             focus: None,
             hover: None,
+            tooltip: None,
             active: None,
             opacity_tooltip_until: None,
             scroll: 0.0,
@@ -115,7 +162,81 @@ impl Model {
     }
 
     pub fn ready(&self) -> bool {
-        self.saved.is_some() && !self.saving
+        self.saved.is_some() && !self.busy()
+    }
+
+    fn busy(&self) -> bool {
+        self.saving || self.inspecting.is_some() || self.requesting_permission
+    }
+
+    pub fn modal(&self) -> bool {
+        self.confirm_close || self.pending_profile.is_some()
+    }
+
+    pub fn saved_provider(&self, provider: ProviderId) -> Option<&EditableProviderSettings> {
+        self.saved
+            .as_ref()?
+            .settings
+            .providers
+            .iter()
+            .find(|entry| entry.provider == provider)
+    }
+
+    fn provider_mut(&mut self, provider: ProviderId) -> Option<&mut EditableProviderSettings> {
+        self.draft
+            .providers
+            .iter_mut()
+            .find(|entry| entry.provider == provider)
+    }
+
+    pub fn finish_inspection(
+        &mut self,
+        provider: ProviderId,
+        result: Option<Result<(PathBuf, CliInfo), String>>,
+    ) -> Option<Effect> {
+        self.inspecting = None;
+        match result {
+            Some(Ok((path, cli))) => {
+                if let Some(entry) = self.provider_mut(provider) {
+                    entry.executable_path = Some(path.to_string_lossy().into_owned());
+                    self.inspected_versions.insert(provider, cli.version);
+                }
+                self.message.clear();
+            }
+            Some(Err(error)) => self.message = error,
+            None => {}
+        }
+        self.after_busy()
+    }
+
+    pub fn finish_permission(
+        &mut self,
+        provider: ProviderId,
+        result: Result<bool, String>,
+    ) -> Option<Effect> {
+        self.requesting_permission = false;
+        self.permission = Some(result.as_ref().is_ok_and(|granted| *granted));
+        if let Ok(granted) = result {
+            if let Some(entry) = self.provider_mut(provider) {
+                entry.notifications_enabled = granted;
+            }
+        }
+        self.message = match result {
+            Ok(true) => String::new(),
+            Ok(false) => self.text("알림 권한이 거부되었습니다. 인라인 경고는 계속 표시됩니다.",
+                "Notification permission was denied. Inline warnings will remain visible.").into(),
+            Err(_) => self.text("알림 권한을 확인할 수 없습니다. 인라인 경고는 계속 표시됩니다.",
+                "Notification permission could not be checked. Inline warnings will remain visible.").into(),
+        };
+        self.after_busy()
+    }
+
+    fn after_busy(&mut self) -> Option<Effect> {
+        if std::mem::take(&mut self.close_after_busy) {
+            self.request_close()
+        } else {
+            None
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -132,6 +253,7 @@ impl Model {
         self.draft = session.settings.clone();
         self.launch = session.launch_at_login;
         self.discovery = session.provider_discovery.clone();
+        self.inspected_versions.clear();
         self.saved = Some(session);
         self.language_revision = 0;
         self.opacity_revision = 0;
@@ -166,8 +288,12 @@ impl Model {
 
     pub fn request_close(&mut self) -> Option<Effect> {
         self.list = None;
-        if self.saving {
+        if self.busy() {
             self.close_after_busy = true;
+            return None;
+        }
+        if self.pending_profile.is_some() {
+            self.dismiss_modal();
             return None;
         }
         if self.dirty() {
@@ -182,6 +308,7 @@ impl Model {
 
     fn dismiss_modal(&mut self) {
         self.confirm_close = false;
+        self.pending_profile = None;
         self.focus = self.restore_focus.take();
     }
 
@@ -207,7 +334,7 @@ impl Model {
     }
 
     pub fn value(&mut self, target: &Target, value: f64, frame: &Frame) -> Option<Effect> {
-        if !value.is_finite() || !frame.available(target, self.confirm_close, self.list.is_some()) {
+        if !value.is_finite() || !frame.available(target, self.modal(), self.list.is_some()) {
             return None;
         }
         match target {
@@ -270,7 +397,85 @@ impl Model {
                 };
                 self.message.clear();
             }
-            Target::KeepEditing => self.dismiss_modal(),
+            Target::Enabled(provider) | Target::Detected(provider) => {
+                if let Some(entry) = self.provider_mut(*provider) {
+                    entry.enabled = matches!(target, Target::Detected(_)) || !entry.enabled;
+                }
+                if matches!(target, Target::Detected(_)) {
+                    self.focus = Some(Target::Enabled(*provider));
+                }
+                self.message.clear();
+            }
+            Target::Choose(provider) => {
+                self.inspecting = Some(*provider);
+                self.message.clear();
+                let name = crate::native_overlay::state::provider_display_name(*provider);
+                let title = self
+                    .text(
+                        &format!("{name} CLI 실행 파일 선택"),
+                        &format!("Choose the {name} CLI executable"),
+                    )
+                    .to_owned();
+                return Some(Effect::Choose(*provider, title));
+            }
+            Target::Reset(provider) => {
+                if let Some(entry) = self.provider_mut(*provider) {
+                    entry.executable_path = None;
+                }
+                self.inspected_versions.remove(provider);
+                self.focus = Some(Target::Choose(*provider));
+                self.message.clear();
+            }
+            Target::Consent => {
+                if let Some(entry) = self.provider_mut(ProviderId::ClaudeCode) {
+                    entry.oauth_consent = !entry.oauth_consent;
+                }
+                self.message.clear();
+            }
+            Target::Scope(provider, scope) => {
+                if let Some(entry) = self.provider_mut(*provider) {
+                    if let Some(index) = entry
+                        .hidden_scopes
+                        .iter()
+                        .position(|hidden| hidden == scope)
+                    {
+                        entry.hidden_scopes.remove(index);
+                    } else {
+                        entry.hidden_scopes.push(scope.clone());
+                    }
+                    super::details::sort_scopes(&mut entry.hidden_scopes);
+                }
+                self.message.clear();
+            }
+            Target::Notifications(provider) => {
+                if let Some(entry) = self.provider_mut(*provider) {
+                    if !entry.notifications_enabled {
+                        self.requesting_permission = true;
+                        return Some(Effect::Notifications(*provider));
+                    }
+                    entry.notifications_enabled = false;
+                    self.message.clear();
+                }
+            }
+            Target::DeleteHistory => {
+                self.clearing_history = true;
+                self.message.clear();
+                return Some(Effect::ClearHistory);
+            }
+            Target::StatusLine(path, action) => {
+                self.pending_profile = Some((path.clone(), *action));
+                self.restore_focus = self.focus.replace(Target::CancelStatusLine);
+            }
+            Target::ConfirmStatusLine => {
+                let pending = self.pending_profile.take();
+                self.dismiss_modal();
+                if let Some((path, action)) = pending {
+                    self.profile_running = Some(path.clone());
+                    self.profile_feedback.clear();
+                    return Some(Effect::StatusLine(path, action));
+                }
+            }
+            Target::KeepEditing | Target::CancelStatusLine => self.dismiss_modal(),
             Target::Discard => return Some(Effect::Close(self.session())),
             Target::Save | Target::SaveAndClose => {
                 if let Some(session) = self.session().filter(|_| self.ready() && self.dirty()) {
@@ -297,7 +502,7 @@ impl Model {
         frame: &Frame,
     ) -> Option<Effect> {
         use accesskit::Action;
-        if !frame.available(&target, self.confirm_close, self.list.is_some()) {
+        if !frame.available(&target, self.modal(), self.list.is_some()) {
             return None;
         }
         match action {
@@ -337,6 +542,7 @@ impl Model {
     fn scroll_by(&mut self, offset: f32, frame: &Frame) {
         self.scroll = (self.scroll + offset).clamp(0.0, frame.max_scroll);
         self.list = None;
+        self.tooltip = None;
     }
 
     fn reveal(&mut self, target: &Target, frame: &Frame) {
@@ -356,7 +562,7 @@ impl Model {
     }
 
     fn tab(&mut self, backwards: bool, frame: &Frame) {
-        let order = frame.tab_order(self.confirm_close);
+        let order = frame.tab_order(self.modal());
         self.list = None;
         let next = self.focus.as_ref().and_then(|focus| {
             order
@@ -391,7 +597,7 @@ impl Model {
             if self.list.take().is_some() {
                 return None;
             }
-            if self.confirm_close {
+            if self.modal() {
                 if !self.saving {
                     self.dismiss_modal();
                 }
@@ -414,7 +620,7 @@ impl Model {
         if let Some(target) = self
             .focus
             .clone()
-            .filter(|t| frame.available(t, self.confirm_close, false))
+            .filter(|t| frame.available(t, self.modal(), false))
         {
             if let Some((_, slider)) = frame.slider(&target) {
                 let next = match key {
@@ -434,7 +640,7 @@ impl Model {
                 return self.activate(&target);
             }
         }
-        if !self.confirm_close {
+        if !self.modal() {
             let offset = match key {
                 KeyEvent::PageUp => -frame.viewport.h * 0.87,
                 KeyEvent::PageDown => frame.viewport.h * 0.87,
@@ -481,14 +687,20 @@ impl Model {
                 input.effect = self.key(key, frame);
                 input.redraw = true;
             }
-            WindowInputEvent::Wheel { delta } if !self.confirm_close => {
+            WindowInputEvent::Wheel { delta } if !self.modal() => {
                 self.scroll_by(-(f32::from(delta) / 120.0) * 54.0, frame);
                 input.redraw = true;
             }
             WindowInputEvent::Hover { x, y } => {
                 let (x, y) = point(x, y);
-                let target = frame.hit(x, y, self.confirm_close);
-                let moved = target != self.hover;
+                let target = frame.hit(x, y, self.modal());
+                let tooltip = if self.modal() || self.list.is_some() || self.active.is_some() {
+                    None
+                } else {
+                    frame.tooltip_at(x, y)
+                };
+                let moved = target != self.hover || tooltip != self.tooltip;
+                self.tooltip = tooltip;
                 if let Some(Target::Option(index)) = target {
                     self.list = Some(index);
                 }
@@ -508,12 +720,13 @@ impl Model {
                 input.redraw = moved || dragging.is_some();
             }
             WindowInputEvent::Leave => {
-                input.redraw = self.hover.take().is_some();
+                input.redraw = self.hover.take().is_some() | self.tooltip.take().is_some();
                 input.cursor = Some(CursorKind::Arrow);
             }
             WindowInputEvent::LeftDown { x, y } => {
                 let (x, y) = point(x, y);
-                let target = frame.hit(x, y, self.confirm_close);
+                let target = frame.hit(x, y, self.modal());
+                self.tooltip = None;
                 if !matches!(target, Some(Target::Option(_) | Target::Language)) {
                     self.list = None;
                 }
@@ -526,7 +739,7 @@ impl Model {
                     }
                     self.active = Some(target);
                     input.capture = true;
-                } else if !self.confirm_close
+                } else if !self.modal()
                     && LogicalRect::new(0.0, 0.0, frame.viewport.w, frame.viewport.y).contains(x, y)
                 {
                     input.drag_title = true;
@@ -538,9 +751,12 @@ impl Model {
                 if let Some(target) = self.active.take() {
                     if frame.slider(&target).is_some() {
                         input.effect = self.pointer_value(&target, x, y, frame);
-                    } else if frame.hit(x, y, self.confirm_close) == Some(target.clone()) {
+                    } else if frame.hit(x, y, self.modal()) == Some(target.clone()) {
                         input.effect = self.activate(&target);
                     }
+                }
+                if self.focus == Some(Target::Opacity) {
+                    self.opacity_tooltip_until = None;
                 }
                 input.redraw = true;
             }

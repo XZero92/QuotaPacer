@@ -1,3 +1,5 @@
+mod services;
+
 use super::model::{
     allocations, percentage, Model, Section, Target, LANGUAGES, LANGUAGE_LABELS, PRESETS,
 };
@@ -8,11 +10,12 @@ use crate::native_overlay::painter::{
     SURFACE_2, SURFACE_3, TEXT_1, TEXT_2, TEXT_3, TRACK,
 };
 use crate::settings::Language;
+use crate::usage::ProviderId;
 use accesskit::{
     Action, Live, Node, NodeId, Orientation, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use cosmic_text::Weight;
-use tiny_skia::{Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, FillRule, Paint, Pixmap, Transform};
 
 pub const WIDTH: f32 = 520.0;
 pub const HEIGHT: f32 = 660.0;
@@ -51,6 +54,7 @@ enum Visual {
     Button(Button),
     Switch(bool),
     Slider(Slider),
+    Icon(ProviderId),
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +78,7 @@ struct Element {
     enabled: bool,
     selected: Option<bool>,
     live: bool,
+    tooltip: Option<String>,
 }
 
 impl Element {
@@ -90,6 +95,7 @@ impl Element {
             enabled: true,
             selected: None,
             live: false,
+            tooltip: None,
         }
     }
 }
@@ -242,11 +248,39 @@ impl Frame {
         }
         if model.confirm_close {
             frame.close_dialog(model);
+        } else if let Some((path, action)) = &model.pending_profile {
+            frame.status_dialog(model, path, *action);
+        } else if model.list.is_none() {
+            if let Some((anchor, text)) = &model.tooltip {
+                let w = 420.0;
+                let h = if text.chars().count() > 100 {
+                    82.0
+                } else {
+                    37.0
+                };
+                let x = anchor.x.clamp(8.0, WIDTH - w - 8.0);
+                let y = if anchor.bottom() + h + 6.0 < HEIGHT - 6.0 {
+                    anchor.bottom() + 6.0
+                } else {
+                    (anchor.y - h - 6.0).max(7.0)
+                };
+                frame.box_at(Area::Chrome, R::new(x, y, w, h), SURFACE_3, 8.0);
+                frame.text(
+                    Area::Chrome,
+                    R::new(x + 9.0, y + 6.0, w - 18.0, h - 12.0),
+                    text,
+                    11.0,
+                    TEXT_1,
+                    false,
+                );
+                frame.elements.last_mut().unwrap().role = Some(Role::Tooltip);
+            }
         }
         frame
     }
 
     fn header(&mut self, model: &Model) {
+        self.box_at(Area::Chrome, R::new(0.0, 0.0, WIDTH, HEADER), SURFACE, 0.0);
         self.box_at(
             Area::Chrome,
             R::new(0.0, HEADER - 1.0, WIDTH, 1.0),
@@ -277,11 +311,14 @@ impl Frame {
             true,
             Button::Close,
         );
-        self.elements.last_mut().unwrap().name = model.text("설정 닫기", "Close settings").into();
+        let close = self.elements.last_mut().unwrap();
+        close.name = model.text("설정 닫기", "Close settings").into();
+        close.tooltip = Some(close.name.clone());
     }
 
     fn footer(&mut self, model: &Model) {
         let y = HEIGHT - FOOTER;
+        self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, FOOTER), SURFACE, 0.0);
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, 1.0), HAIRLINE, 0.0);
         self.status(
             Area::Chrome,
@@ -627,10 +664,6 @@ impl Frame {
         y + 120.0
     }
 
-    fn services(&mut self, _model: &Model, y: f32) -> f32 {
-        y
-    }
-
     fn close_dialog(&mut self, model: &Model) {
         self.box_at(
             Area::Modal,
@@ -753,6 +786,15 @@ impl Frame {
             .collect()
     }
 
+    pub fn tooltip_at(&self, x: f32, y: f32) -> Option<(R, String)> {
+        self.elements.iter().rev().find_map(|entry| {
+            let tooltip = entry.tooltip.as_ref()?;
+            let rect = self.project(entry);
+            (rect.contains(x, y) && (entry.area != Area::Body || self.viewport.contains(x, y)))
+                .then(|| (rect, tooltip.clone()))
+        })
+    }
+
     pub fn hit(&self, x: f32, y: f32, modal: bool) -> Option<Target> {
         self.elements.iter().rev().find_map(|entry| {
             let target = entry.target.as_ref()?;
@@ -784,10 +826,10 @@ impl Frame {
         let mut dialog: Option<usize> = None;
         let mut list: Option<usize> = None;
         let mut combo: Option<usize> = None;
-        let mut section: Option<usize> = None;
+        let mut groups: Vec<(usize, f32)> = Vec::new();
         for (index, entry) in self.elements.iter().enumerate() {
             let Some(role) = entry.role else { continue };
-            if model.confirm_close != (entry.area == Area::Modal) {
+            if model.modal() != (entry.area == Area::Modal) {
                 continue;
             }
             let id = NodeId(index as u64 + 3);
@@ -809,6 +851,8 @@ impl Frame {
             node.set_bounds(bounds(rect, scale));
             if !entry.description.is_empty() {
                 node.set_description(entry.description.as_str());
+            } else if let Some(tooltip) = &entry.tooltip {
+                node.set_description(tooltip.as_str());
             }
             if entry.live {
                 node.set_live(Live::Polite);
@@ -894,20 +938,25 @@ impl Frame {
                     }
                     &mut snapshot.tree.nodes[list.unwrap()].1
                 }
-                (Area::Body, Role::Group) => {
-                    section = Some(snapshot.tree.nodes.len());
-                    &mut scroll
+                (Area::Body, _) => {
+                    while groups.last().is_some_and(|(_, end)| entry.rect.y >= *end) {
+                        groups.pop();
+                    }
+                    let parent = groups.last().map(|(index, _)| *index);
+                    if role == Role::Group {
+                        groups.push((snapshot.tree.nodes.len(), entry.rect.bottom()));
+                    }
+                    match parent {
+                        Some(index) => &mut snapshot.tree.nodes[index].1,
+                        None => &mut scroll,
+                    }
                 }
-                (Area::Body, _) => match section {
-                    Some(index) => &mut snapshot.tree.nodes[index].1,
-                    None => &mut scroll,
-                },
                 _ => &mut root,
             };
             parent.push_child(id);
             snapshot.tree.nodes.push((id, node));
         }
-        if !model.confirm_close {
+        if !model.modal() {
             let insert_at = usize::min(3, root.children().len());
             let mut children = root.children().to_vec();
             children.insert(insert_at, scroll_id);
@@ -918,43 +967,23 @@ impl Frame {
         snapshot
     }
 
-    pub fn paint(
-        &self,
-        model: &Model,
-        painter: &mut OverlayPainter,
-        body: &mut Option<Pixmap>,
-        scale: f32,
-    ) -> Pixmap {
+    pub fn paint(&self, model: &Model, painter: &mut OverlayPainter, scale: f32) -> Pixmap {
         let width = (WIDTH * scale).round() as u32;
         let height = (HEIGHT * scale).round() as u32;
-        let body_height = (self.viewport.h * scale).round() as u32;
         let mut canvas = painter.ensure_pixmap(width, height);
         canvas.fill(color(SURFACE));
-        let mut body_canvas = body
-            .take()
-            .filter(|image| image.width() == width && image.height() == body_height)
-            .unwrap_or_else(|| Pixmap::new(width, body_height).expect("settings viewport"));
-        body_canvas.fill(color(SURFACE));
+        // Paint body first, then cover its top and bottom with opaque chrome.
+        // This keeps glyphs and tracks clipped without a second viewport buffer.
         for entry in self
             .elements
             .iter()
             .filter(|entry| entry.area == Area::Body)
         {
-            let mut rect = self.project(entry);
+            let rect = self.project(entry);
             if rect.bottom() > self.viewport.y && rect.y < self.viewport.bottom() {
-                rect.y -= self.viewport.y;
-                self.draw(entry, rect, model, painter, &mut body_canvas, scale);
+                self.draw(entry, rect, model, painter, &mut canvas, scale);
             }
         }
-        canvas.draw_pixmap(
-            0,
-            (self.viewport.y * scale).round() as i32,
-            body_canvas.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        );
-        *body = Some(body_canvas);
         for entry in self
             .elements
             .iter()
@@ -979,10 +1008,19 @@ impl Frame {
         let hovered = target.is_some() && target == model.hover.as_ref();
         match entry.visual {
             Visual::Box(fill, radius) => fill_rect(canvas, rect, fill, radius, scale),
+            Visual::Icon(provider) => painter.draw_provider_icon(
+                canvas,
+                provider,
+                rect.x,
+                rect.y,
+                rect.w,
+                TEXT_2,
+                Transform::from_scale(scale, scale),
+            ),
             Visual::Text(size, ink, bold) => {
                 let weight = if bold { Weight::BOLD } else { Weight::SEMIBOLD };
                 if rect.h > size * 2.1 {
-                    painter.draw_text_wrapped_2lines(
+                    painter.draw_text_wrapped(
                         canvas,
                         &entry.text,
                         rect.x,
@@ -992,6 +1030,7 @@ impl Frame {
                         weight,
                         ink,
                         rect.w,
+                        rect.h,
                         scale,
                     );
                 } else {

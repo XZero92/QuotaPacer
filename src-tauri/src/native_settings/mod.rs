@@ -1,4 +1,5 @@
 //! Webview-less settings window on Windows and Linux.
+mod details;
 mod model;
 mod platform;
 mod view;
@@ -15,14 +16,13 @@ use crate::{
     SETTINGS_WINDOW_LABEL,
 };
 use accesskit::Action;
-use model::{Effect, Input, Model, Section};
+use model::{Effect, Input, Model, Section, StatusLineAction};
 use platform::Platform;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalSize, Window, WindowEvent};
-use tiny_skia::Pixmap;
 use view::{Frame, HEIGHT, WIDTH};
 
 thread_local! {
@@ -36,20 +36,19 @@ struct Host {
     model: Model,
     frame: Frame,
     painter: OverlayPainter,
-    body: Option<Pixmap>,
     platform: Platform,
     scale: f32,
     opacity_job: bool,
     pending_opacity: Option<(u64, u64, u8)>,
     tooltip_job: bool,
+    profiles_revision: u64,
+    discovery_revision: u64,
 }
 
 impl Host {
     fn render(&mut self) {
         self.frame = Frame::build(&mut self.model);
-        let pixmap = self
-            .frame
-            .paint(&self.model, &mut self.painter, &mut self.body, self.scale);
+        let pixmap = self.frame.paint(&self.model, &mut self.painter, self.scale);
         if let Err(error) = self.platform.present(&pixmap, self.scale) {
             eprintln!("[QuotaPacer] settings presentation failed: {error}");
         }
@@ -130,12 +129,13 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         model,
         frame,
         painter: OverlayPainter::new(resources.as_deref()),
-        body: None,
         platform,
         scale,
         opacity_job: false,
         pending_opacity: None,
         tooltip_job: false,
+        profiles_revision: 0,
+        discovery_revision: 0,
     };
     host.render();
     HOST.with(|cell| *cell.borrow_mut() = Some(host));
@@ -182,11 +182,25 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         let discovery = service::collect_provider_discovery(&target.state::<AppState>());
         let _ = target.run_on_main_thread(move || {
             with_host(generation, |host| {
-                host.model.discovery = discovery;
-                host.render();
+                if host.discovery_revision == 0 {
+                    host.model.discovery = discovery;
+                    host.render();
+                }
             });
         });
     });
+    refresh_profiles(app, generation);
+    spawn_effect(
+        app,
+        generation,
+        |app| service::notification_permission(app, false).unwrap_or(false),
+        |host, granted| {
+            if host.model.permission.is_none() && !host.model.requesting_permission {
+                host.model.permission = Some(granted);
+            }
+            None
+        },
+    );
     Ok(())
 }
 
@@ -326,14 +340,9 @@ fn close(app: &AppHandle, generation: u64, session: Option<u64>) {
     }
 }
 
-fn input(
-    app: &AppHandle,
-    generation: u64,
-    event: WindowInputEvent,
-    logical_coordinates: bool,
-) -> Input {
+fn input(app: &AppHandle, generation: u64, event: WindowInputEvent) -> Input {
     let outcome = with_host(generation, |host| {
-        let coordinate_scale = if logical_coordinates { 1.0 } else { host.scale };
+        let coordinate_scale = host.scale;
         let output = host.model.input(event, &host.frame, coordinate_scale);
         if output.redraw {
             host.render();
@@ -418,37 +427,174 @@ fn apply_effect(app: &AppHandle, generation: u64, effect: Effect) {
                 });
             }
         }
+        Effect::Choose(provider, title) => {
+            if let Some(window) = with_host(generation, |host| host.window.clone()) {
+                let handle = app.clone();
+                platform::pick(&window, title, move |path| {
+                    spawn_effect(
+                        &handle,
+                        generation,
+                        move |app| {
+                            path.map(|path| {
+                                let result = service::inspect_provider_cli(
+                                    provider,
+                                    Some(path.to_string_lossy().into_owned()),
+                                    &app.state::<AppState>(),
+                                );
+                                result.map(|cli| (path, cli))
+                            })
+                        },
+                        move |host, result| host.model.finish_inspection(provider, result),
+                    );
+                });
+            }
+        }
+        Effect::Notifications(provider) => spawn_effect(
+            app,
+            generation,
+            |app| service::notification_permission(app, true),
+            move |host, result| host.model.finish_permission(provider, result),
+        ),
+        Effect::StatusLine(path, kind) => spawn_effect(
+            app,
+            generation,
+            move |app| {
+                let state = app.state::<AppState>();
+                match kind {
+                    StatusLineAction::Disconnect => {
+                        service::disconnect_claude_statusline(path, &state)
+                    }
+                    StatusLineAction::Connect | StatusLineAction::Reconnect => {
+                        service::connect_claude_statusline(path, &state)
+                    }
+                }
+            },
+            move |host, result| {
+                host.model.profile_running = None;
+                host.model.profile_feedback =
+                    match result {
+                        Ok(profiles) => {
+                            // Prevent an in-flight pre-write snapshot from replacing the results.
+                            host.profiles_revision += 1;
+                            host.model.profiles = profiles;
+                            if kind == StatusLineAction::Disconnect {
+                                host.model.text(
+                                "statusLine 연결을 해제하고 원래 설정을 복원했습니다.",
+                                "Disconnected statusLine and restored the previous setting.",
+                            ).into()
+                            } else {
+                                host.model
+                                    .text("statusLine을 연결했습니다.", "Connected statusLine.")
+                                    .into()
+                            }
+                        }
+                        Err(error) => error,
+                    };
+                None
+            },
+        ),
+        Effect::ClearHistory => spawn_effect(
+            app,
+            generation,
+            |app| service::clear_pace_history(&app.state::<AppState>()),
+            |host, result| {
+                host.model.clearing_history = false;
+                host.model.message = match result {
+                    Ok(()) => host
+                        .model
+                        .text(
+                            "최근 페이스 이력과 알림 상태를 삭제했습니다.",
+                            "Recent pace history and notification state were deleted.",
+                        )
+                        .into(),
+                    Err(error) => error,
+                };
+                None
+            },
+        ),
         Effect::Save {
             session,
             settings,
             launch,
             close,
         } => {
-            with_host(generation, |host| host.pending_opacity = None);
-            let handle = app.clone();
-            let _save_job = tauri::async_runtime::spawn_blocking(move || {
-                let result = service::save_editable_settings(
-                    session,
-                    settings,
-                    launch,
-                    &handle,
-                    &handle.state::<AppState>(),
-                    &handle.state::<OverlayMenus>(),
-                );
-                let target = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    let effect = with_host(generation, |host| {
-                        let effect = host.model.save_finished(result, close);
-                        host.render();
-                        effect
-                    })
-                    .flatten();
-                    if let Some(effect) = effect {
-                        apply_effect(&target, generation, effect);
-                    }
-                });
+            with_host(generation, |host| {
+                host.pending_opacity = None;
+                host.discovery_revision += 1;
             });
+            spawn_effect(
+                app,
+                generation,
+                move |app| {
+                    service::save_editable_settings(
+                        session,
+                        settings,
+                        launch,
+                        app,
+                        &app.state::<AppState>(),
+                        &app.state::<OverlayMenus>(),
+                    )
+                },
+                move |host, result| host.model.save_finished(result, close),
+            );
         }
+    }
+}
+
+fn spawn_effect<T: Send + 'static>(
+    app: &AppHandle,
+    generation: u64,
+    work: impl FnOnce(&AppHandle) -> T + Send + 'static,
+    finish: impl FnOnce(&mut Host, T) -> Option<Effect> + Send + 'static,
+) {
+    let handle = app.clone();
+    let _job = tauri::async_runtime::spawn_blocking(move || {
+        let result = work(&handle);
+        let target = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let effect = with_host(generation, |host| {
+                let effect = finish(host, result);
+                host.render();
+                effect
+            })
+            .flatten();
+            if let Some(effect) = effect {
+                apply_effect(&target, generation, effect);
+            }
+        });
+    });
+}
+
+pub(super) fn statusline_changed(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let generation = HOST.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|host| host.as_ref().map(|host| host.generation))
+        });
+        if let Some(generation) = generation {
+            refresh_profiles(&handle, generation);
+        }
+    });
+}
+
+fn refresh_profiles(app: &AppHandle, generation: u64) {
+    if let Some(revision) = with_host(generation, |host| {
+        host.profiles_revision += 1;
+        host.profiles_revision
+    }) {
+        spawn_effect(
+            app,
+            generation,
+            |app| service::get_claude_statusline_state(&app.state::<AppState>()),
+            move |host, profiles| {
+                if host.profiles_revision == revision {
+                    host.model.profiles = profiles;
+                }
+                None
+            },
+        );
     }
 }
 

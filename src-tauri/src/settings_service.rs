@@ -20,6 +20,27 @@ pub(super) fn clear_pace_history(state: &AppState) -> Result<(), String> {
     state.pace.clear_history(&state.usage.state())
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn notification_permission(
+    app: &tauri::AppHandle,
+    request: bool,
+) -> Result<bool, String> {
+    use tauri::plugin::PermissionState;
+    use tauri_plugin_notification::NotificationExt;
+
+    let notification = app.notification();
+    let current = notification
+        .permission_state()
+        .map_err(|error| error.to_string())?;
+    if current == PermissionState::Granted || !request {
+        return Ok(current == PermissionState::Granted);
+    }
+    notification
+        .request_permission()
+        .map(|state| state == PermissionState::Granted)
+        .map_err(|error| error.to_string())
+}
+
 pub(super) fn inspect_provider_cli(
     provider: ProviderId,
     path: Option<String>,

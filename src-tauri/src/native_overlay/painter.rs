@@ -4652,6 +4652,53 @@ impl OverlayPainter {
         buffer.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
+        self.paint_glyphs(pixmap, &buffer, x_logical, y_logical, rgba, scale)
+    }
+
+    /// Draws a block of shaped text in a logical rectangle, breaking long paths
+    /// at glyph boundaries when they have no whitespace.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_wrapped(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        line_height: f32,
+        weight: Weight,
+        rgba: [u8; 4],
+        max_width: f32,
+        max_height: f32,
+        scale: f32,
+    ) {
+        let mut buffer = Buffer::new(
+            &mut self.font_system,
+            Metrics::new(size * scale, line_height * scale),
+        );
+        buffer.set_size(
+            &mut self.font_system,
+            Some(max_width * scale),
+            Some(max_height * scale),
+        );
+        buffer.set_wrap(&mut self.font_system, cosmic_text::Wrap::WordOrGlyph);
+        let attrs = Attrs::new()
+            .family(Family::Name(&self.family_name))
+            .weight(weight);
+        buffer.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
+        buffer.shape_until_scroll(&mut self.font_system, false);
+        self.paint_glyphs(pixmap, &buffer, x, y, rgba, scale);
+    }
+
+    fn paint_glyphs(
+        &mut self,
+        pixmap: &mut Pixmap,
+        buffer: &Buffer,
+        x_logical: f32,
+        y_logical: f32,
+        rgba: [u8; 4],
+        scale: f32,
+    ) -> f32 {
         let ox = (x_logical * scale).round() as i32;
         let oy = (y_logical * scale).round() as i32;
         let pw = pixmap.width() as i32;

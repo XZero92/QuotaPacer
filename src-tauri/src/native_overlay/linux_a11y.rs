@@ -1053,3 +1053,11 @@ impl LinuxWindowA11y {
         drop(old_handles);
     }
 }
+
+impl Drop for LinuxWindowA11y {
+    fn drop(&mut self) {
+        // Node qdata holds a reference to the store. Release owned handles
+        // when the host goes away even if the canvas has no AT-SPI client.
+        self.clear();
+    }
+}

@@ -456,7 +456,7 @@ pub fn connect_drawing_area_events<F, S>(
     {
         let on_event = Rc::clone(&on_event);
         let cursors = Rc::clone(&cursors);
-        let win = gtk_window.clone();
+        let win = gtk_window.downgrade();
         drawing_area.connect_button_press_event(move |widget, ev| {
             widget.grab_focus();
             let scale = f64::from(widget.scale_factor().max(1));
@@ -471,7 +471,9 @@ pub fn connect_drawing_area_events<F, S>(
                         .apply(widget.upcast_ref::<gtk::Widget>(), outcome.cursor);
                     if outcome.begin_drag {
                         let (rx, ry) = ev.root();
-                        win.begin_move_drag(1, rx.round() as i32, ry.round() as i32, ev.time());
+                        if let Some(win) = win.upgrade() {
+                            win.begin_move_drag(1, rx.round() as i32, ry.round() as i32, ev.time());
+                        }
                     }
                     glib::Propagation::Stop
                 }
@@ -552,6 +554,17 @@ pub fn pick_cli_file_async<F>(parent: &gtk::ApplicationWindow, title: &str, on_s
 where
     F: FnOnce(PathBuf) + 'static,
 {
+    choose_cli_file_async(parent, title, move |path| {
+        if let Some(path) = path {
+            on_selected(path);
+        }
+    });
+}
+
+pub fn choose_cli_file_async<F>(parent: &gtk::ApplicationWindow, title: &str, completion: F)
+where
+    F: FnOnce(Option<PathBuf>) + 'static,
+{
     let dialog = gtk::FileChooserNative::new(
         Some(title),
         Some(parent),
@@ -561,17 +574,19 @@ where
     );
     let holder: Rc<RefCell<Option<gtk::FileChooserNative>>> =
         Rc::new(RefCell::new(Some(dialog.clone())));
-    let cb = RefCell::new(Some(on_selected));
+    dialog.set_modal(true);
+    let cb = RefCell::new(Some(completion));
     dialog.connect_response(move |dlg, response| {
-        if response == gtk::ResponseType::Accept {
-            if let Some(path) = dlg.filename() {
-                if let Some(f) = cb.borrow_mut().take() {
-                    f(path);
-                }
-            }
-        }
+        let path = if response == gtk::ResponseType::Accept {
+            dlg.filename()
+        } else {
+            None
+        };
         dlg.destroy();
         holder.borrow_mut().take();
+        if let Some(f) = cb.borrow_mut().take() {
+            f(path);
+        }
     });
     dialog.show();
 }

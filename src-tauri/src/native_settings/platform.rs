@@ -1,7 +1,7 @@
 use super::{action, input, with_host, HEIGHT, WIDTH};
 use crate::native_overlay::a11y::A11yTreeSnapshot;
 use crate::native_overlay::layout::{CursorKind, WindowInputEvent};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, Window};
 use tiny_skia::Pixmap;
 
@@ -22,6 +22,20 @@ mod imp {
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+
+    pub fn pick(
+        window: &Window,
+        title: String,
+        done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+    ) {
+        let hwnd = extract_hwnd(window).ok();
+        let _job = tauri::async_runtime::spawn_blocking(move || {
+            let result = hwnd.and_then(|hwnd| {
+                crate::native_overlay::win_layered::pick_file_dialog(hwnd, &title)
+            });
+            done(result);
+        });
+    }
 
     pub struct Platform {
         presenter: LayeredPresenter,
@@ -66,7 +80,7 @@ mod imp {
                         });
                         return CursorKind::Arrow;
                     }
-                    let result = input(&app, generation, event, false);
+                    let result = input(&app, generation, event);
                     unsafe {
                         if result.capture {
                             SetCapture(hwnd);
@@ -112,6 +126,18 @@ mod imp {
     use crate::native_overlay::linux_a11y::LinuxWindowA11y;
     use gtk::prelude::*;
 
+    pub fn pick(
+        window: &Window,
+        title: String,
+        done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+    ) {
+        if let Ok(parent) = window.gtk_window() {
+            crate::native_overlay::gtk_presenter::choose_cli_file_async(&parent, &title, done);
+        } else {
+            done(None);
+        }
+    }
+
     pub struct Platform {
         presenter: CairoPresenter,
         tree: Option<LinuxWindowA11y>,
@@ -143,7 +169,7 @@ mod imp {
                 drawing,
                 gtk_window.upcast(),
                 move |event: WindowInputEvent| {
-                    let result = input(&app, generation, event, true);
+                    let result = input(&app, generation, event);
                     InputDispatchOutcome {
                         cursor: result.cursor.unwrap_or(CursorKind::Arrow),
                         begin_drag: result.drag_title,
@@ -179,4 +205,4 @@ mod imp {
     }
 }
 
-pub use imp::Platform;
+pub use imp::{pick, Platform};

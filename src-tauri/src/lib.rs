@@ -1310,6 +1310,11 @@ pub fn run() {
             let statusline_app = app.handle().clone();
             let statusline =
                 StatusLineManager::new(config_dir.clone()).with_on_change(move |manager| {
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if is_native_overlay(&statusline_app) {
+                        native_settings::statusline_changed(&statusline_app);
+                        return;
+                    }
                     let settings_visible = statusline_app
                         .get_webview_window(SETTINGS_WINDOW_LABEL)
                         .and_then(|window| window.is_visible().ok())
