@@ -63,5 +63,12 @@ windows-sys = { version = "0.52", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+atk = "0.18"
+cairo-rs = "0.18"
+gdk = "0.18"
+glib = "0.18"
+gtk = "0.18"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

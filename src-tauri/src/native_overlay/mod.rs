@@ -3,7 +3,7 @@
 //! Platform-independent geometry, CPU painting (`tiny-skia` + `cosmic-text`),
 //! micro-transitions, AccessKit tree construction, tooltip scheduling, and popover
 //! state live in the common submodules; OS-specific presentation, input, and window
-//! hosts live in `windows` / `win_layered` (and `linux` in L2+).
+//! hosts live in `windows` / `win_layered` and `linux` / `gtk_presenter` / `gtk_layer_shell`.
 
 #![cfg(any(windows, target_os = "linux"))]
 
@@ -21,3 +21,12 @@ pub mod win_layered;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+#[cfg(target_os = "linux")]
+pub mod gtk_layer_shell;
+#[cfg(target_os = "linux")]
+pub mod gtk_presenter;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;

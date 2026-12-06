@@ -2802,8 +2802,13 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
+ "atk",
+ "cairo-rs",
  "chrono",
  "cosmic-text",
+ "gdk",
+ "glib",
+ "gtk",
  "libc",
  "png 0.17.16",
  "quotapacer-bridge-protocol",

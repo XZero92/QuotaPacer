@@ -9,47 +9,47 @@ mod statusline;
 mod usage;
 mod usage_service;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const OVERLAY_RENDERER_ENV_VAR: &str = "QUOTAPACER_OVERLAY_RENDERER";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OverlayRendererKind {
-    #[cfg(windows)]
-    NativeWindows,
+    #[cfg(any(windows, target_os = "linux"))]
+    Native,
     WebView,
 }
 
 fn resolve_overlay_renderer() -> OverlayRendererKind {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         resolve_overlay_renderer_from_env(std::env::var(OVERLAY_RENDERER_ENV_VAR).ok().as_deref())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         OverlayRendererKind::WebView
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn resolve_overlay_renderer_from_env(value: Option<&str>) -> OverlayRendererKind {
     if value.is_some_and(|v| v.trim().eq_ignore_ascii_case("webview")) {
         OverlayRendererKind::WebView
     } else {
-        OverlayRendererKind::NativeWindows
+        OverlayRendererKind::Native
     }
 }
 
 pub(crate) fn notify_native_usage_changed(app: &tauri::AppHandle, usage: &UsageViewState) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_usage_changed(app, usage.clone());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (app, usage);
 }
 
 pub(crate) fn notify_native_pace_changed(app: &tauri::AppHandle) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_pace_changed(app);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = app;
 }
 
@@ -92,7 +92,7 @@ struct AppState {
     top_anchor_until: Mutex<Option<Instant>>,
     /// Lazy settings window lifecycle, race coordination, and pending deep-link section.
     settings_window: Mutex<SettingsWindowController>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     renderer_kind: OverlayRendererKind,
     exiting: AtomicBool,
 }
@@ -1010,7 +1010,7 @@ pub(crate) fn apply_display_provider_toggle(
     }
     state.usage.set_display_providers(saved.clone());
     lane_popover::close(app, true);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_display_providers_changed(app, saved.clone());
     let _ = app.emit("ui://display-providers-changed", saved.clone());
     Ok(saved)
@@ -1442,11 +1442,11 @@ fn save_editable_settings(
         let saved_display = state.settings.display_providers();
         let _ = menus.sync_providers(&enabled, &saved_display);
         lane_popover::close(&app, true);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         native_overlay::notify_display_providers_changed(&app, saved_display.clone());
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_settings_saved(&app, &state.settings);
     emit_language_update(&app, saved.language);
     let provider_discovery = collect_provider_discovery(&state);
@@ -1495,13 +1495,13 @@ fn get_effective_overlay_appearance(
 }
 
 fn emit_appearance_update(app: &tauri::AppHandle, update: OverlayAppearanceUpdate) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_appearance_update(app, update);
     let _ = app.emit_to("main", "ui://overlay-appearance-updated", update);
 }
 
 fn emit_language_update(app: &tauri::AppHandle, language: Language) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_language_changed(app, language);
     let _ = app.emit_to("main", "ui://language-changed", language);
     let _ = app.emit_to(SETTINGS_WINDOW_LABEL, "ui://language-changed", language);
@@ -1571,10 +1571,10 @@ fn close_lane_popover(app: tauri::AppHandle) {
 pub fn run() {
     let renderer_kind = resolve_overlay_renderer();
     let context = tauri::generate_context!();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let context = {
         let mut context = context;
-        if renderer_kind == OverlayRendererKind::NativeWindows {
+        if renderer_kind == OverlayRendererKind::Native {
             let main = context
                 .config_mut()
                 .app
@@ -1634,7 +1634,7 @@ pub fn run() {
                 config_dir,
             );
             let initial_usage = usage.state();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let initial_pace = pace.state();
             app.manage(AppState {
                 usage,
@@ -1644,7 +1644,7 @@ pub fn run() {
                 appearance_preview: Mutex::new(OverlayAppearancePreviewController::default()),
                 top_anchor_until: Mutex::new(None),
                 settings_window: Mutex::new(SettingsWindowController::default()),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 renderer_kind,
                 exiting: AtomicBool::new(false),
             });
@@ -1660,8 +1660,8 @@ pub fn run() {
             app.manage(menus);
             app.manage(LanePopover::default());
             match renderer_kind {
-                #[cfg(windows)]
-                OverlayRendererKind::NativeWindows => {
+                #[cfg(any(windows, target_os = "linux"))]
+                OverlayRendererKind::Native => {
                     let controller = native_overlay::NativeOverlayController::init(
                         app.handle(),
                         &settings,
@@ -1961,7 +1961,7 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
         id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
             lane_popover::close(app, true);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if is_native_overlay(app) {
                 native_overlay::hide_main(app);
                 return;
@@ -2039,7 +2039,7 @@ fn select_overlay_size(app: &tauri::AppHandle, size: OverlaySize) {
         let _ = menus.sync(size);
     }
     lane_popover::close(app, true);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if is_native_overlay(app) {
         native_overlay::notify_size_changed(app, size);
         return;
@@ -2394,14 +2394,14 @@ fn position_window(window: &WebviewWindow, settings: &SettingsStore) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn is_native_overlay(app: &tauri::AppHandle) -> bool {
     app.try_state::<AppState>()
-        .is_some_and(|state| state.renderer_kind == OverlayRendererKind::NativeWindows)
+        .is_some_and(|state| state.renderer_kind == OverlayRendererKind::Native)
 }
 
 fn toggle_main_window(app: &tauri::AppHandle) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if is_native_overlay(app) {
         native_overlay::toggle_main(app);
         return;
@@ -2419,7 +2419,7 @@ fn toggle_main_window(app: &tauri::AppHandle) {
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if is_native_overlay(app) {
         native_overlay::show_main(app);
         return;
@@ -2501,11 +2501,11 @@ fn show_settings_window(app: &tauri::AppHandle, section: Option<String>) {
 }
 
 fn position_settings_window_beside_overlay(app: &tauri::AppHandle, settings: &WebviewWindow) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let native_info = app
         .try_state::<std::sync::Arc<native_overlay::NativeOverlayController>>()
         .and_then(|ctrl| ctrl.main_window_rect());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let native_info: Option<(
         PhysicalPosition<i32>,
         PhysicalSize<u32>,
@@ -3354,20 +3354,20 @@ mod tests {
         assert_eq!(controller.cancel_active(persisted), (None, false));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn windows_renderer_defaults_to_native_and_honors_webview_fallback() {
+    fn native_renderer_defaults_to_native_and_honors_webview_fallback() {
         assert_eq!(
             super::resolve_overlay_renderer_from_env(None),
-            super::OverlayRendererKind::NativeWindows
+            super::OverlayRendererKind::Native
         );
         assert_eq!(
             super::resolve_overlay_renderer_from_env(Some("")),
-            super::OverlayRendererKind::NativeWindows
+            super::OverlayRendererKind::Native
         );
         assert_eq!(
             super::resolve_overlay_renderer_from_env(Some("native")),
-            super::OverlayRendererKind::NativeWindows
+            super::OverlayRendererKind::Native
         );
         assert_eq!(
             super::resolve_overlay_renderer_from_env(Some("webview")),

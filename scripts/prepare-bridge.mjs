@@ -63,6 +63,7 @@ assertNoSidecarPackageCollision();
 
 const targetTriple = detectTargetTriple();
 const isWindowsTarget = targetTriple.includes("windows");
+const isLinuxTarget = targetTriple.includes("linux");
 const exeSuffix = isWindowsTarget ? ".exe" : "";
 
 const cargoArgs = [
@@ -121,7 +122,7 @@ process.stdout.write(
   `Prepared sidecar: ${path.relative(repoRoot, destination)}\n`,
 );
 
-if (isWindowsTarget) {
+if (isWindowsTarget || isLinuxTarget) {
   const fontSourceDir = path.join(
     repoRoot,
     "node_modules",
