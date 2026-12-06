@@ -1,0 +1,182 @@
+use super::{action, input, with_host, HEIGHT, WIDTH};
+use crate::native_overlay::a11y::A11yTreeSnapshot;
+use crate::native_overlay::layout::{CursorKind, WindowInputEvent};
+use std::sync::Arc;
+use tauri::{Manager, Window};
+use tiny_skia::Pixmap;
+
+fn numeric_value(data: Option<accesskit::ActionData>) -> Option<f64> {
+    match data {
+        Some(accesskit::ActionData::NumericValue(value)) => Some(value),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use crate::native_overlay::a11y::WindowA11y;
+    use crate::native_overlay::win_layered::{
+        configure_layered_styles, extract_hwnd, install_input_subclass, set_window_pos_rect,
+        LayeredPresenter,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+
+    pub struct Platform {
+        presenter: LayeredPresenter,
+        tree: WindowA11y,
+    }
+
+    impl Platform {
+        pub fn attach(window: &Window, generation: u64, title: &str) -> Result<Self, String> {
+            let hwnd = extract_hwnd(window)?;
+            let scale = window.scale_factor().unwrap_or(1.0);
+            configure_layered_styles(hwnd, false, false);
+            let app = window.app_handle().clone();
+            let tree = WindowA11y::attach_with_data(
+                hwnd,
+                title,
+                f64::from(WIDTH) * scale,
+                f64::from(HEIGHT) * scale,
+                Arc::new(move |request, control, data| {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        action(&handle, generation, request, control, numeric_value(data))
+                    });
+                }),
+            );
+            let app = window.app_handle().clone();
+            install_input_subclass(
+                hwnd,
+                0x5150_0003,
+                Box::new(move |event| {
+                    if let WindowInputEvent::DpiChanged { dpi, x, y } = event {
+                        let scale = f32::from(dpi) / 96.0;
+                        set_window_pos_rect(
+                            hwnd,
+                            x,
+                            y,
+                            (WIDTH * scale).round() as i32,
+                            (HEIGHT * scale).round() as i32,
+                        );
+                        with_host(generation, |host| {
+                            host.scale = scale;
+                            host.render();
+                        });
+                        return CursorKind::Arrow;
+                    }
+                    let result = input(&app, generation, event, false);
+                    unsafe {
+                        if result.capture {
+                            SetCapture(hwnd);
+                        } else if matches!(event, WindowInputEvent::LeftUp { .. }) {
+                            ReleaseCapture();
+                        }
+                        if result.drag_title {
+                            ReleaseCapture();
+                            PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                        }
+                    }
+                    result.cursor.unwrap_or(CursorKind::Arrow)
+                }),
+            )?;
+            Ok(Self {
+                presenter: LayeredPresenter::new(hwnd),
+                tree,
+            })
+        }
+
+        pub fn scale(&self, window: &Window) -> f32 {
+            window.scale_factor().unwrap_or(1.0) as f32
+        }
+
+        pub fn present(&mut self, pixmap: &Pixmap, _scale: f32) -> Result<(), String> {
+            self.presenter.present(pixmap, 255).map_err(str::to_owned)
+        }
+
+        pub fn update_tree(&mut self, snapshot: A11yTreeSnapshot, _scale: f32) {
+            self.tree.update(snapshot);
+        }
+
+        pub fn focus(&self) {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use crate::native_overlay::gtk_presenter::{
+        connect_drawing_area_events, CairoPresenter, InputDispatchOutcome,
+    };
+    use crate::native_overlay::linux_a11y::LinuxWindowA11y;
+    use gtk::prelude::*;
+
+    pub struct Platform {
+        presenter: CairoPresenter,
+        tree: Option<LinuxWindowA11y>,
+    }
+
+    impl Platform {
+        pub fn attach(window: &Window, generation: u64, title: &str) -> Result<Self, String> {
+            let gtk_window = window.gtk_window().map_err(|error| error.to_string())?;
+            let vbox = window.default_vbox().map_err(|error| error.to_string())?;
+            let presenter = CairoPresenter::new();
+            let drawing = presenter.widget();
+            drawing.set_size_request(WIDTH as i32, HEIGHT as i32);
+            vbox.pack_start(drawing, true, true, 0);
+            drawing.show();
+
+            let app = window.app_handle().clone();
+            let tree = LinuxWindowA11y::attach_with_data(
+                drawing,
+                title,
+                Arc::new(move |request, control, data| {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        action(&handle, generation, request, control, numeric_value(data))
+                    });
+                }),
+            );
+            let app = window.app_handle().clone();
+            connect_drawing_area_events(
+                drawing,
+                gtk_window.upcast(),
+                move |event: WindowInputEvent| {
+                    let result = input(&app, generation, event, true);
+                    InputDispatchOutcome {
+                        cursor: result.cursor.unwrap_or(CursorKind::Arrow),
+                        begin_drag: result.drag_title,
+                    }
+                },
+                move |scale| {
+                    with_host(generation, |host| {
+                        host.scale = scale as f32;
+                        host.render();
+                    });
+                },
+            );
+            Ok(Self { presenter, tree })
+        }
+
+        pub fn scale(&self, _window: &Window) -> f32 {
+            self.presenter.widget().scale_factor().max(1) as f32
+        }
+
+        pub fn present(&mut self, pixmap: &Pixmap, scale: f32) -> Result<(), String> {
+            self.presenter.present(pixmap, f64::from(scale), 255)
+        }
+
+        pub fn update_tree(&mut self, snapshot: A11yTreeSnapshot, scale: f32) {
+            if let Some(tree) = &mut self.tree {
+                tree.update(snapshot, f64::from(scale));
+            }
+        }
+
+        pub fn focus(&self) {
+            self.presenter.widget().grab_focus();
+        }
+    }
+}
+
+pub use imp::Platform;

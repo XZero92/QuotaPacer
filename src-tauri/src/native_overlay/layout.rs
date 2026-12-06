@@ -24,6 +24,10 @@ pub enum KeyEvent {
     ContextMenu,
     Up,
     Down,
+    Left,
+    Right,
+    Home,
+    End,
     PageUp,
     PageDown,
 }
@@ -69,6 +73,7 @@ impl LogicalRect {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum ControlId {
+    Settings(crate::native_settings::Target),
     MoreMenu,
     OpenSettings,
     ProviderChip(ProviderId),

@@ -531,6 +531,18 @@ unsafe extern "system" fn subclass_proc(
                 k if k == VK_F10 && is_shift_pressed() => Some(KeyEvent::ContextMenu),
                 k if k == VK_UP => Some(KeyEvent::Up),
                 k if k == VK_DOWN => Some(KeyEvent::Down),
+                k if k == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_LEFT => {
+                    Some(KeyEvent::Left)
+                }
+                k if k == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT => {
+                    Some(KeyEvent::Right)
+                }
+                k if k == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_HOME => {
+                    Some(KeyEvent::Home)
+                }
+                k if k == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_END => {
+                    Some(KeyEvent::End)
+                }
                 k if k == VK_PRIOR => Some(KeyEvent::PageUp),
                 k if k == VK_NEXT => Some(KeyEvent::PageDown),
                 _ => None,

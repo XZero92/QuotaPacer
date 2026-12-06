@@ -13,10 +13,10 @@
 #![cfg(target_os = "linux")]
 
 use crate::native_overlay::a11y::{
-    A11yControlActionCallback, A11yTreeSnapshot, ControlNodeIds, ROOT_NODE_ID,
+    A11yActionWithData, A11yControlActionCallback, A11yTreeSnapshot, ControlNodeIds, ROOT_NODE_ID,
 };
 use crate::native_overlay::layout::ControlId;
-use accesskit::{Action, Node, NodeId, Rect, Role, Toggled};
+use accesskit::{Action, ActionData, Node, NodeId, Rect, Role, Toggled};
 use glib::subclass::prelude::*;
 use glib::translate::ToGlibPtr;
 use gtk::prelude::*;
@@ -126,6 +126,10 @@ struct AtkNodeRecord {
     focused: bool,
     toggled: Option<bool>,
     expanded: Option<bool>,
+    selected: Option<bool>,
+    modal: bool,
+    value_step: f64,
+    can_set_value: bool,
     numeric_value: Option<(f64, f64, f64, CString)>,
     actions: Vec<ActionEntry>,
     control_id: Option<ControlId>,
@@ -140,7 +144,7 @@ struct AtkTreeStore {
     root_children: Vec<NodeId>,
     records: HashMap<NodeId, AtkNodeRecord>,
     handles: HashMap<NodeId, AtkNodeHandle>,
-    on_action: A11yControlActionCallback,
+    on_action: A11yActionWithData,
     control_node_ids: ControlNodeIds,
 }
 
@@ -365,7 +369,18 @@ unsafe extern "C" fn node_ref_state_set(
         let borrow = store.borrow();
         if let Some(rec) = borrow.records.get(&id) {
             atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_VISIBLE);
-            atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_SHOWING);
+            if rec.bounds_px.width() > 0.0 && rec.bounds_px.height() > 0.0 {
+                atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_SHOWING);
+            }
+            if rec.modal {
+                atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_MODAL);
+            }
+            if let Some(selected) = rec.selected {
+                atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_SELECTABLE);
+                if selected {
+                    atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_SELECTED);
+                }
+            }
             if !rec.disabled {
                 atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_ENABLED);
                 atk::ffi::atk_state_set_add_state(set, atk::ffi::ATK_STATE_SENSITIVE);
@@ -450,7 +465,7 @@ unsafe extern "C" fn action_do_action(
             })
         };
         if let Some((cb, act, ctrl)) = dispatch {
-            cb(act, ctrl);
+            cb(act, ctrl, None);
             return 1;
         }
     }
@@ -565,9 +580,53 @@ unsafe extern "C" fn value_get_range(val_obj: *mut atk::ffi::AtkValue) -> *mut a
     atk::ffi::atk_range_new(min_v, max_v, ptr::null())
 }
 
+unsafe extern "C" fn value_increment(val: *mut atk::ffi::AtkValue) -> c_double {
+    get_node_data(val as *mut atk::ffi::AtkObject)
+        .and_then(|(store, id)| Some(store.borrow().records.get(&id)?.value_step))
+        .unwrap_or(0.0)
+}
+
+unsafe fn dispatch_value(val: *mut atk::ffi::AtkValue, value: f64) -> bool {
+    let dispatch = get_node_data(val as *mut atk::ffi::AtkObject).and_then(|(store, id)| {
+        let store = store.borrow();
+        let record = store.records.get(&id)?;
+        let target = record.control_id.clone()?;
+        record
+            .can_set_value
+            .then(|| (store.on_action.clone(), target))
+    });
+    if let Some((callback, target)) = dispatch {
+        callback(
+            Action::SetValue,
+            target,
+            Some(ActionData::NumericValue(value)),
+        );
+        true
+    } else {
+        false
+    }
+}
+
+unsafe extern "C" fn value_set(val: *mut atk::ffi::AtkValue, value: c_double) {
+    dispatch_value(val, value);
+}
+
+unsafe extern "C" fn value_set_current(
+    val: *mut atk::ffi::AtkValue,
+    value: *const glib::gobject_ffi::GValue,
+) -> glib::ffi::gboolean {
+    if value.is_null() || (*value).g_type != glib::gobject_ffi::G_TYPE_DOUBLE {
+        return 0;
+    }
+    dispatch_value(val, glib::gobject_ffi::g_value_get_double(value)).into()
+}
+
 unsafe extern "C" fn value_iface_init(iface: *mut c_void, _iface_data: *mut c_void) {
     let iface = iface as *mut atk::ffi::AtkValueIface;
     (*iface).get_value_and_text = Some(value_get_value_and_text);
+    (*iface).get_increment = Some(value_increment);
+    (*iface).set_value = Some(value_set);
+    (*iface).set_current_value = Some(value_set_current);
     (*iface).get_current_value = Some(value_get_current);
     (*iface).get_minimum_value = Some(value_get_min);
     (*iface).get_maximum_value = Some(value_get_max);
@@ -639,7 +698,7 @@ unsafe extern "C" fn component_grab_focus(
                 .and_then(|rec| Some((borrow.on_action.clone(), rec.control_id.clone()?)))
         };
         if let Some((cb, ctrl)) = dispatch {
-            cb(Action::Focus, ctrl);
+            cb(Action::Focus, ctrl, None);
             return 1;
         }
     }
@@ -736,6 +795,17 @@ fn map_role(node: &Node) -> atk::ffi::AtkRole {
     match node.role() {
         Role::Window => atk::ffi::ATK_ROLE_PANEL,
         Role::Dialog => atk::ffi::ATK_ROLE_DIALOG,
+        Role::AlertDialog => atk::ffi::ATK_ROLE_ALERT,
+        Role::ComboBox => atk::ffi::ATK_ROLE_COMBO_BOX,
+        Role::ListBox => atk::ffi::ATK_ROLE_LIST_BOX,
+        Role::ListBoxOption => atk::ffi::ATK_ROLE_LIST_ITEM,
+        Role::Slider => atk::ffi::ATK_ROLE_SLIDER,
+        Role::ScrollView => atk::ffi::ATK_ROLE_SCROLL_PANE,
+        Role::ScrollBar => atk::ffi::ATK_ROLE_SCROLL_BAR,
+        Role::CheckBox => atk::ffi::ATK_ROLE_CHECK_BOX,
+        Role::Switch => atk::ffi::ATK_ROLE_TOGGLE_BUTTON,
+        Role::Heading => atk::ffi::ATK_ROLE_HEADING,
+        Role::Image => atk::ffi::ATK_ROLE_IMAGE,
         Role::Toolbar => atk::ffi::ATK_ROLE_TOOL_BAR,
         Role::Button => {
             if node.toggled().is_some() {
@@ -771,7 +841,10 @@ fn build_record(
         }
         _ => {
             let n = node.label().unwrap_or_default();
-            let d = node.value().unwrap_or_default();
+            let d = node
+                .description()
+                .or_else(|| node.value())
+                .unwrap_or_default();
             (n, d)
         }
     };
@@ -823,6 +896,10 @@ fn build_record(
         focused,
         toggled: node.toggled().map(|t| t == Toggled::True),
         expanded: node.is_expanded(),
+        selected: node.is_selected(),
+        modal: node.is_modal(),
+        value_step: node.numeric_value_step().unwrap_or(0.0),
+        can_set_value: node.supports_action(Action::SetValue) && !node.is_disabled(),
         numeric_value,
         actions,
         control_id,
@@ -840,6 +917,18 @@ impl LinuxWindowA11y {
         drawing_area: &QpDrawingArea,
         initial_title: &str,
         on_action: A11yControlActionCallback,
+    ) -> Option<Self> {
+        Self::attach_with_data(
+            drawing_area,
+            initial_title,
+            std::sync::Arc::new(move |action, control, _| on_action(action, control)),
+        )
+    }
+
+    pub fn attach_with_data(
+        drawing_area: &QpDrawingArea,
+        initial_title: &str,
+        on_action: A11yActionWithData,
     ) -> Option<Self> {
         let widget = drawing_area.upcast_ref::<gtk::Widget>();
         let accessible = widget.accessible()?;

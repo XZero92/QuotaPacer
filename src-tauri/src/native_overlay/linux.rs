@@ -1208,6 +1208,7 @@ impl NativeOverlayController {
                     KeyEvent::Down => self.scroll_by(app, 36.0),
                     KeyEvent::PageUp => self.scroll_by(app, -180.0),
                     KeyEvent::PageDown => self.scroll_by(app, 180.0),
+                    KeyEvent::Left | KeyEvent::Right | KeyEvent::Home | KeyEvent::End => {}
                 }
                 InputDispatchOutcome {
                     cursor: CursorKind::Arrow,
@@ -1360,7 +1361,7 @@ impl NativeOverlayController {
                 }
                 self.redraw();
             }
-            ControlId::PopoverLegend | ControlId::PopoverWeeklyPlan => {}
+            ControlId::PopoverLegend | ControlId::PopoverWeeklyPlan | ControlId::Settings(_) => {}
         }
     }
 }

@@ -370,6 +370,14 @@ pub fn map_gdk_key(keyval: gdk::keys::Key, state: gdk::ModifierType) -> Option<K
         Some(KeyEvent::Up)
     } else if keyval == gdk::keys::constants::Down || keyval == gdk::keys::constants::KP_Down {
         Some(KeyEvent::Down)
+    } else if keyval == gdk::keys::constants::Left || keyval == gdk::keys::constants::KP_Left {
+        Some(KeyEvent::Left)
+    } else if keyval == gdk::keys::constants::Right || keyval == gdk::keys::constants::KP_Right {
+        Some(KeyEvent::Right)
+    } else if keyval == gdk::keys::constants::Home || keyval == gdk::keys::constants::KP_Home {
+        Some(KeyEvent::Home)
+    } else if keyval == gdk::keys::constants::End || keyval == gdk::keys::constants::KP_End {
+        Some(KeyEvent::End)
     } else if keyval == gdk::keys::constants::Page_Up || keyval == gdk::keys::constants::KP_Page_Up
     {
         Some(KeyEvent::PageUp)

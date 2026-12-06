@@ -10,7 +10,9 @@ use crate::overlay_model::{
     LaneDrawerModel, LargeOverlayModel, LargeRowModel, MiddleOverlayModel, SmallActionKind,
     SmallOverlayModel,
 };
-use accesskit::{Action, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, ActionData, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
+};
 #[cfg(windows)]
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler};
 #[cfg(windows)]
@@ -31,6 +33,7 @@ pub struct A11yTreeSnapshot {
 }
 
 pub type A11yControlActionCallback = Arc<dyn Fn(Action, ControlId) + Send + Sync>;
+pub type A11yActionWithData = Arc<dyn Fn(Action, ControlId, Option<ActionData>) + Send + Sync>;
 
 #[cfg(windows)]
 struct SharedActivation {
@@ -47,7 +50,7 @@ impl ActivationHandler for SharedActivation {
 #[cfg(windows)]
 struct SharedActionHandler {
     control_map: Arc<Mutex<HashMap<NodeId, ControlId>>>,
-    on_action: A11yControlActionCallback,
+    on_action: A11yActionWithData,
 }
 
 #[cfg(windows)]
@@ -59,7 +62,7 @@ impl ActionHandler for SharedActionHandler {
             .ok()
             .and_then(|map| map.get(&request.target_node).cloned());
         if let Some(id) = ctrl {
-            (self.on_action)(request.action, id);
+            (self.on_action)(request.action, id, request.data);
         }
     }
 }
@@ -84,6 +87,22 @@ impl WindowA11y {
         width_px: f64,
         height_px: f64,
         on_action: A11yControlActionCallback,
+    ) -> Self {
+        Self::attach_with_data(
+            hwnd,
+            initial_title,
+            width_px,
+            height_px,
+            Arc::new(move |action, control, _| on_action(action, control)),
+        )
+    }
+
+    pub fn attach_with_data(
+        hwnd: isize,
+        initial_title: &str,
+        width_px: f64,
+        height_px: f64,
+        on_action: A11yActionWithData,
     ) -> Self {
         let initial = minimal_tree(initial_title, width_px, height_px);
         let latest_tree = Arc::new(Mutex::new(initial));
