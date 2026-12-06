@@ -924,7 +924,7 @@ fn build_record(
         modal: node.is_modal(),
         value_step: node.numeric_value_step().unwrap_or(0.0),
         can_set_value: node.supports_action(Action::SetValue) && !node.is_disabled(),
-        live: node.live() != Live::Off,
+        live: matches!(node.live(), Some(Live::Polite | Live::Assertive)),
         numeric_value,
         actions,
         control_id,

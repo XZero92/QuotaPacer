@@ -311,7 +311,6 @@ impl Model {
         }
         if self.pending_profile.is_some() {
             self.dismiss_modal();
-            return None;
         }
         if self.dirty() {
             if !self.confirm_close {
