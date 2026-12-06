@@ -452,6 +452,18 @@ impl SettingsWindowController {
         self.pending_section.take()
     }
 
+    fn session_generation(&self) -> Option<u64> {
+        match self.phase {
+            SettingsWindowPhase::Creating {
+                generation,
+                cancel_requested: false,
+            }
+            | SettingsWindowPhase::AwaitingReady { generation }
+            | SettingsWindowPhase::Open { generation } => Some(generation),
+            _ => None,
+        }
+    }
+
     fn on_build_finished(
         &mut self,
         generation: u64,
@@ -1122,51 +1134,82 @@ fn get_overlay_size(state: State<'_, AppState>) -> OverlaySize {
 
 fn collect_provider_discovery(state: &AppState) -> Vec<ProviderDiscoveryInfo> {
     let usage = state.usage.state();
-    ProviderId::REGISTERED
-        .into_iter()
-        .map(|provider| {
-            let saved = state.settings.provider(provider);
-            let live = usage.provider(provider);
-            let scope_info = state.usage.provider_scope_info(provider);
-            let explicit = saved.executable_path.as_deref().map(PathBuf::from);
-            let probe = state.usage.inspect_cli(provider, explicit);
-            let (detected, compatible, version, detected_path) = match probe {
-                Ok(cli) => (true, true, Some(cli.version), Some(cli.path)),
-                Err(_) => (false, false, None, None),
-            };
-            ProviderDiscoveryInfo {
-                provider,
-                initial_scan_completed: saved.initial_scan_completed,
-                detected,
-                compatible,
-                version,
-                detected_path,
-                connection: live
-                    .map(|entry| entry.connection)
-                    .unwrap_or(ConnectionState::Disabled),
-                issue_code: live.and_then(|entry| entry.issue_code),
-                error_message: live.and_then(|entry| entry.error_message.clone()),
-                available_scopes: scope_info.available_scopes,
-                has_base_windows: scope_info.has_base_windows,
-            }
-        })
-        .collect()
+    std::thread::scope(|scope| {
+        let probes = ProviderId::REGISTERED.map(|provider| {
+            let usage = &usage;
+            scope.spawn(move || {
+                let saved = state.settings.provider(provider);
+                let live = usage.provider(provider);
+                let scope_info = state.usage.provider_scope_info(provider);
+                let explicit = saved.executable_path.as_deref().map(PathBuf::from);
+                let probe = state.usage.inspect_cli(provider, explicit);
+                let (detected, compatible, version, detected_path) = match probe {
+                    Ok(cli) => (true, true, Some(cli.version), Some(cli.path)),
+                    Err(_) => (false, false, None, None),
+                };
+                ProviderDiscoveryInfo {
+                    provider,
+                    initial_scan_completed: saved.initial_scan_completed,
+                    detected,
+                    compatible,
+                    version,
+                    detected_path,
+                    connection: live
+                        .map(|entry| entry.connection)
+                        .unwrap_or(ConnectionState::Disabled),
+                    issue_code: live.and_then(|entry| entry.issue_code),
+                    error_message: live.and_then(|entry| entry.error_message.clone()),
+                    available_scopes: scope_info.available_scopes,
+                    has_base_windows: scope_info.has_base_windows,
+                }
+            })
+        });
+        probes
+            .into_iter()
+            .map(|probe| probe.join().expect("provider discovery worker panicked"))
+            .collect()
+    })
 }
 
 #[tauri::command]
-fn begin_settings_session(
+async fn begin_settings_session(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SettingsSession, String> {
+    const CLOSED: &str = "설정 창이 닫혔습니다.";
+    let generation = state
+        .settings_window
+        .lock()
+        .ok()
+        .and_then(|controller| controller.session_generation())
+        .ok_or_else(|| CLOSED.to_string())?;
+    // CLI discovery launches subprocesses. Keep the UI thread responsive and
+    // allow independent provider probes to run concurrently.
+    let probe_app = app.clone();
+    let provider_discovery = tauri::async_runtime::spawn_blocking(move || {
+        collect_provider_discovery(&probe_app.state::<AppState>())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     let settings = state.settings.editable_settings();
     let launch_at_login = launch_at_login_state(&app)?;
-    let provider_discovery = collect_provider_discovery(&state);
     let persisted_appearance = OverlayAppearance::from(state.settings.overlay_appearance());
-    let (session_id, reverted) = state
-        .appearance_preview
-        .lock()
-        .map_err(|_| "오버레이 미리보기 상태를 잠글 수 없습니다.".to_string())?
-        .begin(persisted_appearance);
+    let (session_id, reverted) = {
+        let controller = state
+            .settings_window
+            .lock()
+            .map_err(|_| CLOSED.to_string())?;
+        if controller.session_generation() != Some(generation)
+            || state.exiting.load(Ordering::SeqCst)
+        {
+            return Err(CLOSED.to_string());
+        }
+        state
+            .appearance_preview
+            .lock()
+            .map_err(|_| "오버레이 미리보기 상태를 잠글 수 없습니다.".to_string())?
+            .begin(persisted_appearance)
+    };
     if let Some(update) = reverted {
         emit_appearance_update(&app, update);
     }
@@ -3244,6 +3287,24 @@ mod tests {
             controller.on_destroyed(2, false),
             SettingsDestroyedAction::Create { generation: 3 }
         );
+    }
+
+    #[test]
+    fn settings_session_generation_rejects_work_from_a_closed_window() {
+        let mut controller = SettingsWindowController::default();
+        assert_eq!(controller.session_generation(), None);
+
+        controller.request_open(None, false);
+        assert_eq!(controller.session_generation(), Some(1));
+        controller.on_build_finished(1, true, false);
+        controller.on_ready(false);
+        assert_eq!(controller.session_generation(), Some(1));
+
+        controller.request_close();
+        assert_eq!(controller.session_generation(), None);
+        controller.request_open(None, false);
+        controller.on_destroyed(1, false);
+        assert_eq!(controller.session_generation(), Some(2));
     }
 
     #[test]
