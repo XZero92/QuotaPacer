@@ -1,19 +1,22 @@
 //! Windows native overlay controller (`tauri::Window` without WebView2).
 //!
 //! Owns the webview-less main overlay window, its Win32 `LayeredPresenter`, `OverlayPainter`,
-//! `OverlayHitMap`, `NativeTooltip`, and `WindowA11y`. All Win32 and Tauri window calls execute
-//! on the main UI thread and never hold locks across synchronous Win32 window calls.
+//! `OverlayHitMap`, `NativeTooltip`, `NativeLanePopover`, and `WindowA11y`. All Win32 and Tauri
+//! window calls execute on the main UI thread and never hold locks across synchronous Win32 calls.
 
 #![cfg(windows)]
 
 pub mod a11y;
 pub mod layout;
 pub mod painter;
+pub mod popover;
 pub mod tooltip;
 pub mod win_layered;
 
+use crate::lane_popover::{LaneAnchor, PopoverSide};
 use crate::overlay_model::{
-    build_large_overlay, build_middle_overlay, build_small_overlay, ClockContext, ProviderUiContext,
+    build_lane_drawer, build_large_overlay, build_middle_overlay, build_small_overlay,
+    ClockContext, ProviderUiContext,
 };
 use crate::pace::PaceViewState;
 use crate::settings::{Language, OverlaySize, SettingsStore, StoredPosition};
@@ -22,9 +25,11 @@ use crate::{
     anchored_position, overlay_dimensions, should_hide_main_window, should_persist_window_position,
     top_anchored_position, AppState, OverlayAppearanceUpdate, OverlayMenus,
 };
-use a11y::WindowA11y;
+use a11y::{build_large_a11y_tree, build_middle_a11y_tree, build_small_a11y_tree, WindowA11y};
+use accesskit::Action;
 use layout::{ControlId, LogicalRect, OverlayHitMap};
 use painter::{OverlayPainter, PaintInteraction};
+use popover::NativeLanePopover;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -63,7 +68,7 @@ pub struct NativeOverlayController {
     painter: Mutex<OverlayPainter>,
     presenter: Mutex<LayeredPresenter>,
     tooltip: Mutex<NativeTooltip>,
-    #[allow(dead_code)]
+    popover: NativeLanePopover,
     a11y: Mutex<Option<WindowA11y>>,
 }
 
@@ -110,12 +115,20 @@ impl NativeOverlayController {
         let phys_h = (logical_height * scale).round().max(1.0) as i32;
 
         // Attach AccessKit BEFORE showing the window (required by accesskit_windows).
+        let app_for_a11y = app.clone();
         let a11y_adapter = WindowA11y::attach(
             hwnd,
             "QuotaPacer",
             f64::from(phys_w),
             f64::from(phys_h),
-            Arc::new(|_req| {}),
+            Arc::new(move |action, ctrl_id| {
+                let app_inner = app_for_a11y.clone();
+                let _ = app_for_a11y.run_on_main_thread(move || {
+                    if let Some(ctrl) = app_inner.try_state::<Arc<NativeOverlayController>>() {
+                        ctrl.handle_a11y_action(&app_inner, action, ctrl_id);
+                    }
+                });
+            }),
         );
 
         let resource_dir = app.path().resource_dir().ok();
@@ -143,6 +156,7 @@ impl NativeOverlayController {
             painter: Mutex::new(painter),
             presenter: Mutex::new(presenter),
             tooltip: Mutex::new(NativeTooltip::new()),
+            popover: NativeLanePopover::new(),
             a11y: Mutex::new(Some(a11y_adapter)),
         });
 
@@ -163,6 +177,7 @@ impl NativeOverlayController {
                 if !should_exit {
                     api.prevent_close();
                     ctrl_for_ev.hide_tooltip();
+                    ctrl_for_ev.close_popover(true);
                     let _ = win_for_ev.hide();
                 }
             }
@@ -176,8 +191,11 @@ impl NativeOverlayController {
                         .set_window_position(StoredPosition { x: pos.x, y: pos.y });
                 }
             }
-            WindowEvent::Focused(false) => {
-                ctrl_for_ev.hide_tooltip();
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    ctrl_for_ev.hide_tooltip();
+                }
+                ctrl_for_ev.on_popover_focus_changed(&app_for_ev, PopoverSide::Main, *focused);
             }
             _ => {}
         });
@@ -243,7 +261,7 @@ impl NativeOverlayController {
                 guard.ui_ctx.clone(),
                 guard.interaction.clone(),
                 guard.logical_height,
-                guard.scale as f32,
+                guard.scale,
                 guard.opacity_pct,
             )
         };
@@ -251,16 +269,31 @@ impl NativeOverlayController {
         let clock = ClockContext::local_now();
         let mut hit_map = OverlayHitMap::default();
         let group_alpha = opacity_to_alpha(opacity_pct);
+        let scale_f32 = scale as f32;
 
         let mut painter = self.painter.lock().unwrap();
-        let pixmap = match size {
+        let (pixmap, a11y_snap) = match size {
             OverlaySize::Small => {
                 let model = build_small_overlay(&usage, &pace, &ui_ctx, clock, language);
-                painter.render_small(&model, &interaction, scale, &mut hit_map)
+                let pm = painter.render_small(&model, &interaction, scale_f32, &mut hit_map);
+                let snap = build_small_a11y_tree(
+                    &model,
+                    &hit_map,
+                    interaction.focused_control.as_ref(),
+                    scale,
+                );
+                (pm, snap)
             }
             OverlaySize::Middle => {
                 let model = build_middle_overlay(&usage, &pace, &ui_ctx, clock, language);
-                painter.render_middle(&model, &interaction, scale, &mut hit_map)
+                let pm = painter.render_middle(&model, &interaction, scale_f32, &mut hit_map);
+                let snap = build_middle_a11y_tree(
+                    &model,
+                    &hit_map,
+                    interaction.focused_control.as_ref(),
+                    scale,
+                );
+                (pm, snap)
             }
             OverlaySize::Large => {
                 let model = build_large_overlay(
@@ -271,11 +304,32 @@ impl NativeOverlayController {
                     clock,
                     language,
                 );
-                painter.render_large(&model, logical_height, &interaction, scale, &mut hit_map)
+                let pm = painter.render_large(
+                    &model,
+                    logical_height,
+                    &interaction,
+                    scale_f32,
+                    &mut hit_map,
+                );
+                let snap = build_large_a11y_tree(
+                    &model,
+                    logical_height,
+                    &hit_map,
+                    interaction.focused_control.as_ref(),
+                    interaction.peek_window_id.as_deref(),
+                    scale,
+                );
+                (pm, snap)
             }
         };
         let _ = self.presenter.lock().unwrap().present(pixmap, group_alpha);
         drop(painter);
+
+        if let Ok(mut a11y_guard) = self.a11y.lock() {
+            if let Some(ref mut adapter) = *a11y_guard {
+                adapter.update(a11y_snap);
+            }
+        }
 
         let clamped_scroll = interaction.scroll_y.clamp(0.0, hit_map.max_scroll_y);
         if let Ok(mut guard) = self.state.lock() {
@@ -322,17 +376,24 @@ impl NativeOverlayController {
             self.resize_for_layout(size, anchor_top);
         }
         self.redraw();
+        if self.popover.open_window_id().is_some() {
+            self.sync_popover(app);
+        }
     }
 
-    pub fn on_pace_changed(&self, pace: PaceViewState) {
+    pub fn on_pace_changed(&self, app: &AppHandle, pace: PaceViewState) {
         if let Ok(mut guard) = self.state.lock() {
             guard.pace = pace;
         }
         self.redraw();
+        if self.popover.open_window_id().is_some() {
+            self.sync_popover(app);
+        }
     }
 
     pub fn on_size_changed(&self, size: OverlaySize) {
         self.hide_tooltip();
+        self.close_popover(true);
         if let Ok(mut guard) = self.state.lock() {
             guard.size = size;
             guard.interaction.scroll_y = 0.0;
@@ -346,6 +407,7 @@ impl NativeOverlayController {
 
     pub fn on_display_providers_changed(&self, saved: Vec<ProviderId>) {
         self.hide_tooltip();
+        self.close_popover(true);
         if let Ok(mut guard) = self.state.lock() {
             guard.saved_display_providers = saved;
             guard.interaction.peek_window_id = None;
@@ -353,12 +415,15 @@ impl NativeOverlayController {
         self.redraw();
     }
 
-    pub fn on_language_changed(&self, language: Language) {
+    pub fn on_language_changed(&self, app: &AppHandle, language: Language) {
         self.hide_tooltip();
         if let Ok(mut guard) = self.state.lock() {
             guard.language = language;
         }
         self.redraw();
+        if self.popover.open_window_id().is_some() {
+            self.sync_popover(app);
+        }
     }
 
     pub fn on_settings_saved(&self, settings: &SettingsStore) {
@@ -393,6 +458,7 @@ impl NativeOverlayController {
 
     pub fn hide(&self) {
         self.hide_tooltip();
+        self.close_popover(true);
         let _ = self.window.hide();
     }
 
@@ -403,6 +469,140 @@ impl NativeOverlayController {
             self.hide();
         } else {
             self.show_and_reveal(settings);
+        }
+    }
+
+    pub fn close_popover(&self, clear_peek: bool) {
+        let was_open = self.popover.close();
+        if clear_peek {
+            let cleared = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|mut g| g.interaction.peek_window_id.take())
+                .is_some();
+            if was_open || cleared {
+                self.redraw();
+            }
+        }
+    }
+
+    pub fn on_popover_focus_changed(&self, app: &AppHandle, side: PopoverSide, focused: bool) {
+        self.popover.on_focus_changed(app, side, focused);
+    }
+
+    pub fn dismiss_popover_if_unfocused(&self, generation: u64) {
+        if self.popover.should_dismiss(generation) {
+            self.close_popover(true);
+        }
+    }
+
+    pub fn handle_popover_input(&self, app: &AppHandle, event: WindowInputEvent) -> CursorKind {
+        let (cursor, should_close) = self.popover.handle_input(app, event, &self.painter);
+        if should_close {
+            self.close_popover(true);
+        }
+        cursor
+    }
+
+    pub fn handle_popover_a11y_action(&self, app: &AppHandle, action: Action, id: ControlId) {
+        let should_close = self
+            .popover
+            .handle_a11y_action(app, action, id, &self.painter);
+        if should_close {
+            self.close_popover(true);
+        }
+    }
+
+    fn sync_popover(&self, app: &AppHandle) {
+        if !self.window.is_visible().unwrap_or(false) {
+            self.close_popover(true);
+            return;
+        }
+        let (peek_id, size, usage, pace, language, scale, logical_h, anchor_opt) = {
+            let guard = self.state.lock().unwrap();
+            let peek = guard.interaction.peek_window_id.clone();
+            let anchor = peek
+                .as_ref()
+                .and_then(|wid| guard.hit_map.lane_anchors.get(wid).copied());
+            (
+                peek,
+                guard.size,
+                guard.usage.clone(),
+                guard.pace.clone(),
+                guard.language,
+                guard.scale,
+                guard.logical_height,
+                anchor,
+            )
+        };
+
+        let (Some(window_id), OverlaySize::Large) = (peek_id, size) else {
+            self.popover.close();
+            return;
+        };
+
+        let Some((top, bottom)) = anchor_opt else {
+            self.close_popover(true);
+            return;
+        };
+        if bottom <= 42.0 || top >= logical_h - 2.0 {
+            self.close_popover(true);
+            return;
+        }
+
+        let clock = ClockContext::local_now();
+        let Some(drawer) = build_lane_drawer(&usage, &pace, &window_id, clock, language) else {
+            self.close_popover(true);
+            return;
+        };
+
+        let (ox, oy, _, _) = get_window_rect(self.hwnd);
+        let Some(monitor) = self.window.current_monitor().ok().flatten() else {
+            return;
+        };
+        let work = monitor.work_area();
+        let _ = self.popover.show_or_update(
+            app,
+            self.hwnd,
+            PhysicalPosition::new(ox, oy),
+            scale,
+            LaneAnchor { top, bottom },
+            work.position,
+            work.size,
+            drawer,
+            &self.painter,
+        );
+    }
+
+    fn handle_a11y_action(&self, app: &AppHandle, action: Action, id: ControlId) {
+        match action {
+            Action::Focus => {
+                let changed = {
+                    let mut guard = self.state.lock().unwrap();
+                    let c = guard.interaction.focused_control.as_ref() != Some(&id);
+                    guard.interaction.focused_control = Some(id);
+                    c
+                };
+                if changed {
+                    self.redraw();
+                }
+            }
+            Action::Click => {
+                let target = {
+                    let guard = self.state.lock().unwrap();
+                    guard
+                        .hit_map
+                        .controls
+                        .iter()
+                        .find(|c| c.id == id && c.enabled)
+                        .map(|c| c.rect)
+                };
+                if let Some(rect) = target {
+                    self.activate_control(app, id, Some(rect));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -546,7 +746,7 @@ impl NativeOverlayController {
         set_window_pos_rect(self.hwnd, nx, ny, new_w as i32, new_h as i32);
     }
 
-    fn scroll_by(&self, delta_y: f32) {
+    fn scroll_by(&self, app: &AppHandle, delta_y: f32) {
         let changed = {
             let mut guard = self.state.lock().unwrap();
             if guard.size != OverlaySize::Large || guard.hit_map.max_scroll_y <= 0.0 {
@@ -562,6 +762,9 @@ impl NativeOverlayController {
         if changed {
             self.hide_tooltip();
             self.redraw();
+            if self.popover.open_window_id().is_some() {
+                self.sync_popover(app);
+            }
         }
     }
 
@@ -640,6 +843,7 @@ impl NativeOverlayController {
                     }
                 } else {
                     if clear_peek {
+                        self.popover.close();
                         self.redraw();
                     }
                     // Non-interactive surface -> OS native window drag.
@@ -659,6 +863,7 @@ impl NativeOverlayController {
             }
             WindowInputEvent::RightUp { .. } => {
                 self.hide_tooltip();
+                self.close_popover(true);
                 if let Some(menus) = app.try_state::<OverlayMenus>() {
                     let _ = self.window.popup_menu(&menus.context);
                 }
@@ -666,7 +871,7 @@ impl NativeOverlayController {
             }
             WindowInputEvent::Wheel { delta } => {
                 let step = -(f32::from(delta) / 120.0) * 36.0;
-                self.scroll_by(step);
+                self.scroll_by(app, step);
                 CursorKind::Arrow
             }
             WindowInputEvent::Key(key) => {
@@ -705,26 +910,28 @@ impl NativeOverlayController {
                     }
                     KeyEvent::ContextMenu => {
                         self.hide_tooltip();
+                        self.close_popover(true);
                         if let Some(menus) = app.try_state::<OverlayMenus>() {
                             let _ = self.window.popup_menu(&menus.context);
                         }
                     }
                     KeyEvent::Escape => {
                         self.hide_tooltip();
+                        let was_pop = self.popover.close();
                         let changed = {
                             let mut guard = self.state.lock().unwrap();
                             let a = guard.interaction.peek_window_id.take().is_some();
                             let b = guard.interaction.focused_control.take().is_some();
-                            a || b
+                            a || b || was_pop
                         };
                         if changed {
                             self.redraw();
                         }
                     }
-                    KeyEvent::Up => self.scroll_by(-36.0),
-                    KeyEvent::Down => self.scroll_by(36.0),
-                    KeyEvent::PageUp => self.scroll_by(-180.0),
-                    KeyEvent::PageDown => self.scroll_by(180.0),
+                    KeyEvent::Up => self.scroll_by(app, -36.0),
+                    KeyEvent::Down => self.scroll_by(app, 36.0),
+                    KeyEvent::PageUp => self.scroll_by(app, -180.0),
+                    KeyEvent::PageDown => self.scroll_by(app, 180.0),
                 }
                 CursorKind::Arrow
             }
@@ -738,6 +945,7 @@ impl NativeOverlayController {
             }
             WindowInputEvent::DpiChanged { dpi, x, y } => {
                 self.hide_tooltip();
+                self.close_popover(true);
                 let new_scale = f64::from(dpi) / 96.0;
                 let (phys_w, phys_h) = {
                     let mut guard = self.state.lock().unwrap();
@@ -761,6 +969,7 @@ impl NativeOverlayController {
     fn activate_control(&self, app: &AppHandle, id: ControlId, rect: Option<LogicalRect>) {
         match id {
             ControlId::MoreMenu => {
+                self.close_popover(true);
                 if let Some(menus) = app.try_state::<OverlayMenus>() {
                     if let Some(r) = rect {
                         let _ = self.window.popup_menu_at(
@@ -773,6 +982,7 @@ impl NativeOverlayController {
                 }
             }
             ControlId::OpenSettings => {
+                self.close_popover(true);
                 crate::show_settings_window(app, None);
             }
             ControlId::ProviderChip(provider) => {
@@ -784,15 +994,22 @@ impl NativeOverlayController {
                     crate::apply_display_provider_toggle(app, provider, !currently_active, true);
             }
             ControlId::PeekToggle(window_id) => {
-                {
+                let opened = {
                     let mut guard = self.state.lock().unwrap();
                     if guard.interaction.peek_window_id.as_deref() == Some(window_id.as_str()) {
                         guard.interaction.peek_window_id = None;
+                        false
                     } else {
                         guard.interaction.peek_window_id = Some(window_id);
+                        true
                     }
-                }
+                };
                 self.redraw();
+                if opened {
+                    self.sync_popover(app);
+                } else {
+                    self.popover.close();
+                }
             }
             ControlId::ConsentGrant(provider) => {
                 let language = {
@@ -1036,7 +1253,8 @@ pub fn notify_pace_changed(app: &AppHandle, pace: PaceViewState) {
         return;
     };
     let ctrl = Arc::clone(&ctrl);
-    let _ = app.run_on_main_thread(move || ctrl.on_pace_changed(pace));
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || ctrl.on_pace_changed(&app_clone, pace));
 }
 
 pub fn notify_size_changed(app: &AppHandle, size: OverlaySize) {
@@ -1060,7 +1278,8 @@ pub fn notify_language_changed(app: &AppHandle, language: Language) {
         return;
     };
     let ctrl = Arc::clone(&ctrl);
-    let _ = app.run_on_main_thread(move || ctrl.on_language_changed(language));
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || ctrl.on_language_changed(&app_clone, language));
 }
 
 pub fn notify_appearance_update(app: &AppHandle, update: OverlayAppearanceUpdate) {
@@ -1078,6 +1297,14 @@ pub fn notify_settings_saved(app: &AppHandle, settings: &SettingsStore) {
     let ctrl = Arc::clone(&ctrl);
     let settings = settings.clone();
     let _ = app.run_on_main_thread(move || ctrl.on_settings_saved(&settings));
+}
+
+pub fn close_popover(app: &AppHandle, clear_peek: bool) {
+    let Some(ctrl) = app.try_state::<Arc<NativeOverlayController>>() else {
+        return;
+    };
+    let ctrl = Arc::clone(&ctrl);
+    let _ = app.run_on_main_thread(move || ctrl.close_popover(clear_peek));
 }
 
 pub fn show_main(app: &AppHandle) {

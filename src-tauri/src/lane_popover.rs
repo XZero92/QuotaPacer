@@ -344,6 +344,8 @@ pub fn ready(app: &AppHandle, request_id: u64, height: f64) -> Result<(), String
 /// Hides the popover. `notify_main` tells the overlay to clear its open lane
 /// (not needed when the overlay itself asked).
 pub fn close(app: &AppHandle, notify_main: bool) {
+    #[cfg(windows)]
+    crate::native_overlay::close_popover(app, notify_main);
     let was_open = with_state(app, |state| state.close()).unwrap_or(false);
     if let Some(window) = app.get_webview_window(LANE_POPOVER_LABEL) {
         let _ = window.hide();

@@ -10,11 +10,12 @@
 use crate::native_overlay::layout::{ControlId, InteractiveRegion, LogicalRect, OverlayHitMap};
 use crate::native_overlay::win_layered::CursorKind;
 use crate::overlay_model::{
-    ExtraUsageChipModel, LargeOverlayModel, LargeRowModel, MetaTone, MiddleOverlayModel,
-    PaceGaugeModel, PlanColorStage, ProviderMetaModel, SmallActionKind, SmallCellTone,
-    SmallOverlayModel, UsageTone, Verdict, VerdictGlyph, VerdictTone, WeeklyChipModel,
-    WeeklyChipState,
+    ExtraUsageChipModel, LaneDrawerModel, LargeOverlayModel, LargeRowModel, MetaTone,
+    MiddleOverlayModel, PaceGaugeModel, PlanColorStage, ProviderMetaModel, SmallActionKind,
+    SmallCellTone, SmallOverlayModel, StatTone, UsageTone, Verdict, VerdictGlyph, VerdictTone,
+    WeeklyChipModel, WeeklyChipState,
 };
+use crate::pace::ForecastConfidence;
 use crate::usage::{ConnectionState, ExtraUsageStatus, LargeRowKind, ProviderId};
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
@@ -54,6 +55,13 @@ const CODEX_ICON_PATH: &str = "M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 
 const CLAUDE_ICON_PATH: &str = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z";
 
 const ANTIGRAVITY_ICON_PATH: &str = "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
+
+#[derive(Clone, Debug, Default)]
+pub struct PopoverInteraction {
+    pub hovered_control: Option<ControlId>,
+    pub focused_control: Option<ControlId>,
+    pub legend_open: bool,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct PaintInteraction {
@@ -1565,6 +1573,976 @@ impl OverlayPainter {
         (pixmap, lw, lh)
     }
 
+    /// Renders the native lane popover (`LaneDrawer`) at exact width `344px` and one of the
+    /// four fixed heights (`174 / 226 / 270 / 322`), populating `hit_map` with footer controls.
+    pub fn render_lane_drawer(
+        &mut self,
+        model: &LaneDrawerModel,
+        interaction: &PopoverInteraction,
+        scale: f32,
+        hit_map: &mut OverlayHitMap,
+    ) -> Pixmap {
+        hit_map.clear();
+        let lw = 344.0f32;
+        let lh = model.height as f32;
+        let pw = (lw * scale).round().max(1.0) as u32;
+        let ph = (lh * scale).round().max(1.0) as u32;
+        let mut pixmap = Pixmap::new(pw, ph).expect("popover pixmap");
+        let ts = Transform::from_scale(scale, scale);
+
+        // Outer shell: --surface-2 + top 48px 3% sheen + 1px --hairline-strong border + radius 8px
+        let outer = rounded_rect_path(0.5, 0.5, lw - 1.0, lh - 1.0, 8.0);
+        let mut bg = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        bg.set_color_rgba8(SURFACE_2[0], SURFACE_2[1], SURFACE_2[2], SURFACE_2[3]);
+        pixmap.fill_path(&outer, &bg, FillRule::Winding, ts, None);
+
+        if let Some(sheen_grad) = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(0.0, 48.0),
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 8)),
+                GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 0)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let mut sp = Paint {
+                shader: sheen_grad,
+                anti_alias: true,
+                ..Default::default()
+            };
+            pixmap.fill_path(&outer, &sp, FillRule::Winding, ts, None);
+            let _ = &mut sp;
+        }
+
+        // Inset top 1px highlight (box-shadow: inset 0 1px rgb(255 255 255 / 5%))
+        self.fill_rect_rgba(
+            &mut pixmap,
+            8.0,
+            1.0,
+            lw - 16.0,
+            1.0,
+            [255, 255, 255, 13],
+            ts,
+        );
+
+        let mut border = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        border.set_color_rgba8(
+            HAIRLINE_STRONG[0],
+            HAIRLINE_STRONG[1],
+            HAIRLINE_STRONG[2],
+            HAIRLINE_STRONG[3],
+        );
+        pixmap.stroke_path(
+            &outer,
+            &border,
+            &Stroke {
+                width: 1.0,
+                ..Default::default()
+            },
+            ts,
+            None,
+        );
+
+        let x0 = 11.0f32; // 1px border + 10px padding
+        let cw = lw - 22.0; // 322px inner width
+        let mut y = 10.0f32; // 1px border + 9px padding
+
+        // ------------------------------------------------------------------
+        // S · Three evidence tiles (66px)
+        // ------------------------------------------------------------------
+        let stats_path = rounded_rect_path(x0, y, cw, 66.0, 8.0);
+        let mut stats_bg = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        stats_bg.set_color_rgba8(255, 255, 255, 8);
+        pixmap.fill_path(&stats_path, &stats_bg, FillRule::Winding, ts, None);
+
+        let col_x0 = x0 + 2.0;
+        let col_w = (cw - 4.0) / 3.0;
+        for (i, stat) in model.stats.iter().enumerate() {
+            let cx = col_x0 + i as f32 * col_w;
+            if i > 0 {
+                self.fill_rect_rgba(&mut pixmap, cx, y + 4.0, 1.0, 58.0, HAIRLINE, ts);
+            }
+            let text_x = cx + 7.0;
+            let text_w = (col_w - 14.0).max(16.0);
+            let has_detail = stat.detail.as_deref().is_some_and(|d| !d.is_empty());
+            let block_h = if has_detail { 49.0 } else { 34.0 };
+            let sy = y + (66.0 - block_h) * 0.5;
+
+            self.draw_text_clipped(
+                &mut pixmap,
+                &stat.label,
+                text_x,
+                sy,
+                10.5,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                text_w,
+                scale,
+            );
+
+            let val_col = match stat.tone {
+                StatTone::Ok => SAFE,
+                StatTone::Warn => WARN,
+                StatTone::Danger => DANGER,
+                StatTone::Muted => TEXT_3,
+                StatTone::Neutral => TEXT_1,
+            };
+            self.draw_text_clipped(
+                &mut pixmap,
+                &stat.value,
+                text_x,
+                sy + 15.5,
+                14.0,
+                Weight::BOLD,
+                val_col,
+                text_w,
+                scale,
+            );
+
+            if let Some(ref detail) = stat.detail {
+                if !detail.is_empty() {
+                    self.draw_text_clipped(
+                        &mut pixmap,
+                        detail,
+                        text_x,
+                        sy + 35.5,
+                        10.5,
+                        Weight::SEMIBOLD,
+                        TEXT_2,
+                        text_w,
+                        scale,
+                    );
+                }
+            }
+        }
+        y += 66.0 + 8.0;
+
+        // ------------------------------------------------------------------
+        // A · Weekly allocation (66px, long windows only)
+        // ------------------------------------------------------------------
+        if let Some(ref alloc) = model.allocation {
+            let verdict_col = match alloc.stage {
+                PlanColorStage::Reserve => SAFE,
+                PlanColorStage::Near | PlanColorStage::Borrow1 => BORROW_1,
+                PlanColorStage::Borrow2 => BORROW_2,
+                PlanColorStage::Borrow3 => BORROW_3,
+            };
+            let range_w = alloc
+                .current_range
+                .as_deref()
+                .map(|r| self.measure_text_width(r, 11.0, Weight::SEMIBOLD, scale))
+                .unwrap_or(0.0);
+            let sum_max = if range_w > 0.0 {
+                (cw - range_w - 8.0).max(40.0)
+            } else {
+                cw
+            };
+            self.draw_text_clipped(
+                &mut pixmap,
+                &alloc.summary,
+                x0,
+                y + 0.5,
+                11.0,
+                Weight::BOLD,
+                verdict_col,
+                sum_max,
+                scale,
+            );
+            if let Some(ref range) = alloc.current_range {
+                self.draw_text(
+                    &mut pixmap,
+                    range,
+                    x0 + cw - range_w,
+                    y + 0.5,
+                    11.0,
+                    Weight::SEMIBOLD,
+                    TEXT_3,
+                    scale,
+                );
+            }
+
+            // Days row (y + 20, height 24px)
+            let days_y = y + 20.0;
+            let mut dx = x0;
+            for day in &alloc.days {
+                let sw = (day.allocation_percent as f32 / 100.0) * cw;
+                let col = if day.is_current { TEXT_1 } else { TEXT_3 };
+                let pct_col = [col[0], col[1], col[2], ((col[3] as f32) * 0.85) as u8];
+                if sw >= 18.0 {
+                    let wd_w = self.measure_text_width(&day.weekday, 10.5, Weight::SEMIBOLD, scale);
+                    self.draw_text(
+                        &mut pixmap,
+                        &day.weekday,
+                        dx + (sw - wd_w) * 0.5,
+                        days_y,
+                        10.5,
+                        Weight::SEMIBOLD,
+                        col,
+                        scale,
+                    );
+                    let pct_str = format!("{}%", day.rounded_percent);
+                    let pw_txt = self.measure_text_width(&pct_str, 9.5, Weight::SEMIBOLD, scale);
+                    self.draw_text(
+                        &mut pixmap,
+                        &pct_str,
+                        dx + (sw - pw_txt) * 0.5,
+                        days_y + 12.5,
+                        9.5,
+                        Weight::SEMIBOLD,
+                        pct_col,
+                        scale,
+                    );
+                }
+                dx += sw;
+            }
+
+            // Allocation track (y + 49, height 14px, radius 5px)
+            let ty = y + 49.0;
+            let th = 14.0f32;
+            let track_path = rounded_rect_path(x0, ty, cw, th, 5.0);
+            let mut tp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            tp.set_color_rgba8(TRACK[0], TRACK[1], TRACK[2], 255);
+            pixmap.fill_path(&track_path, &tp, FillRule::Winding, ts, None);
+
+            // Clip inner fills to rounded track
+            let mut seg_x = x0;
+            for day in &alloc.days {
+                let sw = (day.allocation_percent as f32 / 100.0) * cw;
+                if day.is_current {
+                    self.fill_rect_rgba(&mut pixmap, seg_x, ty, sw, th, [255, 255, 255, 20], ts);
+                } else if day.is_past {
+                    self.fill_rect_rgba(&mut pixmap, seg_x, ty, sw, th, [255, 255, 255, 8], ts);
+                }
+                seg_x += sw;
+            }
+
+            // Used bar up to min(used, planned)
+            let base_pct = (alloc.used_percent.min(alloc.planned_percent)).clamp(0.0, 100.0) as f32;
+            if base_pct > 0.0 {
+                let bw = (base_pct / 100.0) * cw;
+                let bp = rounded_rect_path(x0, ty + 3.0, bw.max(2.0), th - 6.0, 3.0);
+                let mut up = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                up.set_color_rgba8(TEXT_2[0], TEXT_2[1], TEXT_2[2], 191);
+                pixmap.fill_path(&bp, &up, FillRule::Winding, ts, None);
+            }
+
+            // Overrun borrow pieces
+            for piece in &alloc.overrun_pieces {
+                let ox = x0 + (piece.left.clamp(0.0, 100.0) as f32 / 100.0) * cw;
+                let ow = (piece.width.max(0.0) as f32 / 100.0) * cw;
+                if ow > 0.3 {
+                    let col = borrow_stage_color(piece.stage);
+                    self.fill_rect_rgba(&mut pixmap, ox, ty + 3.0, ow, th - 6.0, col, ts);
+                }
+            }
+
+            // Day segment boundaries
+            let mut bx = x0;
+            for (idx, day) in alloc.days.iter().enumerate() {
+                bx += (day.allocation_percent as f32 / 100.0) * cw;
+                if idx + 1 < alloc.days.len() {
+                    self.fill_rect_rgba(&mut pixmap, bx, ty, 1.0, th, [18, 20, 25, 230], ts);
+                }
+            }
+
+            // Plan tick (extends 3px above and below track)
+            let px = x0 + (alloc.planned_percent.clamp(0.0, 100.0) as f32 / 100.0) * cw;
+            let halo = rounded_rect_path(px - 2.0, ty - 4.0, 4.0, th + 8.0, 2.0);
+            let mut hp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            hp.set_color_rgba8(18, 20, 25, 217);
+            pixmap.fill_path(&halo, &hp, FillRule::Winding, ts, None);
+
+            let tick = rounded_rect_path(px - 1.0, ty - 3.0, 2.0, th + 6.0, 1.0);
+            let mut kp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            kp.set_color_rgba8(PLAN[0], PLAN[1], PLAN[2], 255);
+            pixmap.fill_path(&tick, &kp, FillRule::Winding, ts, None);
+
+            y += 66.0 + 8.0;
+        } else if let Some(ref pend) = model.allocation_pending {
+            self.draw_text_clipped(
+                &mut pixmap,
+                &pend.heading,
+                x0,
+                y + 0.5,
+                11.0,
+                Weight::BOLD,
+                TEXT_2,
+                cw,
+                scale,
+            );
+            let box_p = rounded_rect_path(x0, y + 21.0, cw, 45.0, 6.0);
+            let mut bp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bp.set_color_rgba8(255, 255, 255, 6);
+            pixmap.fill_path(&box_p, &bp, FillRule::Winding, ts, None);
+            let mw = self.measure_text_width(&pend.message, 11.0, Weight::SEMIBOLD, scale);
+            self.draw_text(
+                &mut pixmap,
+                &pend.message,
+                x0 + (cw - mw) * 0.5,
+                y + 37.5,
+                11.0,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                scale,
+            );
+            y += 66.0 + 8.0;
+        }
+
+        // ------------------------------------------------------------------
+        // R · Pace line (18px) / B · Basis + Pace (40px)
+        // ------------------------------------------------------------------
+        if let (Some(ref bkey), Some(ref bval)) = (&model.basis.basis_key, &model.basis.basis_value)
+        {
+            let mut bx = x0;
+            let pill_w = model
+                .basis
+                .confidence_label
+                .as_deref()
+                .map(|lbl| (self.measure_text_width(lbl, 10.0, Weight::BOLD, scale) + 14.0).ceil())
+                .unwrap_or(0.0);
+            let max_left = if pill_w > 0.0 { cw - pill_w - 6.0 } else { cw };
+            let kw = self.draw_text_clipped(
+                &mut pixmap,
+                bkey,
+                bx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                max_left,
+                scale,
+            );
+            bx += kw + 4.0;
+            let rem = (x0 + max_left - bx).max(16.0);
+            self.draw_text_clipped(
+                &mut pixmap,
+                bval,
+                bx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_1,
+                rem,
+                scale,
+            );
+
+            if let Some(ref clbl) = model.basis.confidence_label {
+                let (fg, bg_col) = match model.basis.confidence {
+                    ForecastConfidence::Confirmed => (SAFE, [95, 224, 166, 31]),
+                    ForecastConfidence::Provisional => (WARN, WARN_SOFT),
+                    ForecastConfidence::Collecting | ForecastConfidence::Unavailable => {
+                        (TEXT_2, [255, 255, 255, 15])
+                    }
+                };
+                let pill_x = x0 + cw - pill_w;
+                let pill_p = rounded_rect_path(pill_x, y + 1.0, pill_w, 16.0, 8.0);
+                let mut pp = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                pp.set_color_rgba8(bg_col[0], bg_col[1], bg_col[2], bg_col[3]);
+                pixmap.fill_path(&pill_p, &pp, FillRule::Winding, ts, None);
+                self.draw_text(
+                    &mut pixmap,
+                    clbl,
+                    pill_x + 7.0,
+                    y + 2.5,
+                    10.0,
+                    Weight::BOLD,
+                    fg,
+                    scale,
+                );
+            }
+            y += 22.0;
+        }
+
+        // Rates line (18px)
+        {
+            let mut rx = x0;
+            let max_r = x0 + cw;
+            let w1 = self.draw_text_clipped(
+                &mut pixmap,
+                &model.basis.forecast_key,
+                rx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                (max_r - rx).max(10.0),
+                scale,
+            );
+            rx += w1 + 4.0;
+            let w2 = self.draw_text_clipped(
+                &mut pixmap,
+                &model.basis.forecast_rate,
+                rx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_1,
+                (max_r - rx).max(10.0),
+                scale,
+            );
+            rx += w2 + 8.0;
+            let w3 = self.draw_text_clipped(
+                &mut pixmap,
+                "·",
+                rx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                (max_r - rx).max(8.0),
+                scale,
+            );
+            rx += w3 + 8.0;
+            let w4 = self.draw_text_clipped(
+                &mut pixmap,
+                &model.basis.average_key,
+                rx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_3,
+                (max_r - rx).max(10.0),
+                scale,
+            );
+            rx += w4 + 4.0;
+            self.draw_text_clipped(
+                &mut pixmap,
+                &model.basis.average_rate,
+                rx,
+                y + 2.0,
+                11.5,
+                Weight::SEMIBOLD,
+                TEXT_1,
+                (max_r - rx).max(10.0),
+                scale,
+            );
+        }
+        y += 18.0 + 8.0;
+
+        // ------------------------------------------------------------------
+        // T · Reset timeline (28px) OR K · Risk box (80px)
+        // ------------------------------------------------------------------
+        if let Some(ref tl) = model.timeline {
+            if let Some(ref pend) = tl.pending_message {
+                let pw_t = self.measure_text_width(pend, 10.5, Weight::SEMIBOLD, scale);
+                self.draw_text(
+                    &mut pixmap,
+                    pend,
+                    x0 + (cw - pw_t) * 0.5,
+                    y + 8.0,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    TEXT_3,
+                    scale,
+                );
+            } else {
+                let ty = y + 4.0;
+                let tr = rounded_rect_path(x0, ty, cw, 6.0, 3.0);
+                let mut tp = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                tp.set_color_rgba8(TRACK[0], TRACK[1], TRACK[2], 255);
+                pixmap.fill_path(&tr, &tp, FillRule::Winding, ts, None);
+
+                let ew = (tl.now_at.clamp(0.0, 100.0) as f32 / 100.0) * cw;
+                if ew > 0.5 {
+                    let ep = rounded_rect_path(x0, ty, ew.max(3.0), 6.0, 3.0);
+                    let mut ept = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    ept.set_color_rgba8(255, 255, 255, 46);
+                    pixmap.fill_path(&ep, &ept, FillRule::Winding, ts, None);
+                }
+
+                // Now dot (10px diameter + 2px surface halo)
+                let nx = x0 + ew;
+                self.draw_timeline_dot(&mut pixmap, nx, ty + 3.0, PLAN, ts);
+
+                // Labels at y + 12
+                let ly = y + 12.5;
+                self.draw_text(
+                    &mut pixmap,
+                    &tl.start_label,
+                    x0,
+                    ly,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    TEXT_3,
+                    scale,
+                );
+                let nw = self.measure_text_width(&tl.now_label, 10.5, Weight::SEMIBOLD, scale);
+                self.draw_text(
+                    &mut pixmap,
+                    &tl.now_label,
+                    x0 + (cw - nw) * 0.5,
+                    ly,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    TEXT_1,
+                    scale,
+                );
+                let rw = self.measure_text_width(&tl.reset_label, 10.5, Weight::SEMIBOLD, scale);
+                self.draw_text(
+                    &mut pixmap,
+                    &tl.reset_label,
+                    x0 + cw - rw,
+                    ly,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    TEXT_3,
+                    scale,
+                );
+            }
+            y += 28.0 + 8.0;
+        } else if let Some(ref rk) = model.risk_block {
+            let is_warn = rk.tone == MetaTone::Warn;
+            let runway = if is_warn { WARN } else { DANGER };
+            let box_bg = if is_warn { WARN_SOFT } else { DANGER_SOFT };
+            let box_bd = if is_warn {
+                [242, 193, 78, 71]
+            } else {
+                [255, 107, 110, 77]
+            };
+
+            let box_p = rounded_rect_path(x0 + 0.5, y + 0.5, cw - 1.0, 79.0, 9.0);
+            let mut bp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bp.set_color_rgba8(box_bg[0], box_bg[1], box_bg[2], box_bg[3]);
+            pixmap.fill_path(&box_p, &bp, FillRule::Winding, ts, None);
+            let mut bdp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bdp.set_color_rgba8(box_bd[0], box_bd[1], box_bd[2], box_bd[3]);
+            pixmap.stroke_path(
+                &box_p,
+                &bdp,
+                &Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                },
+                ts,
+                None,
+            );
+
+            // 3 milestones (y + 8 .. y + 41)
+            let ix = x0 + 10.0;
+            let iw = cw - 20.0;
+            let mcol_w = iw / 3.0;
+            let milestones = [
+                (&rk.now_key, &rk.now_clock, false),
+                (&rk.exhaustion_key, &rk.exhaustion_clock, true),
+                (&rk.reset_key, &rk.reset_clock, false),
+            ];
+            for (i, (mk, mv, is_ex)) in milestones.iter().enumerate() {
+                let mx = ix + i as f32 * mcol_w;
+                let tx = if i > 0 {
+                    self.fill_rect_rgba(
+                        &mut pixmap,
+                        mx,
+                        y + 8.0,
+                        1.0,
+                        33.0,
+                        [255, 255, 255, 26],
+                        ts,
+                    );
+                    mx + 10.0
+                } else {
+                    mx
+                };
+                let tw = (mcol_w - if i > 0 { 12.0 } else { 4.0 }).max(16.0);
+                let key_col = if *is_ex { runway } else { TEXT_2 };
+                let val_col = if *is_ex { runway } else { TEXT_1 };
+                self.draw_text_clipped(
+                    &mut pixmap,
+                    mk,
+                    tx,
+                    y + 8.0,
+                    10.5,
+                    Weight::SEMIBOLD,
+                    key_col,
+                    tw,
+                    scale,
+                );
+                self.draw_text_clipped(
+                    &mut pixmap,
+                    mv,
+                    tx,
+                    y + 23.0,
+                    14.0,
+                    Weight::BOLD,
+                    val_col,
+                    tw,
+                    scale,
+                );
+            }
+
+            // Lead text (y + 47)
+            self.draw_text_clipped(
+                &mut pixmap,
+                &rk.lead_text,
+                ix,
+                y + 47.0,
+                11.0,
+                Weight::SEMIBOLD,
+                runway,
+                iw,
+                scale,
+            );
+
+            // Risk track (y + 66, h = 6px)
+            let ty = y + 66.0;
+            let tr = rounded_rect_path(ix, ty, iw, 6.0, 3.0);
+            let mut tp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            tp.set_color_rgba8(TRACK[0], TRACK[1], TRACK[2], 255);
+            pixmap.fill_path(&tr, &tp, FillRule::Winding, ts, None);
+
+            let now_x = ix + (rk.now_at.clamp(0.0, 100.0) as f32 / 100.0) * iw;
+            let ex_x = ix + (rk.exhaustion_at_pct.clamp(0.0, 100.0) as f32 / 100.0) * iw;
+            if now_x > ix + 0.5 {
+                let ep = rounded_rect_path(ix, ty, (now_x - ix).max(3.0), 6.0, 3.0);
+                let mut ept = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                ept.set_color_rgba8(255, 255, 255, 46);
+                pixmap.fill_path(&ep, &ept, FillRule::Winding, ts, None);
+            }
+            if ex_x > now_x + 1.0 {
+                // Hatched runway stripe (-45deg) clipped cleanly with a Mask.
+                if let (Some(rw_rect), Some(mut rw_mask)) = (
+                    Rect::from_xywh(now_x, ty, ex_x - now_x, 6.0),
+                    Mask::new(pw, ph),
+                ) {
+                    rw_mask.fill_path(
+                        &PathBuilder::from_rect(rw_rect),
+                        FillRule::Winding,
+                        true,
+                        ts,
+                    );
+                    rw_mask.intersect_path(&tr, FillRule::Winding, true, ts);
+                    let mut pb = PathBuilder::new();
+                    let mut sx = now_x - 8.0;
+                    while sx < ex_x + 8.0 {
+                        pb.move_to(sx, ty + 7.0);
+                        pb.line_to(sx + 8.0, ty - 1.0);
+                        sx += 5.0;
+                    }
+                    if let Some(stripe_path) = pb.finish() {
+                        let mut hp = Paint {
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        hp.set_color_rgba8(runway[0], runway[1], runway[2], 217);
+                        pixmap.stroke_path(
+                            &stripe_path,
+                            &hp,
+                            &Stroke {
+                                width: 1.8,
+                                ..Default::default()
+                            },
+                            ts,
+                            Some(&rw_mask),
+                        );
+                    }
+                }
+            }
+
+            self.draw_timeline_dot(&mut pixmap, now_x, ty + 3.0, PLAN, ts);
+            self.draw_timeline_dot(&mut pixmap, ex_x, ty + 3.0, runway, ts);
+
+            y += 80.0 + 8.0;
+        }
+
+        // ------------------------------------------------------------------
+        // F · Footer (18px)
+        // ------------------------------------------------------------------
+        let mut fx = x0;
+        let as_of_w = self.draw_text_clipped(
+            &mut pixmap,
+            &model.footer.as_of,
+            fx,
+            y + 2.5,
+            10.5,
+            Weight::SEMIBOLD,
+            TEXT_3,
+            140.0,
+            scale,
+        );
+        fx += as_of_w + 8.0;
+
+        if let Some(ref badge) = model.footer.session_badge {
+            let bw = (self.measure_text_width(badge, 10.0, Weight::SEMIBOLD, scale) + 12.0).ceil();
+            let brect = LogicalRect::new(fx, y + 1.0, bw, 16.0);
+            let bp = rounded_rect_path(
+                brect.x + 0.5,
+                brect.y + 0.5,
+                brect.w - 1.0,
+                brect.h - 1.0,
+                8.0,
+            );
+            let mut bdp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bdp.set_color_rgba8(
+                HAIRLINE_STRONG[0],
+                HAIRLINE_STRONG[1],
+                HAIRLINE_STRONG[2],
+                HAIRLINE_STRONG[3],
+            );
+            pixmap.stroke_path(
+                &bp,
+                &bdp,
+                &Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                },
+                ts,
+                None,
+            );
+            self.draw_text(
+                &mut pixmap,
+                badge,
+                fx + 6.0,
+                y + 2.5,
+                10.0,
+                Weight::SEMIBOLD,
+                TEXT_2,
+                scale,
+            );
+            if let Some(ref tip) = model.footer.session_badge_tooltip {
+                hit_map.push_tooltip("popover:session-badge", brect, tip.clone());
+            }
+            fx += bw + 8.0;
+        }
+
+        // Vector ⓘ legend button (18x18)
+        let legend_rect = LogicalRect::new(fx, y, 18.0, 18.0);
+        let legend_hov = interaction.hovered_control == Some(ControlId::PopoverLegend);
+        let legend_foc = interaction.focused_control == Some(ControlId::PopoverLegend);
+        let info_col = if legend_hov || interaction.legend_open {
+            TEXT_1
+        } else {
+            TEXT_3
+        };
+        self.draw_info_icon(
+            &mut pixmap,
+            legend_rect.x + 9.0,
+            legend_rect.y + 9.0,
+            info_col,
+            ts,
+        );
+        if legend_foc {
+            self.draw_focus_ring(&mut pixmap, legend_rect, 5.0, ts);
+        }
+        hit_map.push_control(InteractiveRegion {
+            id: ControlId::PopoverLegend,
+            rect: legend_rect,
+            cursor: CursorKind::Hand,
+            enabled: true,
+            focusable: true,
+            tooltip: None,
+        });
+
+        // Optional weekly plan link on the right
+        if let Some(ref link_label) = model.footer.weekly_plan_link {
+            let lw_btn =
+                (self.measure_text_width(link_label, 11.0, Weight::BOLD, scale) + 12.0).ceil();
+            let link_rect = LogicalRect::new(x0 + cw - lw_btn, y, lw_btn, 18.0);
+            let link_hov = interaction.hovered_control == Some(ControlId::PopoverWeeklyPlan);
+            let link_foc = interaction.focused_control == Some(ControlId::PopoverWeeklyPlan);
+            if link_hov {
+                let lp = rounded_rect_path(link_rect.x, link_rect.y, link_rect.w, link_rect.h, 5.0);
+                let mut lbg = Paint {
+                    anti_alias: true,
+                    ..Default::default()
+                };
+                lbg.set_color_rgba8(SAFE_TINT[0], SAFE_TINT[1], SAFE_TINT[2], SAFE_TINT[3]);
+                pixmap.fill_path(&lp, &lbg, FillRule::Winding, ts, None);
+            }
+            self.draw_text(
+                &mut pixmap,
+                link_label,
+                link_rect.x + 6.0,
+                link_rect.y + 2.5,
+                11.0,
+                Weight::BOLD,
+                SAFE,
+                scale,
+            );
+            if link_foc {
+                self.draw_focus_ring(&mut pixmap, link_rect, 5.0, ts);
+            }
+            hit_map.push_control(InteractiveRegion {
+                id: ControlId::PopoverWeeklyPlan,
+                rect: link_rect,
+                cursor: CursorKind::Hand,
+                enabled: true,
+                focusable: true,
+                tooltip: None,
+            });
+        }
+
+        // ------------------------------------------------------------------
+        // Inline Legend Bubble (drawn on top, never changes popover height)
+        // ------------------------------------------------------------------
+        if interaction.legend_open && !model.footer.legend_lines.is_empty() {
+            let line_h = 15.0f32;
+            let line_gap = 2.0f32;
+            let n = model.footer.legend_lines.len() as f32;
+            let bh = 14.0 + n * line_h + (n - 1.0).max(0.0) * line_gap;
+            let by = (lh - 31.0 - bh).max(8.0);
+            let bx = 10.0f32;
+            let bw = lw - 20.0;
+
+            // Subtle drop shadow
+            let sh = rounded_rect_path(bx, by + 3.0, bw, bh, 8.0);
+            let mut sp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            sp.set_color_rgba8(0, 0, 0, 115);
+            pixmap.fill_path(&sh, &sp, FillRule::Winding, ts, None);
+
+            let bp = rounded_rect_path(bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 8.0);
+            let mut bgp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bgp.set_color_rgba8(SURFACE_3[0], SURFACE_3[1], SURFACE_3[2], 255);
+            pixmap.fill_path(&bp, &bgp, FillRule::Winding, ts, None);
+
+            let mut bdp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            bdp.set_color_rgba8(
+                HAIRLINE_STRONG[0],
+                HAIRLINE_STRONG[1],
+                HAIRLINE_STRONG[2],
+                HAIRLINE_STRONG[3],
+            );
+            pixmap.stroke_path(
+                &bp,
+                &bdp,
+                &Stroke {
+                    width: 1.0,
+                    ..Default::default()
+                },
+                ts,
+                None,
+            );
+
+            for (i, line) in model.footer.legend_lines.iter().enumerate() {
+                let ly = by + 7.0 + i as f32 * (line_h + line_gap);
+                self.draw_text_clipped(
+                    &mut pixmap,
+                    line,
+                    bx + 10.0,
+                    ly,
+                    11.0,
+                    Weight::SEMIBOLD,
+                    TEXT_2,
+                    bw - 20.0,
+                    scale,
+                );
+            }
+        }
+
+        pixmap
+    }
+
+    fn draw_timeline_dot(
+        &self,
+        pixmap: &mut Pixmap,
+        cx: f32,
+        cy: f32,
+        col: [u8; 4],
+        ts: Transform,
+    ) {
+        if let Some(halo) = PathBuilder::from_circle(cx, cy, 7.0) {
+            let mut hp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            hp.set_color_rgba8(SURFACE[0], SURFACE[1], SURFACE[2], 255);
+            pixmap.fill_path(&halo, &hp, FillRule::Winding, ts, None);
+        }
+        if let Some(dot) = PathBuilder::from_circle(cx, cy, 5.0) {
+            let mut dp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            dp.set_color_rgba8(col[0], col[1], col[2], col[3]);
+            pixmap.fill_path(&dot, &dp, FillRule::Winding, ts, None);
+        }
+    }
+
+    fn draw_info_icon(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, col: [u8; 4], ts: Transform) {
+        if let Some(ring) = PathBuilder::from_circle(cx, cy, 5.5) {
+            let mut rp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            rp.set_color_rgba8(col[0], col[1], col[2], col[3]);
+            pixmap.stroke_path(
+                &ring,
+                &rp,
+                &Stroke {
+                    width: 1.15,
+                    ..Default::default()
+                },
+                ts,
+                None,
+            );
+        }
+        if let Some(dot) = PathBuilder::from_circle(cx, cy - 2.3, 0.85) {
+            let mut dp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
+            dp.set_color_rgba8(col[0], col[1], col[2], col[3]);
+            pixmap.fill_path(&dot, &dp, FillRule::Winding, ts, None);
+        }
+        self.fill_rect_rgba(pixmap, cx - 0.65, cy - 0.4, 1.3, 3.6, col, ts);
+    }
+
     fn wrap_text_lines(
         &mut self,
         text: &str,
@@ -2649,9 +3627,18 @@ impl OverlayPainter {
 
         // Subtle inset top highlight (box-shadow: inset 0 1px rgb(255 255 255 / 5%))
         if let Some(top_line) = Rect::from_xywh(radius, 1.0, (w_f - radius * 2.0).max(0.0), 1.0) {
-            let mut hp = Paint::default();
+            let mut hp = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
             hp.set_color_rgba8(255, 255, 255, 13);
-            pixmap.fill_rect(top_line, &hp, ts, None);
+            pixmap.fill_path(
+                &PathBuilder::from_rect(top_line),
+                &hp,
+                FillRule::Winding,
+                ts,
+                None,
+            );
         }
 
         // 1px --hairline-strong border
@@ -3218,7 +4205,13 @@ impl OverlayPainter {
                         ..Default::default()
                     };
                     bp.set_color_rgba8(bcol[0], bcol[1], bcol[2], 87);
-                    pixmap.fill_rect(rect, &bp, ts, Some(clip_mask));
+                    pixmap.fill_path(
+                        &PathBuilder::from_rect(rect),
+                        &bp,
+                        FillRule::Winding,
+                        ts,
+                        Some(clip_mask),
+                    );
                 }
             }
         }
@@ -3265,7 +4258,13 @@ impl OverlayPainter {
                         ..Default::default()
                     };
                     sp.set_color_rgba8(fill_rgb[0], fill_rgb[1], fill_rgb[2], 255);
-                    pixmap.fill_rect(rect, &sp, ts, Some(clip_mask));
+                    pixmap.fill_path(
+                        &PathBuilder::from_rect(rect),
+                        &sp,
+                        FillRule::Winding,
+                        ts,
+                        Some(clip_mask),
+                    );
                 }
             }
 
@@ -3290,7 +4289,13 @@ impl OverlayPainter {
                             ..Default::default()
                         };
                         tint.set_color_rgba8(hcol[0], hcol[1], hcol[2], tint_a);
-                        pixmap.fill_rect(rect, &tint, ts, Some(clip_mask));
+                        pixmap.fill_path(
+                            &PathBuilder::from_rect(rect),
+                            &tint,
+                            FillRule::Winding,
+                            ts,
+                            Some(clip_mask),
+                        );
 
                         let stripe_mask = self.stripe_mask_buf.as_mut().unwrap();
                         stripe_mask.clear();
@@ -3338,7 +4343,13 @@ impl OverlayPainter {
                     ..Default::default()
                 };
                 rp.set_color_rgba8(DANGER[0], DANGER[1], DANGER[2], 255);
-                pixmap.fill_rect(rect, &rp, ts, Some(clip_mask));
+                pixmap.fill_path(
+                    &PathBuilder::from_rect(rect),
+                    &rp,
+                    FillRule::Winding,
+                    ts,
+                    Some(clip_mask),
+                );
             }
         }
 
@@ -3374,9 +4385,18 @@ impl OverlayPainter {
         ts: Transform,
     ) {
         if let Some(rect) = Rect::from_xywh(x, y, w, h) {
-            let mut p = Paint::default();
+            let mut p = Paint {
+                anti_alias: true,
+                ..Default::default()
+            };
             p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-            pixmap.fill_rect(rect, &p, ts, None);
+            pixmap.fill_path(
+                &PathBuilder::from_rect(rect),
+                &p,
+                FillRule::Winding,
+                ts,
+                None,
+            );
         }
     }
 
