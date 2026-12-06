@@ -1,5 +1,11 @@
 {
   "nowMs": 1781533800000,
+  "groupLabels": [
+    ["Claude and GPT models", "Claude & GPT"],
+    ["Claude and﻿GPT MODELS", "Claude & GPT"],
+    ["Claude models ", "Claude models"],
+    ["Claude\u0085models", "Claude\u0085models"]
+  ],
   "dateSamples": [
     1767485100,
     1781514000,

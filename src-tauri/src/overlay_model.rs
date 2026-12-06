@@ -130,25 +130,27 @@ pub fn percent_text(value: Option<f64>) -> String {
 pub fn short_group_label(label: &str) -> String {
     // Mirrors JS:
     // label.replace(/\s+models?$/i, "").replace(/\s+and\s+/i, " & ").trim()
-    let trimmed_end = label.trim_end();
-    let without_models = strip_trailing_models(trimmed_end);
+    let without_models = strip_trailing_models(label);
     let replaced_and = replace_first_and(without_models);
-    replaced_and.trim().to_string()
+    replaced_and.trim_matches(js_whitespace).to_string()
+}
+
+fn js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
 }
 
 fn strip_trailing_models(input: &str) -> &str {
-    let bytes = input.as_bytes();
     let lower = input.to_ascii_lowercase();
     for suffix in ["models", "model"] {
-        if let Some(prefix_len) = lower.len().checked_sub(suffix.len()) {
-            if lower.is_char_boundary(prefix_len) && &lower[prefix_len..] == suffix {
-                let mut cut = prefix_len;
-                while cut > 0 && bytes[cut - 1].is_ascii_whitespace() {
-                    cut -= 1;
-                }
-                if cut < prefix_len {
-                    return &input[..cut];
-                }
+        if let Some(prefix) = lower.strip_suffix(suffix) {
+            let original_prefix = &input[..prefix.len()];
+            let trimmed = original_prefix.trim_end_matches(js_whitespace);
+            if trimmed.len() < original_prefix.len() {
+                return trimmed;
             }
         }
     }
@@ -159,11 +161,11 @@ fn replace_first_and(input: &str) -> String {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let n = chars.len();
     for i in 0..n {
-        if !chars[i].1.is_whitespace() {
+        if !js_whitespace(chars[i].1) {
             continue;
         }
         let mut j = i;
-        while j < n && chars[j].1.is_whitespace() {
+        while j < n && js_whitespace(chars[j].1) {
             j += 1;
         }
         if j + 3 <= n
@@ -173,7 +175,7 @@ fn replace_first_and(input: &str) -> String {
         {
             let mut k = j + 3;
             let ws_start = k;
-            while k < n && chars[k].1.is_whitespace() {
+            while k < n && js_whitespace(chars[k].1) {
                 k += 1;
             }
             if k > ws_start {
@@ -3887,6 +3889,7 @@ mod tests {
     struct ContractFixtureFile {
         now_ms: i64,
         date_samples: Vec<i64>,
+        group_labels: Vec<[String; 2]>,
         scenarios: Vec<ContractScenario>,
     }
 
@@ -3919,6 +3922,9 @@ mod tests {
 
         let fixture: ContractFixtureFile =
             serde_json::from_str(&fixture_str).expect("parse fixture json");
+        for [label, expected] in &fixture.group_labels {
+            assert_eq!(short_group_label(label), *expected, "label {label:?}");
+        }
         let golden: Value = serde_json::from_str(&golden_str).expect("parse golden json");
         let clock = ClockContext::fixed(fixture.now_ms, 0);
 

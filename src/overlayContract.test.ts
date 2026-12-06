@@ -88,6 +88,7 @@ interface ContractScenario {
 interface ContractFixture {
   nowMs: number;
   dateSamples: number[];
+  groupLabels: [string, string][];
   scenarios: ContractScenario[];
 }
 
@@ -1348,6 +1349,9 @@ function projectDrawer(
 describe("TS ↔ Rust overlay display contract", () => {
   it("matches the shared golden JSON for ko and en across all states", () => {
     const fixture = rawFixture as unknown as ContractFixture;
+    for (const [label, expected] of fixture.groupLabels) {
+      expect(shortGroupLabel(label)).toBe(expected);
+    }
     const shiftedNowMs =
       shiftTimestampToLocalWall(Math.floor(fixture.nowMs / 1_000)) * 1_000;
 
