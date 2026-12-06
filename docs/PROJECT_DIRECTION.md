@@ -49,7 +49,9 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 
 ## 현재 구현 기준선
 
-현재 버전은 `Tauri 2 + React + TypeScript + Rust` 구조의 데스크톱 앱입니다. Windows와 Linux에서는 상시 오버레이와 레인 팝오버를 WebView 없는 네이티브 창(공통 `tiny-skia` + `cosmic-text` 렌더러; Windows는 Win32 레이어드 창 `UpdateLayeredWindow` + `accesskit_windows` UIA, Linux는 GTK3 `DrawingArea` + Cairo ARGB32 + `input_shape_combine_region` + Wayland `gdk_window_move_to_rect` 팝오버 + GTK3 ATK/AT-SPI2 + 런타임 감지 `gtk-layer-shell`)으로 그려 상시 WebView 프로세스를 0개로 유지하고, 설정 창만 열 때 지연 생성하고 닫을 때 파괴합니다. 시작 전에 `QUOTAPACER_OVERLAY_RENDERER=webview`를 지정하면 기존 WebView 오버레이·팝오버 경로로 되돌릴 수 있으며, macOS는 기존 WebView 경로를 유지합니다. 오버레이·팝오버의 표시 문자열과 게이지·레이아웃 투영은 크로스 플랫폼 Rust 모델(`overlay_model.rs`)과 TS 계약 골든 테스트로 동기화합니다.
+현재 버전은 Tauri 2와 Rust를 사용합니다. Windows와 Linux는 오버레이, 레인 팝오버, 설정 창을 `tiny-skia`와 `cosmic-text`로 그립니다. Windows는 Win32 레이어드 창과 AccessKit UIA를 사용합니다. Linux는 GTK3 DrawingArea, Cairo, ATK/AT-SPI를 사용하며 오버레이와 팝오버 배치는 해당 컴포지터의 기능을 따릅니다. macOS와 `QUOTAPACER_OVERLAY_RENDERER=webview` 경로는 React와 TypeScript 화면을 사용합니다. 오버레이와 팝오버의 문자열, 게이지와 레이아웃은 Rust 모델과 TypeScript 계약 테스트로 동기화합니다.
+
+설정의 두 화면은 `settings_service.rs`의 세션 및 명령을 공유합니다. Rust가 설정 저장, 자동 실행, CLI 검증, statusLine 파일 수정과 최근 이력 삭제를 처리합니다. 네이티브 설정은 폼을 먼저 표시하고 OS 상태와 CLI 탐색을 백그라운드에서 불러옵니다. 미리보기에는 세션 ID와 리비전이 있으며 저장 또는 폐기 후 다음 세션에서 이전 미리보기를 무시합니다. 확인 대화상자는 활성 컨트롤 범위를 제한하고 취소하면 직전 포커스로 돌아갑니다. 네이티브 폼의 키보드 동작과 접근성 노드, 고정 글꼴을 사용한 CPU 렌더링은 Rust 테스트에서 검증합니다.
 
 ### 오버레이
 

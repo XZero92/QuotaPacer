@@ -100,7 +100,9 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 
 ## 플랫폼 참고 사항
 
-- Windows와 Linux에서는 상시 오버레이와 레인 팝오버를 WebView 없이 네이티브 창으로 렌더링하며(공통 `tiny-skia` + `cosmic-text` 렌더러; Windows는 Win32 레이어드 창 `UpdateLayeredWindow` + `accesskit_windows` UIA, Linux는 GTK3 `DrawingArea` + Cairo ARGB32 + `input_shape_combine_region` + GTK3 ATK/AT-SPI2 + 선택적 런타임 감지 `gtk-layer-shell`), 설정 창만 열 때 WebView를 지연 생성하고 닫으면 해제합니다. 시작 전에 환경변수 `QUOTAPACER_OVERLAY_RENDERER=webview`를 설정하면 기존 WebView 오버레이·팝오버 경로로 되돌릴 수 있습니다. macOS는 기존 WebView 경로를 그대로 사용합니다.
+- Windows와 Linux는 오버레이, 레인 팝오버, 설정 창을 네이티브 렌더러로 그립니다. 세 화면은 `tiny-skia`와 `cosmic-text`를 공유합니다. Windows는 Win32 레이어드 창과 UI Automation을, Linux는 GTK3 DrawingArea와 Cairo 및 ATK/AT-SPI를 사용합니다.
+- 설정 창은 요청할 때 생성하고 닫을 때 파괴합니다. 열려 있는 창에 다시 접근하면 포커스를 돌려주고 요청받은 섹션으로 스크롤합니다. CLI 파일은 운영체제의 파일 선택 창에서 고릅니다.
+- macOS는 WebView 경로를 사용합니다. Windows와 Linux에서 시작 전에 `QUOTAPACER_OVERLAY_RENDERER=webview`를 지정하면 오버레이, 레인 팝오버, 설정에 WebView 경로를 사용합니다.
 - macOS 투명 창은 Tauri private API를 사용하므로 현재 구성은 Mac App Store 배포 대상이 아닙니다.
 - macOS에서 Claude 사용량을 처음 조회할 때 Keychain 접근 허용 창이 뜰 수 있습니다.
 - Linux의 항상 위, 포커스, 투명도와 창 위치는 X11·Wayland 및 데스크톱 환경에 따라 다를 수 있습니다.
