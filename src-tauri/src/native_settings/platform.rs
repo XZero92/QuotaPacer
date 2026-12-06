@@ -28,15 +28,20 @@ mod imp {
     pub fn pick(
         window: &Window,
         title: String,
-        done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+        done: impl FnOnce(Result<Option<PathBuf>, String>) + Send + 'static,
     ) {
-        let hwnd = extract_hwnd(window).ok();
-        let _job = tauri::async_runtime::spawn_blocking(move || {
-            let result = hwnd.and_then(|hwnd| {
-                crate::native_overlay::win_layered::pick_file_dialog(hwnd, &title)
-            });
-            done(result);
-        });
+        let hwnd = match extract_hwnd(window) {
+            Ok(hwnd) => hwnd,
+            Err(error) => {
+                done(Err(error));
+                return;
+            }
+        };
+        crate::native_settings::task::spawn(
+            "settings-file-picker",
+            move || crate::native_overlay::win_layered::pick_file_dialog(hwnd, &title),
+            move |result| done(result.map_err(|error| error.to_string())),
+        );
     }
 
     pub struct Platform {
@@ -148,12 +153,15 @@ mod imp {
     pub fn pick(
         window: &Window,
         title: String,
-        done: impl FnOnce(Option<PathBuf>) + Send + 'static,
+        done: impl FnOnce(Result<Option<PathBuf>, String>) + Send + 'static,
     ) {
-        if let Ok(parent) = window.gtk_window() {
-            crate::native_overlay::gtk_presenter::choose_cli_file_async(&parent, &title, done);
-        } else {
-            done(None);
+        match window.gtk_window() {
+            Ok(parent) => crate::native_overlay::gtk_presenter::choose_cli_file_async(
+                &parent,
+                &title,
+                move |path| done(Ok(path)),
+            ),
+            Err(error) => done(Err(error.to_string())),
         }
     }
 

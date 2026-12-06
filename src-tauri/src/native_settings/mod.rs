@@ -2,6 +2,7 @@
 mod details;
 mod model;
 mod platform;
+mod task;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -51,6 +52,10 @@ struct Host {
 impl Host {
     fn render(&mut self) {
         self.frame = Frame::build_at_height(&mut self.model, self.height);
+        self.paint();
+    }
+
+    fn paint(&mut self) {
         let pixmap = self.frame.paint(&self.model, &mut self.painter, self.scale);
         if let Err(error) = self.platform.present(&pixmap, self.scale) {
             eprintln!("[QuotaPacer] settings presentation failed: {error}");
@@ -141,7 +146,7 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
         profiles_revision: 0,
         discovery_revision: 0,
     };
-    host.render();
+    host.paint();
     HOST.with(|cell| *cell.borrow_mut() = Some(host));
 
     let exiting = state.exiting.load(Ordering::SeqCst);
@@ -181,37 +186,57 @@ fn build(app: &AppHandle, generation: u64) -> Result<(), String> {
     // The first frame can show immediately. Autostart and CLI discovery run
     // independently, so probing an executable cannot hold the form disabled.
     let handle = app.clone();
-    let _session_job = tauri::async_runtime::spawn_blocking(move || {
-        let result =
-            service::start_session(&handle, &handle.state::<AppState>(), generation, Vec::new());
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            with_host(generation, |host| {
-                match result {
-                    Ok(session) => host.model.set_session(session),
-                    Err(error) => host.model.message = error,
-                }
-                host.render();
-            });
-        });
-        let discovery = service::collect_provider_discovery(&target.state::<AppState>());
-        let _ = target.run_on_main_thread(move || {
-            with_host(generation, |host| {
-                if host.discovery_revision == 0 {
-                    host.model.discovery = discovery;
+    let failed = app.clone();
+    task::spawn(
+        "settings-session",
+        move || {
+            let state = handle.state::<AppState>();
+            let result = service::start_session(&handle, &state, generation, Vec::new());
+            let _ = handle.run_on_main_thread(move || {
+                with_host(generation, |host| {
+                    match result {
+                        Ok(session) => host.model.set_session(session),
+                        Err(error) => host.model.message = error,
+                    }
                     host.render();
-                }
+                });
             });
-        });
-    });
+            let current = state
+                .settings_window
+                .lock()
+                .ok()
+                .and_then(|controller| controller.session_generation());
+            if current == Some(generation) && !state.exiting.load(Ordering::SeqCst) {
+                let discovery = service::collect_provider_discovery(&state);
+                let _ = handle.run_on_main_thread(move || {
+                    with_host(generation, |host| {
+                        if host.discovery_revision == 0 {
+                            host.model.discovery = discovery;
+                            host.render();
+                        }
+                    });
+                });
+            }
+        },
+        move |result| {
+            if let Err(error) = result {
+                let _ = failed.run_on_main_thread(move || {
+                    with_host(generation, |host| {
+                        host.model.message = error.to_string();
+                        host.render();
+                    });
+                });
+            }
+        },
+    );
     refresh_profiles(app, generation);
     spawn_effect(
         app,
         generation,
-        |app| service::notification_permission(app, false).unwrap_or(false),
+        |app| service::notification_permission(app, false),
         |host, granted| {
             if host.model.permission.is_none() && !host.model.requesting_permission {
-                host.model.permission = Some(granted);
+                host.model.permission = Some(granted.unwrap_or(false));
             }
             None
         },
@@ -308,7 +333,9 @@ fn install_events(window: &Window, generation: u64) {
                 api.prevent_close();
                 let effect = with_host(generation, |host| {
                     let effect = host.model.request_close();
-                    host.render();
+                    if !matches!(effect, Some(Effect::Close(_))) {
+                        host.render();
+                    }
                     effect
                 })
                 .flatten();
@@ -318,19 +345,28 @@ fn install_events(window: &Window, generation: u64) {
             }
         }
         WindowEvent::Destroyed => {
-            HOST.with(|cell| {
-                if cell
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|host| host.generation == generation)
-                {
-                    cell.borrow_mut().take();
-                }
-            });
+            drop_host(generation);
             handle_settings_window_destroyed(&app, generation);
         }
         _ => {}
     });
+}
+
+fn drop_host(generation: u64) {
+    let host = HOST.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|host| host.generation == generation)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    // Win32 accessibility and GTK objects may send callbacks as they are
+    // released. Drop the painter and platform resources outside the TLS borrow.
+    drop(host);
 }
 
 fn close(app: &AppHandle, generation: u64, session: Option<u64>) {
@@ -353,6 +389,7 @@ fn close(app: &AppHandle, generation: u64, session: Option<u64>) {
         if let Some(window) = with_host(generation, |host| host.window.clone()) {
             let _ = window.hide();
             if window.destroy().is_err() && app.get_window(SETTINGS_WINDOW_LABEL).is_none() {
+                drop_host(generation);
                 handle_settings_window_destroyed(app, generation);
             }
         }
@@ -363,7 +400,7 @@ fn input(app: &AppHandle, generation: u64, event: WindowInputEvent) -> Input {
     let outcome = with_host(generation, |host| {
         let coordinate_scale = host.scale;
         let output = host.model.input(event, &host.frame, coordinate_scale);
-        if output.redraw {
+        if output.redraw && !matches!(output.effect, Some(Effect::Close(_))) {
             host.render();
         }
         output
@@ -392,7 +429,9 @@ fn action(
     };
     let effect = with_host(generation, |host| {
         let effect = host.model.apply_action(target, action, value, &host.frame);
-        host.render();
+        if !matches!(effect, Some(Effect::Close(_))) {
+            host.render();
+        }
         effect
     })
     .flatten();
@@ -428,7 +467,7 @@ fn apply_effect(app: &AppHandle, generation: u64, effect: Effect) {
             })
             .unwrap_or(false);
             if schedule {
-                later(app, Duration::from_millis(16), move |app| {
+                later(app, Duration::from_millis(16), move |app, _| {
                     let pending = with_host(generation, |host| {
                         host.opacity_job = false;
                         host.pending_opacity.take()
@@ -454,16 +493,20 @@ fn apply_effect(app: &AppHandle, generation: u64, effect: Effect) {
                         &handle,
                         generation,
                         move |app| {
-                            path.map(|path| {
-                                let result = service::inspect_provider_cli(
-                                    provider,
-                                    Some(path.to_string_lossy().into_owned()),
-                                    &app.state::<AppState>(),
-                                );
-                                result.map(|cli| (path, cli))
-                            })
+                            path?
+                                .map(|path| {
+                                    service::inspect_provider_cli(
+                                        provider,
+                                        Some(path.to_string_lossy().into_owned()),
+                                        &app.state::<AppState>(),
+                                    )
+                                    .map(|cli| (path, cli))
+                                })
+                                .transpose()
                         },
-                        move |host, result| host.model.finish_inspection(provider, result),
+                        move |host, result| {
+                            host.model.finish_inspection(provider, result.transpose())
+                        },
                     );
                 });
             }
@@ -563,25 +606,32 @@ fn apply_effect(app: &AppHandle, generation: u64, effect: Effect) {
 fn spawn_effect<T: Send + 'static>(
     app: &AppHandle,
     generation: u64,
-    work: impl FnOnce(&AppHandle) -> T + Send + 'static,
-    finish: impl FnOnce(&mut Host, T) -> Option<Effect> + Send + 'static,
+    work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+    finish: impl FnOnce(&mut Host, Result<T, String>) -> Option<Effect> + Send + 'static,
 ) {
     let handle = app.clone();
-    let _job = tauri::async_runtime::spawn_blocking(move || {
-        let result = work(&handle);
-        let target = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
-            let effect = with_host(generation, |host| {
-                let effect = finish(host, result);
-                host.render();
-                effect
-            })
-            .flatten();
-            if let Some(effect) = effect {
-                apply_effect(&target, generation, effect);
-            }
-        });
-    });
+    let worker = app.clone();
+    task::spawn(
+        "settings-operation",
+        move || work(&worker),
+        move |result| {
+            let result = result.unwrap_or_else(|error| Err(error.to_string()));
+            let target = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let effect = with_host(generation, |host| {
+                    let effect = finish(host, result);
+                    if !matches!(effect, Some(Effect::Close(_))) {
+                        host.render();
+                    }
+                    effect
+                })
+                .flatten();
+                if let Some(effect) = effect {
+                    apply_effect(&target, generation, effect);
+                }
+            });
+        },
+    );
 }
 
 pub(super) fn statusline_changed(app: &AppHandle) {
@@ -606,10 +656,17 @@ fn refresh_profiles(app: &AppHandle, generation: u64) {
         spawn_effect(
             app,
             generation,
-            |app| service::get_claude_statusline_state(&app.state::<AppState>()),
-            move |host, profiles| {
+            |app| {
+                Ok(service::get_claude_statusline_state(
+                    &app.state::<AppState>(),
+                ))
+            },
+            move |host, result| {
                 if host.profiles_revision == revision {
-                    host.model.profiles = profiles;
+                    match result {
+                        Ok(profiles) => host.model.profiles = profiles,
+                        Err(error) => host.model.profile_feedback = error,
+                    }
                 }
                 None
             },
@@ -617,13 +674,20 @@ fn refresh_profiles(app: &AppHandle, generation: u64) {
     }
 }
 
-fn later(app: &AppHandle, delay: Duration, task: impl FnOnce(&AppHandle) + Send + 'static) {
+fn later(
+    app: &AppHandle,
+    delay: Duration,
+    callback: impl FnOnce(&AppHandle, bool) + Send + 'static,
+) {
     let handle = app.clone();
-    let _timer = tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(delay);
-        let callback = handle.clone();
-        let _ = handle.run_on_main_thread(move || task(&callback));
-    });
+    task::spawn(
+        "settings-timer",
+        move || std::thread::sleep(delay),
+        move |result| {
+            let target = handle.clone();
+            let _ = handle.run_on_main_thread(move || callback(&target, result.is_ok()));
+        },
+    );
 }
 
 fn schedule_opacity_tooltip(app: &AppHandle, generation: u64) {
@@ -637,13 +701,14 @@ fn schedule_opacity_tooltip(app: &AppHandle, generation: u64) {
     })
     .flatten();
     if let Some(delay) = delay {
-        later(app, delay, move |app| {
+        later(app, delay, move |app, waited| {
             with_host(generation, |host| {
                 host.tooltip_job = false;
-                if host
-                    .model
-                    .opacity_tooltip_until
-                    .is_some_and(|deadline| deadline <= Instant::now())
+                if !waited
+                    || host
+                        .model
+                        .opacity_tooltip_until
+                        .is_some_and(|deadline| deadline <= Instant::now())
                 {
                     host.model.opacity_tooltip_until = None;
                     host.render();
