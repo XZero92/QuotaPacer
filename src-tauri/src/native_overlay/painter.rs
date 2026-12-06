@@ -4,12 +4,13 @@
 //! `src/App.css`, and `src/LaneDrawer.css`, while simultaneously populating `OverlayHitMap`
 //! so painted geometry and hit/focus/accessibility bounds can never drift.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
-use crate::native_overlay::layout::{ControlId, InteractiveRegion, LogicalRect, OverlayHitMap};
+use crate::native_overlay::layout::{
+    ControlId, CursorKind, InteractiveRegion, LogicalRect, OverlayHitMap,
+};
 use crate::native_overlay::transitions::{lerp_rgba, TransitionValues};
-use crate::native_overlay::win_layered::CursorKind;
 use crate::overlay_model::{
     ExtraUsageChipModel, LaneDrawerModel, LargeOverlayModel, LargeRowModel, MetaTone,
     MiddleOverlayModel, PaceGaugeModel, PlanColorStage, ProviderMetaModel, SmallActionKind,
@@ -211,7 +212,11 @@ impl OverlayPainter {
                 .unwrap_or_else(|| "Pretendard".to_string())
         } else {
             db.load_system_fonts();
-            "Segoe UI".to_string()
+            if cfg!(windows) {
+                "Segoe UI".to_string()
+            } else {
+                "Sans".to_string()
+            }
         };
         let font_system = FontSystem::new_with_locale_and_db("ko-KR".to_string(), db);
         Self {

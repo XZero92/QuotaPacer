@@ -1,55 +1,67 @@
-//! Windows native lane popover (`tauri::Window` without WebView2).
+//! Shared native lane popover state machine and geometry, plus the Windows layered host.
 //!
 //! Draws `LaneDrawer` at exact width `344px` and fixed heights (`174 / 226 / 270 / 322`) over
 //! the Large overlay's lane column using `lane_popover_position` / `lane_popover_size` and
 //! `LightDismiss` from `crate::lane_popover`.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+#![cfg_attr(not(windows), allow(dead_code))]
 
+use crate::lane_popover::LightDismiss;
+#[cfg(windows)]
 use crate::lane_popover::{
-    lane_popover_position, lane_popover_size, LaneAnchor, LightDismiss, PopoverSide,
-    LANE_POPOVER_LABEL,
+    lane_popover_position, lane_popover_size, LaneAnchor, PopoverSide, LANE_POPOVER_LABEL,
 };
+#[cfg(windows)]
 use crate::native_overlay::a11y::{build_popover_a11y_tree, WindowA11y};
 use crate::native_overlay::layout::{ControlId, OverlayHitMap};
+use crate::native_overlay::painter::{popover_shadow_insets_px, PopoverInteraction};
+#[cfg(windows)]
 use crate::native_overlay::painter::{
-    popover_shadow_insets_px, OverlayPainter, PopoverInteraction, POPOVER_SHADOW_BOTTOM,
-    POPOVER_SHADOW_LEFT, POPOVER_SHADOW_RIGHT, POPOVER_SHADOW_TOP,
+    OverlayPainter, POPOVER_SHADOW_BOTTOM, POPOVER_SHADOW_LEFT, POPOVER_SHADOW_RIGHT,
+    POPOVER_SHADOW_TOP,
 };
+#[cfg(windows)]
 use crate::native_overlay::win_layered::{
     configure_layered_styles, extract_hwnd, install_input_subclass_with_insets, pack_hit_insets,
     set_window_owner, set_window_topmost_rect, CursorKind, KeyEvent, LayeredPresenter,
     WindowInputEvent, POPOVER_SUBCLASS_UID,
 };
+#[cfg(windows)]
 use crate::native_overlay::NativeOverlayController;
 use crate::overlay_model::LaneDrawerModel;
+#[cfg(windows)]
 use accesskit::Action;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
+#[cfg(windows)]
+use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri::{PhysicalPosition, PhysicalSize};
 
-const DISMISS_DEBOUNCE: Duration = Duration::from_millis(100);
+pub(crate) const DISMISS_DEBOUNCE: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
-struct PopoverState {
-    open_window_id: Option<String>,
-    legend_hovered: bool,
-    legend_pinned: bool,
-    hovered_control: Option<ControlId>,
-    focused_control: Option<ControlId>,
-    hit_map: OverlayHitMap,
-    scale: f64,
-    dismiss: LightDismiss,
-    latest_model: Option<LaneDrawerModel>,
+pub(crate) struct PopoverState {
+    pub(crate) open_window_id: Option<String>,
+    pub(crate) legend_hovered: bool,
+    pub(crate) legend_pinned: bool,
+    pub(crate) hovered_control: Option<ControlId>,
+    pub(crate) focused_control: Option<ControlId>,
+    pub(crate) hit_map: OverlayHitMap,
+    pub(crate) scale: f64,
+    pub(crate) dismiss: LightDismiss,
+    pub(crate) latest_model: Option<LaneDrawerModel>,
 }
 
 impl PopoverState {
-    fn legend_open(&self) -> bool {
+    pub(crate) fn legend_open(&self) -> bool {
         self.legend_hovered || self.legend_pinned
     }
 
-    fn interaction(&self) -> PopoverInteraction {
+    pub(crate) fn interaction(&self) -> PopoverInteraction {
         PopoverInteraction {
             hovered_control: self.hovered_control.clone(),
             focused_control: self.focused_control.clone(),
@@ -60,7 +72,11 @@ impl PopoverState {
     /// Updates state for opening, switching lanes, or refreshing data in place.
     /// Only bumps `dismiss` generation when actually opening or switching lanes so an in-place
     /// data refresh cannot cancel a pending light-dismiss debounce after both windows lose focus.
-    fn apply_show_or_update(&mut self, drawer: LaneDrawerModel, scale: f64) -> PopoverInteraction {
+    pub(crate) fn apply_show_or_update(
+        &mut self,
+        drawer: LaneDrawerModel,
+        scale: f64,
+    ) -> PopoverInteraction {
         let was_open = self.open_window_id.is_some();
         let switched = self.open_window_id.as_deref() != Some(drawer.window_id.as_str());
         if switched {
@@ -78,9 +94,9 @@ impl PopoverState {
         self.interaction()
     }
 
-    /// Explicitly applies a UIA Expand/Collapse request for the legend bubble without toggling
-    /// stale requests when the legend is already in the requested state.
-    fn set_legend_open(&mut self, requested_open: bool) -> bool {
+    /// Explicitly applies a UIA/AT-SPI Expand/Collapse request for the legend bubble without
+    /// toggling stale requests when the legend is already in the requested state.
+    pub(crate) fn set_legend_open(&mut self, requested_open: bool) -> bool {
         if requested_open == self.legend_open() {
             return false;
         }
@@ -95,6 +111,7 @@ impl PopoverState {
     }
 }
 
+#[cfg(windows)]
 struct PopoverWin {
     window: Window,
     hwnd: isize,
@@ -103,7 +120,7 @@ struct PopoverWin {
     hit_insets: Arc<AtomicU64>,
 }
 
-fn popover_outer_rect(
+pub(crate) fn popover_outer_rect(
     card_pos: PhysicalPosition<i32>,
     card_size: PhysicalSize<u32>,
     scale: f64,
@@ -118,12 +135,14 @@ fn popover_outer_rect(
     )
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub struct NativeLanePopover {
     state: Mutex<PopoverState>,
     win: Mutex<Option<PopoverWin>>,
 }
 
+#[cfg(windows)]
 impl NativeLanePopover {
     pub fn new() -> Self {
         Self::default()
@@ -605,6 +624,7 @@ impl NativeLanePopover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lane_popover::PopoverSide;
     use crate::overlay_model::{BasisBlockModel, DrawerFooterModel, StatTileModel, StatTone};
 
     fn sample_drawer(window_id: &str) -> LaneDrawerModel {

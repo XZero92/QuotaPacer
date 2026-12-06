@@ -1,12 +1,10 @@
-//! Delayed reusable Win32 layered tooltip window (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`).
-//!
-//! Lazily creates a single webview-less `tauri::Window` owned by the main overlay HWND,
-//! renders tooltip text via `OverlayPainter::render_tooltip`, and releases its GDI surface
-//! whenever hidden so idle GDI handle count stays zero.
+//! Delayed native tooltip scheduler and geometry, plus the Windows layered tooltip host.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::native_overlay::layout::LogicalRect;
+#[cfg(windows)]
 use crate::native_overlay::win_layered::{
     configure_tooltip_styles, extract_hwnd, set_window_owner, set_window_topmost_rect,
     LayeredPresenter,
@@ -14,11 +12,14 @@ use crate::native_overlay::win_layered::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(windows)]
 use tauri::{AppHandle, Window};
+#[cfg(windows)]
 use tiny_skia::Pixmap;
 
+#[cfg(windows)]
 const TOOLTIP_WINDOW_LABEL: &str = "overlay-tooltip";
-const HOVER_DELAY_MS: u64 = 400;
+pub const HOVER_DELAY_MS: u64 = 400;
 
 #[derive(Clone, Debug)]
 pub struct PendingTooltip {
@@ -94,26 +95,45 @@ impl TooltipScheduler {
     pub fn mark_active(&mut self, key: String) {
         self.active_key = Some(key);
     }
+
+    pub fn spawn_delay<F>(generation: Arc<AtomicU64>, expected_gen: u64, on_ready: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        std::thread::Builder::new()
+            .name("overlay-tooltip-delay".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(HOVER_DELAY_MS));
+                if generation.load(Ordering::SeqCst) == expected_gen {
+                    on_ready();
+                }
+            })
+            .ok();
+    }
 }
 
+#[cfg(windows)]
 struct TooltipWindow {
     window: Window,
     hwnd: isize,
     presenter: LayeredPresenter,
 }
 
+#[cfg(windows)]
 pub struct NativeTooltip {
     scheduler: TooltipScheduler,
     visible: bool,
     win: Option<TooltipWindow>,
 }
 
+#[cfg(windows)]
 impl Default for NativeTooltip {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(windows)]
 impl NativeTooltip {
     pub fn new() -> Self {
         Self {
@@ -218,15 +238,7 @@ impl NativeTooltip {
     where
         F: FnOnce() + Send + 'static,
     {
-        std::thread::Builder::new()
-            .name("overlay-tooltip-delay".to_string())
-            .spawn(move || {
-                std::thread::sleep(Duration::from_millis(HOVER_DELAY_MS));
-                if generation.load(Ordering::SeqCst) == expected_gen {
-                    on_ready();
-                }
-            })
-            .ok();
+        TooltipScheduler::spawn_delay(generation, expected_gen, on_ready);
     }
 }
 
@@ -265,6 +277,7 @@ pub fn position_tooltip(
 }
 
 /// Shows and places the prepared tooltip window without taking focus.
+#[cfg(windows)]
 pub fn reveal_tooltip_window(
     window: &Window,
     hwnd: isize,

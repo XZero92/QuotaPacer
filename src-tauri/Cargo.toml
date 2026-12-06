@@ -35,13 +35,18 @@ tauri-plugin-autostart = "2"
 ureq = "3"
 quotapacer-bridge-protocol = { path = "bridge-protocol" }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 accesskit = "0.25"
-accesskit_windows = "0.35"
 cosmic-text = "0.12"
-raw-window-handle = "0.6"
 svgtypes = "0.15"
 tiny-skia = "0.11"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+accesskit_windows = "0.35"
+raw-window-handle = "0.6"
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -57,9 +62,6 @@ windows-sys = { version = "0.52", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(windows)'.dev-dependencies]
-png = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

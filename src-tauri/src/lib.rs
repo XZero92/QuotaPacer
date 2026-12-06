@@ -1,5 +1,5 @@
 mod lane_popover;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod native_overlay;
 mod overlay_model;
 mod pace;

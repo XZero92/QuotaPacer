@@ -1,12 +1,45 @@
-//! Deterministic logical-pixel geometry, hit testing, focus order, and popover lane anchors
-//! for the Windows native overlay and lane popover.
+//! Deterministic logical-pixel geometry, hit testing, focus order, input event types,
+//! and popover lane anchors shared by the native overlay and lane popover.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
-use crate::native_overlay::win_layered::CursorKind;
 use crate::usage::ProviderId;
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CursorKind {
+    Arrow,
+    Hand,
+    NotAllowed,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyEvent {
+    Tab { shift: bool },
+    Enter,
+    Space,
+    Escape,
+    ContextMenu,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum WindowInputEvent {
+    Hover { x: i32, y: i32 },
+    Leave,
+    LeftDown { x: i32, y: i32 },
+    LeftUp { x: i32, y: i32 },
+    RightUp { x: i32, y: i32 },
+    Wheel { delta: i16 },
+    Key(KeyEvent),
+    DragEnded { x: i32, y: i32 },
+    DpiChanged { dpi: u16, x: i32, y: i32 },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LogicalRect {

@@ -1,4 +1,4 @@
-//! CSS `ease` micro-transition state machine for the Windows native overlay.
+//! CSS `ease` micro-transition state machine for the native overlay.
 //!
 //! Mirrors the four interactive CSS transitions in `src/App.css`:
 //! - `.more-menu-button`, `.icon-button`: `120ms ease` (`color`, `background`, `opacity`)
@@ -10,7 +10,8 @@
 //! `sample_and_prune` removes it and `is_active()` returns `false` so the caller can stop
 //! its frame timer completely (0% idle CPU).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+#![allow(dead_code)]
 
 use crate::usage::ProviderId;
 use std::collections::HashMap;

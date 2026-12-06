@@ -51,39 +51,7 @@ const GR_USEROBJECTS: u32 = 1;
 pub const MAIN_SUBCLASS_UID: usize = 0x5150_0001;
 pub const POPOVER_SUBCLASS_UID: usize = 0x5150_0002;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CursorKind {
-    Arrow,
-    Hand,
-    NotAllowed,
-    Wait,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyEvent {
-    Tab { shift: bool },
-    Enter,
-    Space,
-    Escape,
-    ContextMenu,
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum WindowInputEvent {
-    Hover { x: i32, y: i32 },
-    Leave,
-    LeftDown { x: i32, y: i32 },
-    LeftUp { x: i32, y: i32 },
-    RightUp { x: i32, y: i32 },
-    Wheel { delta: i16 },
-    Key(KeyEvent),
-    DragEnded { x: i32, y: i32 },
-    DpiChanged { dpi: u16, x: i32, y: i32 },
-}
+pub use crate::native_overlay::layout::{CursorKind, KeyEvent, WindowInputEvent};
 
 pub type InputCallback = Box<dyn Fn(WindowInputEvent) -> CursorKind + Send + 'static>;
 

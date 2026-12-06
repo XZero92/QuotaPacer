@@ -1,10 +1,8 @@
-//! Windows UI Automation (UIA) bridge powered by `accesskit_windows::SubclassingAdapter`.
-//!
-//! IMPORTANT: `accesskit_windows::SubclassingAdapter::new` MUST be called BEFORE the HWND is
-//! shown (`visible(false)`), otherwise AccessKit panics. We attach the adapter at window creation
-//! time and push live `A11yTreeSnapshot` updates whenever the overlay or popover model/focus changes.
+//! Platform-independent AccessKit accessibility tree builders and stable control ID tracking,
+//! plus the Windows UI Automation (`accesskit_windows::SubclassingAdapter`) host bridge.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::native_overlay::layout::{ControlId, LogicalRect, OverlayHitMap};
 use crate::native_overlay::painter::popover_shadow_insets_px;
@@ -12,14 +10,17 @@ use crate::overlay_model::{
     LaneDrawerModel, LargeOverlayModel, LargeRowModel, MiddleOverlayModel, SmallActionKind,
     SmallOverlayModel,
 };
-use accesskit::{
-    Action, ActionHandler, ActionRequest, ActivationHandler, Live, Node, NodeId, Rect, Role,
-    Toggled, TreeId, TreeInfo, TreeUpdate,
-};
+use accesskit::{Action, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
+#[cfg(windows)]
+use accesskit::{ActionHandler, ActionRequest, ActivationHandler};
+#[cfg(windows)]
 use accesskit_windows::{SubclassingAdapter, HWND};
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::Mutex;
 
 pub const ROOT_NODE_ID: NodeId = NodeId(1);
 
@@ -31,21 +32,25 @@ pub struct A11yTreeSnapshot {
 
 pub type A11yControlActionCallback = Arc<dyn Fn(Action, ControlId) + Send + Sync>;
 
+#[cfg(windows)]
 struct SharedActivation {
     latest_tree: Arc<Mutex<TreeUpdate>>,
 }
 
+#[cfg(windows)]
 impl ActivationHandler for SharedActivation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.latest_tree.lock().ok().map(|guard| guard.clone())
     }
 }
 
+#[cfg(windows)]
 struct SharedActionHandler {
     control_map: Arc<Mutex<HashMap<NodeId, ControlId>>>,
     on_action: A11yControlActionCallback,
 }
 
+#[cfg(windows)]
 impl ActionHandler for SharedActionHandler {
     fn do_action(&mut self, request: ActionRequest) {
         let ctrl = self
@@ -59,6 +64,7 @@ impl ActionHandler for SharedActionHandler {
     }
 }
 
+#[cfg(windows)]
 pub struct WindowA11y {
     adapter: SubclassingAdapter,
     latest_tree: Arc<Mutex<TreeUpdate>>,
@@ -67,8 +73,10 @@ pub struct WindowA11y {
 }
 
 // SAFETY: All AccessKit updates are dispatched exclusively on the main UI thread.
+#[cfg(windows)]
 unsafe impl Send for WindowA11y {}
 
+#[cfg(windows)]
 impl WindowA11y {
     pub fn attach(
         hwnd: isize,
@@ -112,7 +120,7 @@ impl WindowA11y {
     }
 }
 
-struct ControlNodeIds {
+pub(crate) struct ControlNodeIds {
     active: HashMap<ControlId, NodeId>,
     next: u64,
 }
@@ -128,7 +136,7 @@ impl Default for ControlNodeIds {
 }
 
 impl ControlNodeIds {
-    fn remap(&mut self, mut snapshot: A11yTreeSnapshot) -> A11yTreeSnapshot {
+    pub(crate) fn remap(&mut self, mut snapshot: A11yTreeSnapshot) -> A11yTreeSnapshot {
         let previous = std::mem::take(&mut self.active);
         let mut remapped = HashMap::with_capacity(snapshot.control_map.len());
         for (temporary, control) in std::mem::take(&mut snapshot.control_map) {
