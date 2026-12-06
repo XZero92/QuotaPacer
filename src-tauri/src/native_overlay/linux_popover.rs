@@ -31,7 +31,7 @@ use crate::native_overlay::NativeOverlayController;
 use crate::overlay_model::LaneDrawerModel;
 use accesskit::Action;
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 
@@ -41,12 +41,12 @@ struct PopoverGtkHost {
     window: gtk::Window,
     presenter: CairoPresenter,
     a11y: Option<LinuxWindowA11y>,
-    repositioning: bool,
     last_card_h: i32,
 }
 
 thread_local! {
     static POPOVER_GTK_HOST: RefCell<Option<PopoverGtkHost>> = const { RefCell::new(None) };
+    static POPOVER_REPOSITIONING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_popover_gtk<R>(f: impl FnOnce(&mut PopoverGtkHost) -> R) -> Option<R> {
@@ -104,32 +104,38 @@ impl LinuxNativeLanePopover {
         self.paint_and_present(&drawer, &interaction, scale, painter);
 
         let wayland = is_wayland_display();
-        with_popover_gtk(|host| {
+        // Extract GTK handles BEFORE dropping the RefCell borrow because GTK `hide()`/`show()`/
+        // `resize()` can synchronously emit signals (`unmap`, `focus`) that re-enter `POPOVER_GTK_HOST`.
+        let host_info = with_popover_gtk(|host| {
             let was_visible = host.window.is_visible();
             let size_changed = host.last_card_h != card_h_log;
             host.last_card_h = card_h_log;
             host.presenter
                 .widget()
                 .set_size_request(outer_w_log, outer_h_log);
-            host.window.set_size_request(outer_w_log, outer_h_log);
-            host.window.resize(outer_w_log, outer_h_log);
+            (host.window.clone(), was_visible, size_changed)
+        });
+
+        if let Some((win, was_visible, size_changed)) = host_info {
+            win.set_size_request(outer_w_log, outer_h_log);
+            win.resize(outer_w_log, outer_h_log);
 
             if wayland {
                 if !was_visible || switched || size_changed {
-                    host.repositioning = true;
+                    POPOVER_REPOSITIONING.with(|f| f.set(true));
                     if was_visible {
-                        host.window.hide();
+                        win.hide();
                     }
-                    host.window.realize();
+                    win.realize();
                     apply_rounded_input_shape(
-                        &host.window,
+                        &win,
                         pad_l_log,
                         pad_t_log,
                         344,
                         card_h_log,
                         POPOVER_CARD_RADIUS,
                     );
-                    if let Some(gdk_win) = host.window.window() {
+                    if let Some(gdk_win) = win.window() {
                         // Anchor rect in logical coords relative to main overlay window.
                         // Card horizontal inset is +8px; outer bitmap starts at 8 - pad_l.
                         let anchor_rect = gdk::Rectangle::new(
@@ -147,8 +153,8 @@ impl LinuxNativeLanePopover {
                             -pad_t_log,
                         );
                     }
-                    host.window.show();
-                    host.repositioning = false;
+                    win.show();
+                    POPOVER_REPOSITIONING.with(|f| f.set(false));
                 }
             } else {
                 if let (Some(ov_pos), Some((work_pos, work_size))) = (overlay_pos, work_area) {
@@ -159,14 +165,14 @@ impl LinuxNativeLanePopover {
                     let (win_x, win_y, _, _, _) = popover_outer_rect(card_pos, card_size, scale);
                     let lx = (f64::from(win_x) / scale.max(1.0)).round() as i32;
                     let ly = (f64::from(win_y) / scale.max(1.0)).round() as i32;
-                    host.window.move_(lx, ly);
+                    win.move_(lx, ly);
                 }
                 if !was_visible {
-                    host.window.show();
-                    host.window.present();
+                    win.show();
+                    win.present();
                 }
                 apply_rounded_input_shape(
-                    &host.window,
+                    &win,
                     pad_l_log,
                     pad_t_log,
                     344,
@@ -174,7 +180,7 @@ impl LinuxNativeLanePopover {
                     POPOVER_CARD_RADIUS,
                 );
             }
-        });
+        }
 
         Ok(())
     }
@@ -237,15 +243,18 @@ impl LinuxNativeLanePopover {
             open
         };
 
-        with_popover_gtk(|host| {
-            host.repositioning = true;
+        let win_to_hide = with_popover_gtk(|host| {
             host.presenter.release_surface();
             if let Some(ref mut a11y) = host.a11y {
                 a11y.clear();
             }
-            host.window.hide();
-            host.repositioning = false;
+            host.window.clone()
         });
+        if let Some(win) = win_to_hide {
+            POPOVER_REPOSITIONING.with(|f| f.set(true));
+            win.hide();
+            POPOVER_REPOSITIONING.with(|f| f.set(false));
+        }
         was_open
     }
 
@@ -361,7 +370,7 @@ impl LinuxNativeLanePopover {
         if wayland {
             let app_for_unmap = app.clone();
             win.connect_unmap(move |_| {
-                let is_repositioning = with_popover_gtk(|h| h.repositioning).unwrap_or(false);
+                let is_repositioning = POPOVER_REPOSITIONING.with(Cell::get);
                 if !is_repositioning {
                     let app_inner = app_for_unmap.clone();
                     let _ = app_for_unmap.run_on_main_thread(move || {
@@ -401,7 +410,6 @@ impl LinuxNativeLanePopover {
                 window: win,
                 presenter,
                 a11y,
-                repositioning: false,
                 last_card_h: 0,
             });
         });

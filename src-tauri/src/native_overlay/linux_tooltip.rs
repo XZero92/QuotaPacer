@@ -89,12 +89,15 @@ impl LinuxNativeTooltip {
 
 /// Hides the GTK tooltip window and releases its Cairo surface immediately.
 pub fn hide_tooltip_gtk() {
-    TOOLTIP_GTK_HOST.with(|cell| {
-        if let Some(ref mut host) = *cell.borrow_mut() {
+    let win = TOOLTIP_GTK_HOST.with(|cell| {
+        cell.borrow_mut().as_mut().map(|host| {
             host.presenter.release_surface();
-            host.window.hide();
-        }
+            host.window.clone()
+        })
     });
+    if let Some(win) = win {
+        win.hide();
+    }
 }
 
 /// Lazily creates (on first display) and presents the tooltip window anchored to `target_rect`.
@@ -111,7 +114,7 @@ pub fn show_tooltip_gtk(
     let lw_i32 = lw.round().max(1.0) as i32;
     let lh_i32 = lh.round().max(1.0) as i32;
 
-    TOOLTIP_GTK_HOST.with(|cell| {
+    let win = TOOLTIP_GTK_HOST.with(|cell| {
         let mut borrow = cell.borrow_mut();
         if borrow.is_none() {
             let win = gtk::Window::new(gtk::WindowType::Popup);
@@ -140,40 +143,43 @@ pub fn show_tooltip_gtk(
             });
         }
 
-        if let Some(ref mut host) = *borrow {
+        borrow.as_mut().map(|host| {
             host.presenter.widget().set_size_request(lw_i32, lh_i32);
-            host.window.set_size_request(lw_i32, lh_i32);
-            host.window.resize(lw_i32, lh_i32);
             let _ = host.presenter.present(pixmap, scale, 255);
-
-            if is_wayland_display() {
-                host.window.hide();
-                host.window.realize();
-                apply_empty_input_shape(&host.window);
-                if let Some(gdk_win) = host.window.window() {
-                    let anchor = gdk::Rectangle::new(
-                        target_rect.x.round() as i32,
-                        target_rect.y.round() as i32,
-                        target_rect.w.round().max(1.0) as i32,
-                        target_rect.h.round().max(1.0) as i32,
-                    );
-                    gdk_win.move_to_rect(
-                        &anchor,
-                        gdk::Gravity::North,
-                        gdk::Gravity::South,
-                        gdk::AnchorHints::FLIP_Y | gdk::AnchorHints::SLIDE_X,
-                        0,
-                        -6,
-                    );
-                }
-                host.window.show();
-            } else {
-                let lx = (f64::from(x11_screen_pos.0) / scale.max(1.0)).round() as i32;
-                let ly = (f64::from(x11_screen_pos.1) / scale.max(1.0)).round() as i32;
-                host.window.move_(lx, ly);
-                host.window.show();
-                apply_empty_input_shape(&host.window);
-            }
-        }
+            host.window.clone()
+        })
     });
+
+    if let Some(win) = win {
+        win.set_size_request(lw_i32, lh_i32);
+        win.resize(lw_i32, lh_i32);
+        if is_wayland_display() {
+            win.hide();
+            win.realize();
+            apply_empty_input_shape(&win);
+            if let Some(gdk_win) = win.window() {
+                let anchor = gdk::Rectangle::new(
+                    target_rect.x.round() as i32,
+                    target_rect.y.round() as i32,
+                    target_rect.w.round().max(1.0) as i32,
+                    target_rect.h.round().max(1.0) as i32,
+                );
+                gdk_win.move_to_rect(
+                    &anchor,
+                    gdk::Gravity::North,
+                    gdk::Gravity::South,
+                    gdk::AnchorHints::FLIP_Y | gdk::AnchorHints::SLIDE_X,
+                    0,
+                    -6,
+                );
+            }
+            win.show();
+        } else {
+            let lx = (f64::from(x11_screen_pos.0) / scale.max(1.0)).round() as i32;
+            let ly = (f64::from(x11_screen_pos.1) / scale.max(1.0)).round() as i32;
+            win.move_(lx, ly);
+            win.show();
+            apply_empty_input_shape(&win);
+        }
+    }
 }
