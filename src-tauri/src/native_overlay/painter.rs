@@ -114,11 +114,58 @@ const CLAUDE_ICON_PATH: &str = "M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.7
 
 const ANTIGRAVITY_ICON_PATH: &str = "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
 
+/// Whether a focused control shows its focus ring, mirroring the WebView: CSS
+/// `:focus-visible` only matches after keyboard input (a pointer press moves
+/// focus without a ring), and `:focus` stops matching while the page's window
+/// is inactive. The focused control itself is kept for accessibility and
+/// keyboard activation either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FocusRing {
+    keyboard: bool,
+    window_inactive: bool,
+}
+
+impl FocusRing {
+    pub fn visible(self) -> bool {
+        self.keyboard && !self.window_inactive
+    }
+
+    /// Records keyboard input. Key events only reach the active window, so this
+    /// also marks the window active. Returns whether visibility changed.
+    pub fn keyboard_input(&mut self) -> bool {
+        let was = self.visible();
+        self.keyboard = true;
+        self.window_inactive = false;
+        was != self.visible()
+    }
+
+    /// Records a pointer press. Returns whether visibility changed.
+    pub fn pointer_input(&mut self) -> bool {
+        let was = self.visible();
+        self.keyboard = false;
+        was != self.visible()
+    }
+
+    /// Records the window gaining or losing OS focus. Returns whether visibility changed.
+    pub fn window_focus_changed(&mut self, focused: bool) -> bool {
+        let was = self.visible();
+        self.window_inactive = !focused;
+        was != self.visible()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PopoverInteraction {
     pub hovered_control: Option<ControlId>,
     pub focused_control: Option<ControlId>,
+    pub focus_ring: FocusRing,
     pub legend_open: bool,
+}
+
+impl PopoverInteraction {
+    fn ring_on(&self, id: &ControlId) -> bool {
+        self.focus_ring.visible() && self.focused_control.as_ref() == Some(id)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,12 +174,42 @@ pub struct PaintInteraction {
     pub hovered_control: Option<ControlId>,
     pub pressed_control: Option<ControlId>,
     pub focused_control: Option<ControlId>,
+    pub focus_ring: FocusRing,
     pub peek_window_id: Option<String>,
     pub scroll_y: f32,
     pub transitions: TransitionValues,
 }
 
 impl PaintInteraction {
+    /// Whether `id` is focused and its focus ring should be painted.
+    pub fn ring_on(&self, id: &ControlId) -> bool {
+        self.focus_ring.visible() && self.focused_control.as_ref() == Some(id)
+    }
+
+    /// Records a pointer press: the pressed control takes focus without a ring.
+    /// Returns whether the painted ring changed.
+    pub fn focus_by_pointer(&mut self, id: Option<ControlId>) -> bool {
+        let before = self
+            .focused_control
+            .clone()
+            .filter(|_| self.focus_ring.visible());
+        if id.is_some() {
+            self.focused_control = id;
+        }
+        self.focus_ring.pointer_input();
+        before.is_some()
+    }
+
+    /// Records keyboard input. Returns whether the painted ring changed.
+    pub fn keyboard_input(&mut self) -> bool {
+        self.focus_ring.keyboard_input() && self.focused_control.is_some()
+    }
+
+    /// Records the window gaining or losing OS focus. Returns whether the painted ring changed.
+    pub fn window_focus_changed(&mut self, focused: bool) -> bool {
+        self.focus_ring.window_focus_changed(focused) && self.focused_control.is_some()
+    }
+
     fn more_menu_hover_t(&self) -> f32 {
         self.transitions.more_menu_hover.unwrap_or_else(|| {
             if self.hovered_control.as_ref() == Some(&ControlId::MoreMenu) {
@@ -156,7 +233,7 @@ impl PaintInteraction {
     fn small_menu_opacity_t(&self) -> f32 {
         self.transitions.more_menu_opacity.unwrap_or_else(|| {
             if self.card_hovered
-                || self.focused_control.as_ref() == Some(&ControlId::MoreMenu)
+                || self.ring_on(&ControlId::MoreMenu)
                 || self.hovered_control.as_ref() == Some(&ControlId::MoreMenu)
             {
                 1.0
@@ -359,8 +436,7 @@ impl OverlayPainter {
             let link_rect = LogicalRect::new(copy_x, 29.0, link_w.max(24.0), 16.0);
             let link_hovered =
                 interaction.hovered_control.as_ref() == Some(&ControlId::OpenSettings);
-            let link_focused =
-                interaction.focused_control.as_ref() == Some(&ControlId::OpenSettings);
+            let link_focused = interaction.ring_on(&ControlId::OpenSettings);
             let link_col = if link_hovered {
                 [0xb8, 0xd0, 0xff, 255]
             } else {
@@ -407,7 +483,7 @@ impl OverlayPainter {
                 interaction.more_menu_hover_t(),
                 interaction.more_menu_press_t(),
                 small_menu_opacity,
-                interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+                interaction.ring_on(&ControlId::MoreMenu),
                 ts,
             );
             hit_map.push_control(InteractiveRegion {
@@ -522,7 +598,7 @@ impl OverlayPainter {
                     SmallActionKind::GrantConsent => ControlId::ConsentGrant(cell.provider),
                 };
                 let hovered = interaction.hovered_control.as_ref() == Some(&ctrl_id);
-                let focused = interaction.focused_control.as_ref() == Some(&ctrl_id);
+                let focused = interaction.ring_on(&ctrl_id);
                 let btn_r = 16.5f32;
                 let btn_rect =
                     LogicalRect::new(ring_cx - btn_r, ring_cy - btn_r, btn_r * 2.0, btn_r * 2.0);
@@ -671,7 +747,7 @@ impl OverlayPainter {
             interaction.more_menu_hover_t(),
             interaction.more_menu_press_t(),
             small_menu_opacity,
-            interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.ring_on(&ControlId::MoreMenu),
             ts,
         );
         hit_map.push_control(InteractiveRegion {
@@ -727,7 +803,7 @@ impl OverlayPainter {
             interaction.more_menu_hover_t(),
             interaction.more_menu_press_t(),
             1.0,
-            interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.ring_on(&ControlId::MoreMenu),
             ts,
         );
 
@@ -797,7 +873,7 @@ impl OverlayPainter {
                 ButtonStyle::Primary,
                 12.5,
                 interaction.hovered_control.as_ref() == Some(&ControlId::OpenSettings),
-                interaction.focused_control.as_ref() == Some(&ControlId::OpenSettings),
+                interaction.ring_on(&ControlId::OpenSettings),
                 false,
                 scale,
                 ts,
@@ -853,7 +929,7 @@ impl OverlayPainter {
                 let id = ControlId::ProviderChip(chip.provider);
                 let crect = LogicalRect::new(cx, pill_rect.y + 3.0, 26.0, 22.0);
                 let hovered = interaction.hovered_control.as_ref() == Some(&id);
-                let focused = interaction.focused_control.as_ref() == Some(&id);
+                let focused = interaction.ring_on(&id);
 
                 let active_t = interaction
                     .transitions
@@ -1169,8 +1245,7 @@ impl OverlayPainter {
                                 );
                                 let hovered =
                                     interaction.hovered_control.as_ref() == Some(&peek_id);
-                                let focused =
-                                    interaction.focused_control.as_ref() == Some(&peek_id);
+                                let focused = interaction.ring_on(&peek_id);
                                 let highlight_t = interaction
                                     .transitions
                                     .peek_highlight
@@ -1317,7 +1392,7 @@ impl OverlayPainter {
                                     ButtonStyle::Ghost,
                                     11.5,
                                     interaction.hovered_control.as_ref() == Some(&id),
-                                    interaction.focused_control.as_ref() == Some(&id),
+                                    interaction.ring_on(&id),
                                     disabled,
                                     scale,
                                     ts,
@@ -1365,7 +1440,7 @@ impl OverlayPainter {
                                     ButtonStyle::Soft,
                                     11.5,
                                     interaction.hovered_control.as_ref() == Some(&id),
-                                    interaction.focused_control.as_ref() == Some(&id),
+                                    interaction.ring_on(&id),
                                     choose.pending,
                                     scale,
                                     ts,
@@ -1413,7 +1488,7 @@ impl OverlayPainter {
                                     ButtonStyle::Primary,
                                     11.5,
                                     interaction.hovered_control.as_ref() == Some(&id),
-                                    interaction.focused_control.as_ref() == Some(&id),
+                                    interaction.ring_on(&id),
                                     consent.pending,
                                     scale,
                                     ts,
@@ -2512,7 +2587,7 @@ impl OverlayPainter {
         // Vector ⓘ legend button (18x18)
         let legend_rect = LogicalRect::new(fx, y, 18.0, 18.0);
         let legend_hov = interaction.hovered_control == Some(ControlId::PopoverLegend);
-        let legend_foc = interaction.focused_control == Some(ControlId::PopoverLegend);
+        let legend_foc = interaction.ring_on(&ControlId::PopoverLegend);
         let info_col = if legend_hov || interaction.legend_open {
             TEXT_1
         } else {
@@ -2543,7 +2618,7 @@ impl OverlayPainter {
                 (self.measure_text_width(link_label, 11.0, Weight::BOLD, scale) + 12.0).ceil();
             let link_rect = LogicalRect::new(x0 + cw - lw_btn, y, lw_btn, 18.0);
             let link_hov = interaction.hovered_control == Some(ControlId::PopoverWeeklyPlan);
-            let link_foc = interaction.focused_control == Some(ControlId::PopoverWeeklyPlan);
+            let link_foc = interaction.ring_on(&ControlId::PopoverWeeklyPlan);
             if link_hov {
                 let lp = rounded_rect_path(link_rect.x, link_rect.y, link_rect.w, link_rect.h, 5.0);
                 let mut lbg = Paint {
@@ -3257,7 +3332,7 @@ impl OverlayPainter {
                 ButtonStyle::Soft,
                 11.5,
                 interaction.hovered_control.as_ref() == Some(&ControlId::OpenSettings),
-                interaction.focused_control.as_ref() == Some(&ControlId::OpenSettings),
+                interaction.ring_on(&ControlId::OpenSettings),
                 false,
                 scale,
                 ts,
@@ -3279,7 +3354,7 @@ impl OverlayPainter {
                 interaction.more_menu_hover_t(),
                 interaction.more_menu_press_t(),
                 1.0,
-                interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+                interaction.ring_on(&ControlId::MoreMenu),
                 ts,
             );
             hit_map.push_control(InteractiveRegion {
@@ -3304,7 +3379,7 @@ impl OverlayPainter {
             interaction.more_menu_hover_t(),
             interaction.more_menu_press_t(),
             1.0,
-            interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu),
+            interaction.ring_on(&ControlId::MoreMenu),
             ts,
         );
         hit_map.push_control(InteractiveRegion {
@@ -3403,7 +3478,7 @@ impl OverlayPainter {
                         ButtonStyle::Soft,
                         10.5,
                         interaction.hovered_control.as_ref() == Some(&id),
-                        interaction.focused_control.as_ref() == Some(&id),
+                        interaction.ring_on(&id),
                         action.pending,
                         scale,
                         ts,
@@ -3637,7 +3712,7 @@ impl OverlayPainter {
                         ButtonStyle::Soft,
                         10.5,
                         interaction.hovered_control.as_ref() == Some(&id),
-                        interaction.focused_control.as_ref() == Some(&id),
+                        interaction.ring_on(&id),
                         action.pending,
                         scale,
                         ts,
@@ -5389,6 +5464,74 @@ mod tests {
             assert_eq!(pixmap.width(), (width * scale).round() as u32);
             assert_eq!(pixmap.height(), (height * scale).round() as u32);
         }
+    }
+
+    #[test]
+    fn pointer_focus_paints_no_ring_until_keyboard_input_in_an_active_window() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("test-fixtures");
+        let fixture_str = std::fs::read_to_string(dir.join("overlay-contract-fixture.json"))
+            .expect("read contract fixture");
+        let fixture: FixtureFile = serde_json::from_str(&fixture_str).expect("parse fixture");
+        let scenario = &fixture.scenarios[0];
+        let usage = UsageViewState {
+            revision: 1,
+            providers: scenario.providers.clone(),
+            layout: project_overlay_layout(&scenario.providers, &scenario.saved_display_providers),
+        };
+        let middle = build_middle_overlay(
+            &usage,
+            &scenario.pace,
+            &HashMap::new(),
+            ClockContext::fixed(fixture.now_ms, 9 * 3600),
+            Language::En,
+        );
+        let mut painter = OverlayPainter::new(None);
+        let mut render = |interaction: &PaintInteraction| {
+            let mut hit_map = OverlayHitMap::default();
+            painter
+                .render_middle(&middle, interaction, 1.0, &mut hit_map)
+                .data()
+                .to_vec()
+        };
+        let plain = render(&PaintInteraction::default());
+        let menu = ControlId::MoreMenu;
+
+        let mut interaction = PaintInteraction::default();
+        assert!(!interaction.focus_by_pointer(Some(menu.clone())));
+        assert_eq!(interaction.focused_control, Some(menu.clone()));
+        assert!(!interaction.ring_on(&menu));
+        assert!(
+            render(&interaction) == plain,
+            "a click must not paint a ring"
+        );
+
+        assert!(interaction.keyboard_input());
+        assert!(interaction.ring_on(&menu));
+        assert!(
+            render(&interaction) != plain,
+            "keyboard focus paints a ring"
+        );
+
+        assert!(interaction.window_focus_changed(false));
+        assert!(
+            render(&interaction) == plain,
+            "an inactive window hides the ring"
+        );
+        assert!(interaction.window_focus_changed(true));
+        assert!(interaction.ring_on(&menu));
+
+        assert!(interaction.window_focus_changed(false));
+        assert!(
+            interaction.keyboard_input(),
+            "key input implies an active window"
+        );
+
+        assert!(interaction.focus_by_pointer(None));
+        assert_eq!(interaction.focused_control, Some(menu));
+        assert!(render(&interaction) == plain);
     }
 
     #[test]

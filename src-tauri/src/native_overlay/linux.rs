@@ -281,6 +281,7 @@ impl NativeOverlayController {
                 if !focused {
                     ctrl_for_ev.hide_tooltip();
                 }
+                ctrl_for_ev.on_main_focus_changed(*focused);
                 if !is_wayland_display() {
                     ctrl_for_ev.on_popover_focus_changed(&app_for_ev, PopoverSide::Main, *focused);
                 }
@@ -706,7 +707,20 @@ impl NativeOverlayController {
         }
     }
 
+    fn on_main_focus_changed(&self, focused: bool) {
+        let changed = self
+            .state
+            .lock()
+            .is_ok_and(|mut g| g.interaction.window_focus_changed(focused));
+        if changed {
+            self.redraw();
+        }
+    }
+
     pub fn on_popover_focus_changed(&self, app: &AppHandle, side: PopoverSide, focused: bool) {
+        if side == PopoverSide::Popover {
+            self.popover.on_window_focus_changed(focused, &self.painter);
+        }
         self.popover.on_focus_changed(app, side, focused);
     }
 
@@ -808,7 +822,8 @@ impl NativeOverlayController {
                     let mut guard = self.state.lock().unwrap();
                     let c = guard.interaction.focused_control.as_ref() != Some(&id);
                     guard.interaction.focused_control = Some(id);
-                    c
+                    // Assistive-technology focus is shown like keyboard focus.
+                    guard.interaction.keyboard_input() || c
                 };
                 if changed {
                     self.redraw();
@@ -1075,7 +1090,7 @@ impl NativeOverlayController {
             }
             WindowInputEvent::LeftDown { x, y } => {
                 self.hide_tooltip();
-                let (hit_ctrl, cursor, clear_peek) = {
+                let (hit_ctrl, cursor, clear_peek, ring_hidden) = {
                     let mut guard = self.state.lock().unwrap();
                     let scale = guard.scale.max(1.0) as f32;
                     let lx = x as f32 / scale;
@@ -1084,16 +1099,20 @@ impl NativeOverlayController {
                         .hit_map
                         .hit_control(lx, ly)
                         .map(|h| (h.id.clone(), h.enabled, h.cursor, h.rect));
+                    // A press moves focus like the WebView's buttons, without a focus ring.
                     if let Some((ref id, enabled, cur, _)) = hit {
                         if enabled {
                             guard.interaction.pressed_control = Some(id.clone());
-                            guard.interaction.focused_control = Some(id.clone());
                         }
-                        (hit, cur, false)
+                        guard
+                            .interaction
+                            .focus_by_pointer(enabled.then(|| id.clone()));
+                        (hit, cur, false, false)
                     } else {
                         guard.interaction.pressed_control = None;
+                        let ring_hidden = guard.interaction.focus_by_pointer(None);
                         let had_peek = guard.interaction.peek_window_id.take().is_some();
-                        (None, CursorKind::Arrow, had_peek)
+                        (None, CursorKind::Arrow, had_peek, ring_hidden)
                     }
                 };
                 if let Some((id, enabled, _, rect)) = hit_ctrl {
@@ -1108,6 +1127,8 @@ impl NativeOverlayController {
                 } else {
                     if clear_peek {
                         self.popover.close();
+                    }
+                    if clear_peek || ring_hidden {
                         self.redraw();
                     }
                     let layer_shell_active =
@@ -1151,6 +1172,11 @@ impl NativeOverlayController {
                 }
             }
             WindowInputEvent::Key(key) => {
+                let ring_shown = self.state.lock().unwrap().interaction.keyboard_input();
+                // Tab and Escape repaint below once focus has moved or cleared.
+                if ring_shown && !matches!(key, KeyEvent::Tab { .. } | KeyEvent::Escape) {
+                    self.redraw();
+                }
                 match key {
                     KeyEvent::Tab { shift } => {
                         self.hide_tooltip();
@@ -1163,7 +1189,7 @@ impl NativeOverlayController {
                             guard.interaction.focused_control = next;
                             c
                         };
-                        if changed {
+                        if changed || ring_shown {
                             self.redraw();
                         }
                     }

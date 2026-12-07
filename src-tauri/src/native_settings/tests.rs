@@ -565,6 +565,54 @@ fn confirmation_dialogs_cover_the_background_and_order_buttons_left_to_right() {
 }
 
 #[test]
+fn pointer_focus_has_no_ring_until_keyboard_input_in_an_active_window() {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let mut painter = OverlayPainter::new(Some(&resources));
+    let mut model = model(Language::En);
+    let mut frame = Frame::build(&mut model);
+    let plain = frame.paint(&model, &mut painter, 1.0).data().to_vec();
+    let mut pixels = |model: &mut Model| {
+        let mut frame = Frame::build(model);
+        frame.paint(model, &mut painter, 1.0).data().to_vec()
+    };
+
+    let snapshot = frame.tree(&model, 1.0);
+    let close = snapshot
+        .tree
+        .nodes
+        .iter()
+        .find(|(id, _)| snapshot.control_map.get(id) == Some(&ControlId::Settings(Target::Close)))
+        .and_then(|(_, node)| node.bounds())
+        .unwrap();
+    let (x, y) = (
+        ((close.x0 + close.x1) / 2.0) as i32,
+        ((close.y0 + close.y1) / 2.0) as i32,
+    );
+    model.input(WindowInputEvent::LeftDown { x, y }, &frame, 1.0);
+    model.input(WindowInputEvent::LeftUp { x: 0, y: 0 }, &frame, 1.0);
+    assert_eq!(model.focus, Some(Target::Close));
+    assert_eq!(model.ring_target(), None);
+    assert!(pixels(&mut model) == plain, "a click must not paint a ring");
+
+    // A key that leaves focus in place reveals the ring on the clicked control.
+    model.input(WindowInputEvent::Key(KeyEvent::Left), &frame, 1.0);
+    assert_eq!(model.ring_target(), Some(&Target::Close));
+    assert!(pixels(&mut model) != plain, "keyboard focus paints a ring");
+
+    assert!(model.window_focus_changed(false));
+    assert_eq!(model.ring_target(), None);
+    assert!(
+        pixels(&mut model) == plain,
+        "an inactive window hides the ring"
+    );
+    assert!(model.window_focus_changed(true));
+    assert_eq!(model.ring_target(), Some(&Target::Close));
+
+    model.input(WindowInputEvent::LeftDown { x: 2, y: 2 }, &frame, 1.0);
+    assert_eq!(model.ring_target(), None);
+}
+
+#[test]
 fn executable_actions_follow_reading_order_and_profile_paths_share_metadata_rows() {
     let mut model = model(Language::En);
     let codex = ProviderId::Codex;

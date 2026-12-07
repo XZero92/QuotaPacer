@@ -1,5 +1,6 @@
 use super::view::{Frame, Slider};
 use crate::native_overlay::layout::{CursorKind, KeyEvent, LogicalRect, WindowInputEvent};
+use crate::native_overlay::painter::FocusRing;
 use crate::provider::CliInfo;
 use crate::settings::{EditableProviderSettings, EditableSettings, Language};
 use crate::statusline::StatusLineProfileView;
@@ -107,6 +108,7 @@ pub struct Model {
     pub list: Option<usize>,
     pub confirm_close: bool,
     pub focus: Option<Target>,
+    pub focus_ring: FocusRing,
     pub hover: Option<Target>,
     pub tooltip: Option<(LogicalRect, String)>,
     pub active: Option<Target>,
@@ -141,6 +143,7 @@ impl Model {
             list: None,
             confirm_close: false,
             focus: None,
+            focus_ring: FocusRing::default(),
             hover: None,
             tooltip: None,
             active: None,
@@ -163,6 +166,17 @@ impl Model {
 
     pub fn ready(&self) -> bool {
         self.saved.is_some() && !self.busy()
+    }
+
+    /// The focused control whose focus ring is painted: like the WebView's
+    /// `:focus-visible`, only after keyboard input and while the window is active.
+    pub fn ring_target(&self) -> Option<&Target> {
+        self.focus.as_ref().filter(|_| self.focus_ring.visible())
+    }
+
+    /// Records the window gaining or losing OS focus. Returns whether the painted ring changed.
+    pub fn window_focus_changed(&mut self, focused: bool) -> bool {
+        self.focus_ring.window_focus_changed(focused) && self.focus.is_some()
     }
 
     fn busy(&self) -> bool {
@@ -533,6 +547,8 @@ impl Model {
                 self.reveal(&target, frame);
                 if action == Action::Focus {
                     self.focus = Some(target);
+                    // Assistive-technology focus is shown like keyboard focus.
+                    self.focus_ring.keyboard_input();
                 }
             }
             Action::Click => {
@@ -731,6 +747,7 @@ impl Model {
         let mut input = Input::default();
         match event {
             WindowInputEvent::Key(key) => {
+                self.focus_ring.keyboard_input();
                 input.effect = self.key(key, frame);
                 input.redraw = true;
             }
@@ -773,6 +790,8 @@ impl Model {
             WindowInputEvent::LeftDown { x, y } => {
                 let (x, y) = point(x, y);
                 let target = frame.hit(x, y, self.modal());
+                // A press moves focus like the WebView's controls, without a focus ring.
+                self.focus_ring.pointer_input();
                 self.tooltip = None;
                 if !matches!(target, Some(Target::Option(_) | Target::Language)) {
                     self.list = None;

@@ -37,7 +37,7 @@ pub(crate) struct OverlayRenderState {
 impl OverlayRenderState {
     pub(crate) fn sync_transition_targets(&mut self, now: Instant) {
         let more_visible = self.interaction.card_hovered
-            || self.interaction.focused_control.as_ref() == Some(&ControlId::MoreMenu)
+            || self.interaction.ring_on(&ControlId::MoreMenu)
             || self.interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu);
         let more_hovered = self.interaction.hovered_control.as_ref() == Some(&ControlId::MoreMenu);
         let more_pressed = self.interaction.pressed_control.as_ref() == Some(&ControlId::MoreMenu);

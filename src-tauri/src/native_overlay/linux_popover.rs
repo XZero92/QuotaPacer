@@ -185,6 +185,16 @@ impl LinuxNativeLanePopover {
         Ok(())
     }
 
+    pub fn on_window_focus_changed(&self, focused: bool, painter: &Mutex<OverlayPainter>) {
+        let changed = self
+            .state
+            .lock()
+            .is_ok_and(|mut st| st.window_focus_changed(focused));
+        if changed {
+            self.repaint_current(painter);
+        }
+    }
+
     pub fn repaint_current(&self, painter: &Mutex<OverlayPainter>) {
         let (drawer, interaction, scale) = {
             let st = self.state.lock().unwrap();
@@ -478,16 +488,19 @@ impl LinuxNativeLanePopover {
                 (CursorKind::Arrow, false)
             }
             WindowInputEvent::LeftDown { x, y } => {
-                let hit = {
-                    let st = self.state.lock().unwrap();
+                let (hit, ring_hidden) = {
+                    let mut st = self.state.lock().unwrap();
+                    let ring_hidden = st.pointer_input();
                     let scale_f64 = st.scale.max(1.0);
                     let (pad_l, pad_t, _, _) = popover_shadow_insets_px(scale_f64);
                     let scale = scale_f64 as f32;
                     let lx = (x - pad_l) as f32 / scale;
                     let ly = (y - pad_t) as f32 / scale;
-                    st.hit_map
+                    let hit = st
+                        .hit_map
                         .hit_control(lx, ly)
-                        .map(|h| (h.id.clone(), h.cursor))
+                        .map(|h| (h.id.clone(), h.cursor));
+                    (hit, ring_hidden)
                 };
                 if let Some((id, cursor)) = hit {
                     let close = self.activate_control(app, id, painter);
@@ -499,51 +512,57 @@ impl LinuxNativeLanePopover {
                         st.legend_pinned = false;
                         was
                     };
-                    if changed {
+                    if changed || ring_hidden {
                         self.repaint_current(painter);
                     }
                     (CursorKind::Arrow, false)
                 }
             }
-            WindowInputEvent::Key(key) => match key {
-                KeyEvent::Escape => {
-                    let had_pinned = {
-                        let mut st = self.state.lock().unwrap();
-                        let was = st.legend_pinned;
-                        st.legend_pinned = false;
-                        was
-                    };
-                    if had_pinned {
-                        self.repaint_current(painter);
-                        (CursorKind::Arrow, false)
-                    } else {
-                        (CursorKind::Arrow, true)
-                    }
+            WindowInputEvent::Key(key) => {
+                let ring_shown = self.state.lock().unwrap().keyboard_input();
+                if ring_shown && !matches!(key, KeyEvent::Tab { .. } | KeyEvent::Escape) {
+                    self.repaint_current(painter);
                 }
-                KeyEvent::Tab { shift } => {
-                    let changed = {
-                        let mut st = self.state.lock().unwrap();
-                        let next = st.hit_map.next_focus(st.focused_control.as_ref(), shift);
-                        let c = st.focused_control != next;
-                        st.focused_control = next;
-                        c
-                    };
-                    if changed {
-                        self.repaint_current(painter);
+                match key {
+                    KeyEvent::Escape => {
+                        let had_pinned = {
+                            let mut st = self.state.lock().unwrap();
+                            let was = st.legend_pinned;
+                            st.legend_pinned = false;
+                            was
+                        };
+                        if had_pinned {
+                            self.repaint_current(painter);
+                            (CursorKind::Arrow, false)
+                        } else {
+                            (CursorKind::Arrow, true)
+                        }
                     }
-                    (CursorKind::Arrow, false)
-                }
-                KeyEvent::Enter | KeyEvent::Space => {
-                    let focused = self.state.lock().unwrap().focused_control.clone();
-                    if let Some(id) = focused {
-                        let close = self.activate_control(app, id, painter);
-                        (CursorKind::Arrow, close)
-                    } else {
+                    KeyEvent::Tab { shift } => {
+                        let changed = {
+                            let mut st = self.state.lock().unwrap();
+                            let next = st.hit_map.next_focus(st.focused_control.as_ref(), shift);
+                            let c = st.focused_control != next;
+                            st.focused_control = next;
+                            c
+                        };
+                        if changed || ring_shown {
+                            self.repaint_current(painter);
+                        }
                         (CursorKind::Arrow, false)
                     }
+                    KeyEvent::Enter | KeyEvent::Space => {
+                        let focused = self.state.lock().unwrap().focused_control.clone();
+                        if let Some(id) = focused {
+                            let close = self.activate_control(app, id, painter);
+                            (CursorKind::Arrow, close)
+                        } else {
+                            (CursorKind::Arrow, false)
+                        }
+                    }
+                    _ => (CursorKind::Arrow, false),
                 }
-                _ => (CursorKind::Arrow, false),
-            },
+            }
             _ => (CursorKind::Arrow, false),
         }
     }
@@ -561,7 +580,8 @@ impl LinuxNativeLanePopover {
                     let mut st = self.state.lock().unwrap();
                     let c = st.focused_control.as_ref() != Some(&id);
                     st.focused_control = Some(id);
-                    c
+                    // Assistive-technology focus is shown like keyboard focus.
+                    st.keyboard_input() || c
                 };
                 if changed {
                     self.repaint_current(painter);

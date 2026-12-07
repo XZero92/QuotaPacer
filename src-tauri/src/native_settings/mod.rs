@@ -348,6 +348,13 @@ fn install_events(window: &Window, generation: u64) {
                 }
             }
         }
+        WindowEvent::Focused(focused) => {
+            with_host(generation, |host| {
+                if host.model.window_focus_changed(*focused) {
+                    host.render();
+                }
+            });
+        }
         WindowEvent::Destroyed => {
             drop_host(generation);
             handle_settings_window_destroyed(&app, generation);

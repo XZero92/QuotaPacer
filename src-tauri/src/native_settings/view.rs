@@ -1211,7 +1211,7 @@ impl Frame {
         scale: f32,
     ) {
         let target = entry.target.as_ref();
-        let focused = target.is_some() && target == model.focus.as_ref();
+        let focused = target.is_some() && target == model.ring_target();
         let hovered = target.is_some() && target == model.hover.as_ref();
         let active = target.is_some() && target == model.active.as_ref();
         match entry.visual {
