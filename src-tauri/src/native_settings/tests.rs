@@ -472,6 +472,146 @@ fn tooltip_fits_short_labels_and_wraps_long_values_inside_the_window() {
 }
 
 #[test]
+fn confirmation_dialogs_cover_the_background_and_order_buttons_left_to_right() {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let mut painter = OverlayPainter::new(Some(&resources));
+    for (action, title, expected) in [
+        (
+            None,
+            "Save your changes?",
+            vec![Target::SaveAndClose, Target::Discard, Target::KeepEditing],
+        ),
+        (
+            Some(StatusLineAction::Connect),
+            "Connect Claude statusLine?",
+            vec![Target::ConfirmStatusLine, Target::CancelStatusLine],
+        ),
+        (
+            Some(StatusLineAction::Disconnect),
+            "Disconnect statusLine?",
+            vec![Target::ConfirmStatusLine, Target::CancelStatusLine],
+        ),
+    ] {
+        let mut model = model(Language::En);
+        if let Some(action) = action {
+            let status = if action == StatusLineAction::Disconnect {
+                StatusLineStatus::Connected
+            } else {
+                StatusLineStatus::Absent
+            };
+            let profile = profile(status);
+            let target = Target::StatusLine(profile.settings_path.clone(), action);
+            model.profiles = vec![profile];
+            model.section = Some(Section::Services);
+            click(&mut model, target);
+        } else {
+            click(&mut model, Target::Launch);
+            click(&mut model, Target::Close);
+        }
+        let mut frame = Frame::build(&mut model);
+        let pixels = frame.paint(&model, &mut painter, 1.0);
+        let snapshot = frame.tree(&model, 1.0);
+        let dialog = &snapshot
+            .tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::AlertDialog)
+            .unwrap()
+            .1;
+        assert_eq!(dialog.label(), Some(title));
+        assert!(dialog.is_modal());
+        let rect = dialog.bounds().unwrap();
+        let x = rect.x0 as usize + 10;
+        let y = ((rect.y0 + rect.y1) / 2.0) as usize;
+        let offset = (y * pixels.width() as usize + x) * 4;
+        assert_eq!(
+            &pixels.data()[offset..offset + 4],
+            &crate::native_overlay::painter::SURFACE_2,
+        );
+
+        let buttons: Vec<_> = dialog
+            .children()
+            .iter()
+            .filter_map(|id| {
+                let ControlId::Settings(target) = snapshot.control_map.get(id)? else {
+                    return None;
+                };
+                let (_, button) = snapshot
+                    .tree
+                    .nodes
+                    .iter()
+                    .find(|(node_id, _)| node_id == id)?;
+                assert_eq!(button.role(), Role::Button);
+                assert!(button.supports_action(Action::Click));
+                Some((target.clone(), button.bounds().unwrap()))
+            })
+            .collect();
+        assert_eq!(
+            buttons.iter().map(|(target, _)| target).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(frame.tab_order(true), expected);
+        assert!(buttons
+            .windows(2)
+            .all(|pair| pair[0].1.x1 + 8.0 == pair[1].1.x0));
+        assert_eq!(buttons.last().unwrap().1.x1, rect.x1 - 21.0);
+        assert_eq!(
+            snapshot.control_map.get(&snapshot.tree.focus),
+            Some(&ControlId::Settings(expected.last().unwrap().clone()))
+        );
+        let enter = model.input(WindowInputEvent::Key(KeyEvent::Enter), &frame, 1.0);
+        assert!(enter.effect.is_none() && !model.modal());
+    }
+}
+
+#[test]
+fn executable_actions_follow_reading_order_and_profile_paths_share_metadata_rows() {
+    let mut model = model(Language::En);
+    let codex = ProviderId::Codex;
+    model
+        .draft
+        .providers
+        .iter_mut()
+        .find(|provider| provider.provider == codex)
+        .unwrap()
+        .executable_path = Some("C:/fixture/codex.exe".into());
+    model.profiles = [StatusLineStatus::Absent, StatusLineStatus::Connected]
+        .into_iter()
+        .enumerate()
+        .map(|(index, status)| {
+            let mut profile = profile(status);
+            profile.settings_path = format!("C:/fixture/claude-{index}/settings.json");
+            profile
+        })
+        .collect();
+    model.section = Some(Section::Services);
+    let frame = Frame::build(&mut model);
+    let choose = Target::Choose(codex);
+    let reset = Target::Reset(codex);
+    let order = frame.tab_order(false);
+    assert!(order
+        .windows(2)
+        .any(|pair| pair == [choose.clone(), reset.clone()]));
+    assert!(frame.body_rect(&choose).unwrap().right() < frame.body_rect(&reset).unwrap().x);
+
+    let tree = frame.tree(&model, 1.0).tree;
+    let row = |label: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap()
+    };
+    let received = row("Last received: No data received yet");
+    let path = row("C:/fixture/claude-0/settings.json");
+    assert!(received.y1 > received.y0);
+    assert_eq!(received.y0, path.y0);
+    assert!(received.x1 < path.x0);
+}
+
+#[test]
 fn settings_cpu_raster_matches_golden_pngs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let resources = root.join("resources");

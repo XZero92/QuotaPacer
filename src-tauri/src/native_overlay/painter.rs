@@ -32,6 +32,10 @@ use tiny_skia::{
 
 /// U+2060 WORD JOINER: forbids a line break on either side and is never drawn.
 const WORD_JOINER: char = '\u{2060}';
+const TOOLTIP_TEXT_WIDTH: f32 = 296.0;
+const TOOLTIP_FONT_SIZE: f32 = 11.0;
+const TOOLTIP_LINE_HEIGHT: f32 = 15.0;
+const TOOLTIP_MAX_LINES: usize = 16;
 
 fn is_hangul(c: char) -> bool {
     matches!(
@@ -1634,19 +1638,16 @@ impl OverlayPainter {
 
     /// Renders a compact dark tooltip card and returns `(pixmap, logical_w, logical_h)`.
     pub fn render_tooltip(&mut self, text: &str, scale: f32) -> (Pixmap, f32, f32) {
-        let max_inner_w = 296.0f32;
         let pad_x = 9.0f32;
         let pad_y = 6.0f32;
-        let font_size = 11.0f32;
-        let line_h = 15.0f32;
-        let lines = self.wrap_text_lines(text, font_size, Weight::SEMIBOLD, max_inner_w, 3, scale);
+        let lines = self.tooltip_lines(text, scale);
         let content_w = lines
             .iter()
-            .map(|l| self.measure_text_width(l, font_size, Weight::SEMIBOLD, scale))
+            .map(|line| self.measure_text_width(line, TOOLTIP_FONT_SIZE, Weight::SEMIBOLD, scale))
             .fold(0.0f32, f32::max)
-            .clamp(32.0, max_inner_w);
+            .clamp(32.0, TOOLTIP_TEXT_WIDTH);
         let lw = (content_w + pad_x * 2.0).ceil();
-        let lh = (lines.len().max(1) as f32 * line_h + pad_y * 2.0).ceil();
+        let lh = (lines.len().max(1) as f32 * TOOLTIP_LINE_HEIGHT + pad_y * 2.0).ceil();
         let pw = (lw * scale).round().max(1.0) as u32;
         let ph = (lh * scale).round().max(1.0) as u32;
         let mut pixmap = Pixmap::new(pw, ph).expect("tooltip pixmap");
@@ -1677,18 +1678,54 @@ impl OverlayPainter {
         );
 
         for (i, line) in lines.iter().enumerate() {
-            self.draw_text(
+            self.draw_text_clipped(
                 &mut pixmap,
                 line,
                 pad_x,
-                pad_y + i as f32 * line_h,
-                font_size,
+                pad_y + i as f32 * TOOLTIP_LINE_HEIGHT,
+                TOOLTIP_FONT_SIZE,
                 Weight::SEMIBOLD,
                 TEXT_1,
+                lw - pad_x * 2.0,
                 scale,
             );
         }
         (pixmap, lw, lh)
+    }
+
+    fn tooltip_lines(&mut self, text: &str, scale: f32) -> Vec<String> {
+        // Shape one extra line to detect overflow without laying out an unbounded tooltip.
+        let buffer = self.layout_wrapped(
+            text,
+            TOOLTIP_FONT_SIZE,
+            TOOLTIP_LINE_HEIGHT,
+            Weight::SEMIBOLD,
+            TOOLTIP_TEXT_WIDTH,
+            (TOOLTIP_MAX_LINES + 1) as f32 * TOOLTIP_LINE_HEIGHT,
+            scale,
+        );
+        let mut runs = buffer.layout_runs();
+        let mut lines: Vec<String> = runs
+            .by_ref()
+            .take(TOOLTIP_MAX_LINES)
+            .map(|run| {
+                let start = run
+                    .glyphs
+                    .iter()
+                    .map(|glyph| glyph.start)
+                    .min()
+                    .unwrap_or(0);
+                let end = run.glyphs.iter().map(|glyph| glyph.end).max().unwrap_or(0);
+                run.text[start..end]
+                    .chars()
+                    .filter(|&c| c != WORD_JOINER)
+                    .collect()
+            })
+            .collect();
+        if runs.next().is_some() {
+            lines.last_mut().unwrap().push('…');
+        }
+        lines
     }
 
     /// Renders the native lane popover (`LaneDrawer`) at exact card width `344px` and one of the
@@ -5309,6 +5346,49 @@ mod tests {
         let lines = wrapped_lines(&mut painter, path, 160.0);
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|line| !line.is_empty()));
+    }
+
+    #[test]
+    fn overlay_tooltip_wraps_words_and_long_paths_and_marks_truncation() {
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let mut painter = OverlayPainter::new(Some(&resources));
+        let paragraph =
+            "This tooltip explains how usage and pace affect the weekly plan. ".repeat(5);
+        let path = format!("C:/fixture/{}/claude.exe", "unbroken".repeat(31));
+        let oversized = format!("C:/fixture/{}", "unbroken".repeat(200));
+        for scale in [1.0, 2.0] {
+            assert_eq!(
+                painter.tooltip_lines("Show details", scale),
+                ["Show details"]
+            );
+            let lines = painter.tooltip_lines(paragraph.trim_end(), scale);
+            assert!(lines.len() > 3);
+            assert_eq!(
+                lines.join(" ").split_whitespace().collect::<Vec<_>>(),
+                paragraph.split_whitespace().collect::<Vec<_>>()
+            );
+            let path_lines = painter.tooltip_lines(&path, scale);
+            assert!(path_lines.len() > 3);
+            assert_eq!(path_lines.concat(), path);
+            for line in lines.iter().chain(&path_lines) {
+                assert!(
+                    painter.measure_text_width(line, TOOLTIP_FONT_SIZE, Weight::SEMIBOLD, scale)
+                        <= TOOLTIP_TEXT_WIDTH + 0.5,
+                    "overwide tooltip line: {line:?}"
+                );
+            }
+            let truncated = painter.tooltip_lines(&oversized, scale);
+            assert_eq!(truncated.len(), TOOLTIP_MAX_LINES);
+            assert!(truncated.last().unwrap().ends_with('…'));
+            let (pixmap, width, height) = painter.render_tooltip(&oversized, scale);
+            assert!(width <= TOOLTIP_TEXT_WIDTH + 18.0);
+            assert_eq!(
+                height,
+                TOOLTIP_MAX_LINES as f32 * TOOLTIP_LINE_HEIGHT + 12.0
+            );
+            assert_eq!(pixmap.width(), (width * scale).round() as u32);
+            assert_eq!(pixmap.height(), (height * scale).round() as u32);
+        }
     }
 
     #[test]

@@ -39,6 +39,14 @@ const TOOLTIP_SIZE: f32 = 11.0;
 const TOOLTIP_LINE: f32 = 15.0;
 const TOOLTIP_PAD_X: f32 = 7.0;
 const TOOLTIP_PAD_Y: f32 = 4.0;
+const DIALOG_WIDTH: f32 = 420.0;
+const DIALOG_INSET: f32 = 21.0;
+const DIALOG_TITLE_HEIGHT: f32 = 22.0;
+const DIALOG_COPY_SIZE: f32 = 13.0;
+const DIALOG_COPY_LINE: f32 = DIALOG_COPY_SIZE * 1.5;
+const DIALOG_BUTTON_HEIGHT: f32 = 30.0;
+const DIALOG_GAP: f32 = 8.0;
+const DIALOG_COPY_MARGIN: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Area {
@@ -76,6 +84,7 @@ enum Visual {
     BorderedBox([u8; 4], [u8; 4], f32),
     Card,
     Text(f32, [u8; 4], bool),
+    DialogDescription,
     Tooltip,
     TooltipArrow,
     Button(Button),
@@ -750,66 +759,134 @@ impl Frame {
     }
 
     fn close_dialog(&mut self, model: &Model) {
-        self.box_at(
-            Area::Modal,
-            R::new(0.0, 0.0, WIDTH, self.height),
-            [0, 0, 0, 156],
-            0.0,
-        );
         let title = model.text("변경사항을 저장할까요?", "Save your changes?");
         let description = model.text(
             "저장하지 않으면 오버레이 미리보기를 포함한 변경사항이 사라집니다.",
             "Unsaved changes, including the overlay preview, will be lost.",
         );
-        let center = self.height / 2.0;
-        self.panel(
-            Area::Modal,
-            R::new(62.0, center - 78.0, 396.0, 156.0),
+        self.confirmation_dialog(
             title,
+            description,
+            &[
+                (
+                    Target::SaveAndClose,
+                    model.text("저장", "Save"),
+                    Button::Primary,
+                ),
+                (
+                    Target::Discard,
+                    model.text("변경사항 폐기", "Discard changes"),
+                    Button::Danger,
+                ),
+                (
+                    Target::KeepEditing,
+                    model.text("계속 편집", "Keep editing"),
+                    Button::Normal,
+                ),
+            ],
+            !model.saving,
+        );
+    }
+
+    fn confirmation_dialog(
+        &mut self,
+        title: &str,
+        description: &str,
+        buttons: &[(Target, &str, Button)],
+        enabled: bool,
+    ) {
+        self.box_at(
+            Area::Modal,
+            R::new(0.0, 0.0, WIDTH, self.height),
+            [5, 7, 10, 184],
+            0.0,
+        );
+        // Measure dialog content with the same font and scale as the paint pass.
+        let pending_layout = R::new(0.0, 0.0, 0.0, 0.0);
+        self.bordered_box(
+            Area::Modal,
+            pending_layout,
+            SURFACE_2,
+            [255, 255, 255, 31],
+            14.0,
         );
         let dialog = self.elements.last_mut().unwrap();
         dialog.role = Some(Role::AlertDialog);
+        dialog.name = title.into();
         dialog.description = description.into();
-        self.text(
-            Area::Modal,
-            R::new(80.0, center - 60.0, 360.0, 24.0),
-            title,
-            16.0,
-            TEXT_1,
-            true,
-        );
-        self.describe(Area::Modal, 80.0, center - 28.0, 360.0, description);
-        for (offset, width, target, label, style) in [
-            (
-                0.0,
-                74.0,
-                Target::SaveAndClose,
-                model.text("저장", "Save"),
-                Button::Primary,
-            ),
-            (
-                82.0,
-                125.0,
-                Target::Discard,
-                model.text("변경사항 폐기", "Discard changes"),
-                Button::Danger,
-            ),
-            (
-                215.0,
-                112.0,
-                Target::KeepEditing,
-                model.text("계속 편집", "Keep editing"),
-                Button::Normal,
-            ),
-        ] {
+        self.text(Area::Modal, pending_layout, title, 18.0, TEXT_1, true);
+        let mut copy = Element::new(Area::Modal, pending_layout, Visual::DialogDescription);
+        copy.role = Some(Role::Label);
+        copy.text = description.into();
+        self.elements.push(copy);
+        for (target, label, style) in buttons {
             self.button(
                 Area::Modal,
-                R::new(80.0 + offset, center + 23.0, width, 34.0),
-                target,
+                pending_layout,
+                target.clone(),
                 label,
-                !model.saving,
-                style,
+                enabled,
+                *style,
             );
+        }
+    }
+
+    fn layout_confirmation_dialog(&mut self, painter: &mut OverlayPainter, scale: f32) {
+        let Some(start) = self
+            .elements
+            .iter()
+            .position(|entry| entry.role == Some(Role::AlertDialog))
+        else {
+            return;
+        };
+        let [card, heading, description, buttons @ ..] = &mut self.elements[start..] else {
+            return;
+        };
+        let inner_width = DIALOG_WIDTH - DIALOG_INSET * 2.0;
+        let fixed_height = DIALOG_INSET * 2.0
+            + DIALOG_TITLE_HEIGHT
+            + DIALOG_GAP
+            + DIALOG_COPY_MARGIN
+            + DIALOG_BUTTON_HEIGHT;
+        let max_lines = ((self.height - 48.0 - fixed_height) / DIALOG_COPY_LINE)
+            .floor()
+            .max(1.0);
+        let copy_height = painter.measure_wrapped_height(
+            &description.text,
+            DIALOG_COPY_SIZE,
+            DIALOG_COPY_LINE,
+            Weight::SEMIBOLD,
+            inner_width,
+            max_lines * DIALOG_COPY_LINE,
+            scale,
+        );
+        let height = fixed_height + copy_height;
+        let left = (WIDTH - DIALOG_WIDTH) / 2.0;
+        let top = (self.height - height) / 2.0;
+        card.rect = R::new(left, top, DIALOG_WIDTH, height);
+        let x = left + DIALOG_INSET;
+        let y = top + DIALOG_INSET;
+        heading.rect = R::new(x, y, inner_width, DIALOG_TITLE_HEIGHT);
+        description.rect = R::new(
+            x,
+            y + DIALOG_TITLE_HEIGHT + DIALOG_GAP,
+            inner_width,
+            copy_height,
+        );
+        let button_y = description.rect.bottom() + DIALOG_COPY_MARGIN;
+        let mut right = x + inner_width;
+        for button in buttons.iter_mut().rev() {
+            let natural_width = painter
+                .measure_text_width(&button.text, 12.0, Weight::BOLD, scale)
+                .ceil()
+                + 24.0;
+            let width = if matches!(button.visual, Visual::Button(Button::Primary)) {
+                natural_width.max(76.0)
+            } else {
+                natural_width
+            };
+            button.rect = R::new(right - width, button_y, width, DIALOG_BUTTON_HEIGHT);
+            right = button.rect.x - DIALOG_GAP;
         }
     }
 }
@@ -1067,6 +1144,9 @@ impl Frame {
     }
 
     pub fn paint(&mut self, model: &Model, painter: &mut OverlayPainter, scale: f32) -> Pixmap {
+        if model.modal() {
+            self.layout_confirmation_dialog(painter, scale);
+        }
         if let (Some(entry), Some((anchor, text))) = (self.elements.last_mut(), &model.tooltip) {
             if matches!(entry.visual, Visual::Tooltip) {
                 let width = painter
@@ -1194,6 +1274,19 @@ impl Frame {
                     );
                 }
             }
+            Visual::DialogDescription => painter.draw_text_wrapped(
+                canvas,
+                &entry.text,
+                rect.x,
+                rect.y,
+                DIALOG_COPY_SIZE,
+                DIALOG_COPY_LINE,
+                Weight::SEMIBOLD,
+                TEXT_2,
+                rect.w,
+                rect.h,
+                scale,
+            ),
             Visual::Tooltip => {
                 fill_rect(canvas, rect, SURFACE_3, 5.0, scale);
                 stroke_outline(canvas, rect, CONTROL_BORDER, 5.0, scale);

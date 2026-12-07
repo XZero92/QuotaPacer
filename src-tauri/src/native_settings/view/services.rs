@@ -215,17 +215,17 @@ impl Frame {
             model.text("선택", "Choose")
         };
         let choice_width = label_width(choice, 11.0) + 18.0;
-        let choice_x = ROW_RIGHT - choice_width;
         let reset_label = model.text("자동 탐지로 되돌리기", "Reset to auto-detect");
         let reset_width = label_width(reset_label, 11.0) + 18.0;
-        let reset_x = choice_x - 6.0 - reset_width;
-        let path_right = if draft.executable_path.is_some() {
-            reset_x
+        let reset_x = ROW_RIGHT - reset_width;
+        let actions_right = if draft.executable_path.is_some() {
+            reset_x - 6.0
         } else {
-            choice_x
+            ROW_RIGHT
         };
+        let choice_x = actions_right - choice_width;
         self.full_value(
-            R::new(ROW_LEFT, y + 16.0, path_right - ROW_LEFT - 10.0, 16.0),
+            R::new(ROW_LEFT, y + 16.0, choice_x - ROW_LEFT - 10.0, 16.0),
             &path,
         );
         self.button(
@@ -445,22 +445,12 @@ impl Frame {
                     format_reset_time(Some(time), ClockContext::local_now(), model.draft.language)
                 })
                 .unwrap_or_else(|| model.text("수신 기록 없음", "No data received yet").into());
-            self.text(
-                Area::Body,
-                R::new(ROW_LEFT, y + 29.0, ROW_WIDTH, 16.0),
-                format!(
-                    "{} {received}",
-                    model.text("마지막 수신:", "Last received:")
-                ),
-                11.0,
-                TEXT_2,
-                false,
+            let received = format!(
+                "{} {received}",
+                model.text("마지막 수신:", "Last received:")
             );
-            y += 47.0;
-            if model.profiles.len() > 1 {
-                self.full_value(R::new(ROW_LEFT, y, ROW_WIDTH, 16.0), &profile.settings_path);
-                y += 17.0;
-            }
+            let path = (model.profiles.len() > 1).then_some(profile.settings_path.as_str());
+            y = self.statusline_meta(y + 29.0, &received, path);
             if let Some(command) = profile
                 .decoded_original_command
                 .as_ref()
@@ -517,6 +507,45 @@ impl Frame {
         y
     }
 
+    fn statusline_meta(&mut self, y: f32, received: &str, path: Option<&str>) -> f32 {
+        let (line, gap, size) = (16.0, 6.0, 11.0);
+        let width = path.map_or(0.0, |path| label_width(path, size).min(240.0));
+        let fits = path.is_some() && label_width(received, size) + gap + width <= ROW_WIDTH;
+        let received_width = if fits {
+            ROW_WIDTH - width - gap
+        } else {
+            ROW_WIDTH
+        };
+        self.text(
+            Area::Body,
+            R::new(ROW_LEFT, y, received_width, line),
+            received,
+            size,
+            TEXT_2,
+            false,
+        );
+        if let Some(path) = path {
+            let (x, path_y) = if fits {
+                (ROW_RIGHT - width, y)
+            } else {
+                (ROW_LEFT, y + line + gap)
+            };
+            self.text(
+                Area::Body,
+                R::new(x, path_y, width, line),
+                path,
+                size,
+                TEXT_2,
+                false,
+            );
+            let entry = self.elements.last_mut().unwrap();
+            entry.tooltip = Some(path.into());
+            entry.right_aligned = fits;
+            return path_y + line + 2.0;
+        }
+        y + line + 2.0
+    }
+
     pub(super) fn status_dialog(&mut self, model: &Model, path: &str, action: StatusLineAction) {
         let title = match action {
             StatusLineAction::Disconnect => {
@@ -537,53 +566,23 @@ impl Frame {
             model.text(&format!("~/.claude/settings.json({path})의 statusLine 항목을 수정하며, 첫 수정 전 원본 백업을 QuotaPacer 앱 데이터 폴더에 저장합니다. 기존 명령이 있으면 체이닝으로 유지됩니다."),
                 &format!("Modifies the statusLine entry in ~/.claude/settings.json ({path}) and saves a backup of the original file in QuotaPacer's app data folder before the first edit. Any existing command is preserved via chaining.")).to_owned()
         };
-        self.box_at(
-            Area::Modal,
-            R::new(0.0, 0.0, WIDTH, self.height),
-            [0, 0, 0, 156],
-            0.0,
-        );
-        let top = (self.height - 225.0) / 2.0;
-        self.panel(Area::Modal, R::new(51.0, top, 418.0, 225.0), title);
-        let dialog = self.elements.last_mut().unwrap();
-        dialog.role = Some(Role::AlertDialog);
-        dialog.description = description.clone();
-        self.text(
-            Area::Modal,
-            R::new(68.0, top + 18.0, 383.0, 23.0),
-            title,
-            16.0,
-            TEXT_1,
-            true,
-        );
-        self.text(
-            Area::Modal,
-            R::new(68.0, top + 51.0, 383.0, 107.0),
-            description,
-            12.0,
-            TEXT_2,
-            false,
-        );
         let primary = if action == StatusLineAction::Disconnect {
             model.text("해제", "Disconnect")
         } else {
             model.text("확인하고 실행", "Confirm and apply")
         };
-        self.button(
-            Area::Modal,
-            R::new(68.0, top + 167.0, 148.0, 34.0),
-            Target::ConfirmStatusLine,
-            primary,
+        self.confirmation_dialog(
+            title,
+            &description,
+            &[
+                (Target::ConfirmStatusLine, primary, Button::Primary),
+                (
+                    Target::CancelStatusLine,
+                    model.text("취소", "Cancel"),
+                    Button::Normal,
+                ),
+            ],
             true,
-            Button::Primary,
-        );
-        self.button(
-            Area::Modal,
-            R::new(224.0, top + 167.0, 93.0, 34.0),
-            Target::CancelStatusLine,
-            model.text("취소", "Cancel"),
-            true,
-            Button::Normal,
         );
     }
 }
