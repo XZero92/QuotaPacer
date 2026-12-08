@@ -1,0 +1,671 @@
+{
+  "nowMs": 1781533800000,
+  "groupLabels": [
+    ["Claude and GPT models", "Claude & GPT"],
+    ["Claude and﻿GPT MODELS", "Claude & GPT"],
+    ["Claude models ", "Claude models"],
+    ["Claude\u0085models", "Claude\u0085models"]
+  ],
+  "dateSamples": [
+    1767485100,
+    1781514000,
+    1781611200,
+    1781703000,
+    1781816400,
+    1781913540,
+    1798243200
+  ],
+  "scenarios": [
+    {
+      "id": "empty_guide",
+      "savedDisplayProviders": ["codex", "claude_code", "antigravity"],
+      "providers": [],
+      "pace": { "windows": [], "updatedAtByProvider": {} },
+      "drawerWindowIds": []
+    },
+    {
+      "id": "ready_multi_full",
+      "savedDisplayProviders": ["codex", "claude_code", "antigravity"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "codex/primary",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 32,
+              "remainingPercent": 68,
+              "windowDurationMins": 300,
+              "resetsAt": 1781541840,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "codex/secondary",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 38,
+              "remainingPercent": 62,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781773200,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "codex/reserve",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": "Luna",
+              "role": "fallbackReserve",
+              "usedPercent": 0,
+              "remainingPercent": 100,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781773200,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": "codex/primary",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "claude_code/primary",
+              "provider": "claude_code",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 59,
+              "remainingPercent": 41,
+              "windowDurationMins": 300,
+              "resetsAt": 1781539800,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "claude_code/secondary",
+              "provider": "claude_code",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 64,
+              "remainingPercent": 36,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781881200,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": "active",
+          "featuredWindowId": "claude_code/primary",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "antigravity",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "antigravity/gemini-5h",
+              "provider": "antigravity",
+              "scope": "modelGroup",
+              "scopeLabel": "Gemini Models",
+              "role": "regular",
+              "usedPercent": 82,
+              "remainingPercent": 18,
+              "windowDurationMins": 300,
+              "resetsAt": 1781544000,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "antigravity/gemini-noreset",
+              "provider": "antigravity",
+              "scope": "modelGroup",
+              "scopeLabel": "Gemini Models",
+              "role": "regular",
+              "usedPercent": 20,
+              "remainingPercent": 80,
+              "windowDurationMins": 10080,
+              "resetsAt": null,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "antigravity/claude-unused",
+              "provider": "antigravity",
+              "scope": "modelGroup",
+              "scopeLabel": "Claude and GPT models",
+              "role": "regular",
+              "usedPercent": 0,
+              "remainingPercent": 100,
+              "windowDurationMins": 300,
+              "resetsAt": null,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": "antigravity/gemini-5h",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [
+          {
+            "windowId": "codex/primary",
+            "forecastBasis": "recent",
+            "forecastConfidence": "confirmed",
+            "observedSeconds": 5400,
+            "recentUsedPercentPoints": 18,
+            "projectedExhaustionAt": null,
+            "projectedEndPercent": 51,
+            "plannedUsedPercent": null,
+            "planDeltaPercentPoints": null,
+            "planBreakdown": null,
+            "projectedRemainingAtReset": 49,
+            "currentSegmentRemainingPercent": null,
+            "currentSegmentEndsAt": null,
+            "status": "safe"
+          },
+          {
+            "windowId": "codex/secondary",
+            "forecastBasis": "periodAverage",
+            "forecastConfidence": "confirmed",
+            "observedSeconds": 86400,
+            "recentUsedPercentPoints": 12,
+            "projectedExhaustionAt": null,
+            "projectedEndPercent": 56,
+            "plannedUsedPercent": 45,
+            "planDeltaPercentPoints": -7,
+            "planBreakdown": {
+              "kind": "weekly",
+              "currentSegmentIndex": 2,
+              "segments": [
+                { "startsAt": 1781168400, "endsAt": 1781254800, "allocationPercent": 14, "cumulativePercent": 14 },
+                { "startsAt": 1781254800, "endsAt": 1781341200, "allocationPercent": 14, "cumulativePercent": 28 },
+                { "startsAt": 1781341200, "endsAt": 1781427600, "allocationPercent": 20, "cumulativePercent": 48 },
+                { "startsAt": 1781427600, "endsAt": 1781514000, "allocationPercent": 14, "cumulativePercent": 62 },
+                { "startsAt": 1781514000, "endsAt": 1781600400, "allocationPercent": 14, "cumulativePercent": 76 },
+                { "startsAt": 1781600400, "endsAt": 1781686800, "allocationPercent": 12, "cumulativePercent": 88 },
+                { "startsAt": 1781686800, "endsAt": 1781773200, "allocationPercent": 12, "cumulativePercent": 100 }
+              ]
+            },
+            "projectedRemainingAtReset": 44,
+            "currentSegmentRemainingPercent": 10,
+            "currentSegmentEndsAt": 1781586000,
+            "status": "safe"
+          },
+          {
+            "windowId": "claude_code/primary",
+            "forecastBasis": "recent",
+            "forecastConfidence": "provisional",
+            "observedSeconds": 600,
+            "recentUsedPercentPoints": 6,
+            "projectedExhaustionAt": null,
+            "projectedEndPercent": 82,
+            "plannedUsedPercent": null,
+            "planDeltaPercentPoints": null,
+            "planBreakdown": null,
+            "projectedRemainingAtReset": 18,
+            "currentSegmentRemainingPercent": null,
+            "currentSegmentEndsAt": null,
+            "status": "safe"
+          },
+          {
+            "windowId": "claude_code/secondary",
+            "forecastBasis": "recent",
+            "forecastConfidence": "confirmed",
+            "observedSeconds": 43200,
+            "recentUsedPercentPoints": 22,
+            "projectedExhaustionAt": 1781766000,
+            "projectedEndPercent": 118,
+            "plannedUsedPercent": 35,
+            "planDeltaPercentPoints": 29,
+            "planBreakdown": {
+              "kind": "weekly",
+              "currentSegmentIndex": 1,
+              "segments": [
+                { "startsAt": 1781276400, "endsAt": 1781362800, "allocationPercent": 15, "cumulativePercent": 15 },
+                { "startsAt": 1781362800, "endsAt": 1781449200, "allocationPercent": 25, "cumulativePercent": 40 },
+                { "startsAt": 1781449200, "endsAt": 1781535600, "allocationPercent": 15, "cumulativePercent": 55 },
+                { "startsAt": 1781535600, "endsAt": 1781622000, "allocationPercent": 15, "cumulativePercent": 70 },
+                { "startsAt": 1781622000, "endsAt": 1781708400, "allocationPercent": 10, "cumulativePercent": 80 },
+                { "startsAt": 1781708400, "endsAt": 1781794800, "allocationPercent": 10, "cumulativePercent": 90 },
+                { "startsAt": 1781794800, "endsAt": 1781881200, "allocationPercent": 10, "cumulativePercent": 100 }
+              ]
+            },
+            "projectedRemainingAtReset": 0,
+            "currentSegmentRemainingPercent": -24,
+            "currentSegmentEndsAt": 1781586000,
+            "status": "exhaustionRisk"
+          },
+          {
+            "windowId": "antigravity/gemini-5h",
+            "forecastBasis": "recent",
+            "forecastConfidence": "confirmed",
+            "observedSeconds": 2400,
+            "recentUsedPercentPoints": 25,
+            "projectedExhaustionAt": 1781536200,
+            "projectedEndPercent": 120,
+            "plannedUsedPercent": null,
+            "planDeltaPercentPoints": null,
+            "planBreakdown": null,
+            "projectedRemainingAtReset": 0,
+            "currentSegmentRemainingPercent": null,
+            "currentSegmentEndsAt": null,
+            "status": "exhaustionRisk"
+          }
+        ],
+        "updatedAtByProvider": {
+          "codex": 1781533740,
+          "claude_code": 1781533740,
+          "antigravity": 1781533740
+        }
+      },
+      "drawerWindowIds": [
+        "codex/primary",
+        "codex/secondary",
+        "claude_code/primary",
+        "claude_code/secondary",
+        "antigravity/gemini-5h"
+      ]
+    },
+    {
+      "id": "single_promoted_borrow_and_hidden_risk",
+      "savedDisplayProviders": ["codex"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "codex/weekly",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 58,
+              "remainingPercent": 42,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781773200,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": "limitReached",
+          "featuredWindowId": "codex/weekly",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "claude_code/5h",
+              "provider": "claude_code",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 85,
+              "remainingPercent": 15,
+              "windowDurationMins": 300,
+              "resetsAt": 1781544000,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": "claude_code/5h",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [
+          {
+            "windowId": "codex/weekly",
+            "forecastBasis": "recent",
+            "forecastConfidence": "provisional",
+            "observedSeconds": 10800,
+            "recentUsedPercentPoints": 14,
+            "projectedExhaustionAt": 1781700000,
+            "projectedEndPercent": 108,
+            "plannedUsedPercent": 44,
+            "planDeltaPercentPoints": 14,
+            "planBreakdown": null,
+            "projectedRemainingAtReset": 0,
+            "currentSegmentRemainingPercent": -6.4,
+            "currentSegmentEndsAt": 1781586000,
+            "status": "exhaustionRisk"
+          },
+          {
+            "windowId": "claude_code/5h",
+            "forecastBasis": "recent",
+            "forecastConfidence": "confirmed",
+            "observedSeconds": 3600,
+            "recentUsedPercentPoints": 35,
+            "projectedExhaustionAt": 1781537400,
+            "projectedEndPercent": 130,
+            "plannedUsedPercent": null,
+            "planDeltaPercentPoints": null,
+            "planBreakdown": null,
+            "projectedRemainingAtReset": 0,
+            "currentSegmentRemainingPercent": null,
+            "currentSegmentEndsAt": null,
+            "status": "exhaustionRisk"
+          }
+        ],
+        "updatedAtByProvider": {
+          "codex": 1781533740,
+          "claude_code": 1781533740
+        }
+      },
+      "drawerWindowIds": ["codex/weekly"]
+    },
+    {
+      "id": "fallback_reserve_active_and_billed_session",
+      "savedDisplayProviders": ["codex", "claude_code"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "codex/primary",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 100,
+              "remainingPercent": 0,
+              "windowDurationMins": 300,
+              "resetsAt": 1781541840,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            },
+            {
+              "id": "codex/reserve",
+              "provider": "codex",
+              "scope": "account",
+              "scopeLabel": "Luna",
+              "role": "fallbackReserve",
+              "usedPercent": 36,
+              "remainingPercent": 64,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781773200,
+              "freshness": "confirmed",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": true,
+          "extraUsage": null,
+          "featuredWindowId": "codex/reserve",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [
+            {
+              "id": "claude_code/session-5h",
+              "provider": "claude_code",
+              "scope": "account",
+              "scopeLabel": null,
+              "role": "regular",
+              "usedPercent": 100,
+              "remainingPercent": 0,
+              "windowDurationMins": 300,
+              "resetsAt": 1781541840,
+              "freshness": "sessionReported",
+              "observedAt": 1781533740
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": "active",
+          "featuredWindowId": "claude_code/session-5h",
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": "oauthConsentRequired",
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [],
+        "updatedAtByProvider": {
+          "codex": 1781533740,
+          "claude_code": 1781533740
+        }
+      },
+      "drawerWindowIds": ["claude_code/session-5h"]
+    },
+    {
+      "id": "status_states_consent_cli_stale",
+      "savedDisplayProviders": ["codex", "claude_code", "antigravity"],
+      "configuredCliProviders": ["codex"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "cli_missing",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "cliNotFound",
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "consent_required",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "oauthConsentRequired",
+          "errorMessage": null
+        },
+        {
+          "provider": "antigravity",
+          "enabled": true,
+          "connection": "stale",
+          "windows": [
+            {
+              "id": "antigravity/g5h",
+              "provider": "antigravity",
+              "scope": "modelGroup",
+              "scopeLabel": "Gemini Models",
+              "role": "regular",
+              "usedPercent": 45,
+              "remainingPercent": 55,
+              "windowDurationMins": 300,
+              "resetsAt": 1781541840,
+              "freshness": "stale",
+              "observedAt": 1781532000
+            }
+          ],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": "antigravity/g5h",
+          "lastSuccessfulAt": 1781532000,
+          "issueCode": "rateLimited",
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [],
+        "updatedAtByProvider": {
+          "antigravity": 1781532000
+        }
+      },
+      "drawerWindowIds": []
+    },
+    {
+      "id": "status_states_starting_nolimits_error",
+      "savedDisplayProviders": ["codex", "claude_code", "antigravity"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "starting",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "ready",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": "spendManaged",
+          "featuredWindowId": null,
+          "lastSuccessfulAt": 1781533740,
+          "issueCode": null,
+          "errorMessage": null
+        },
+        {
+          "provider": "antigravity",
+          "enabled": true,
+          "connection": "error",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "timeout",
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [],
+        "updatedAtByProvider": {}
+      },
+      "drawerWindowIds": []
+    },
+    {
+      "id": "status_states_login_auth_unsupported",
+      "savedDisplayProviders": ["codex", "claude_code", "antigravity"],
+      "providers": [
+        {
+          "provider": "codex",
+          "enabled": true,
+          "connection": "unsupported_auth",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "apiKeyAuthUnsupported",
+          "errorMessage": null
+        },
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "login_required",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "loginRequired",
+          "errorMessage": null
+        },
+        {
+          "provider": "antigravity",
+          "enabled": true,
+          "connection": "cli_unsupported",
+          "windows": [],
+          "fallbackActive": false,
+          "extraUsage": null,
+          "featuredWindowId": null,
+          "lastSuccessfulAt": null,
+          "issueCode": "cliUnsupportedVersion",
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [],
+        "updatedAtByProvider": {}
+      },
+      "drawerWindowIds": []
+    },
+    {
+      "id": "single_stale_token_refresh_and_reserve_exhausted",
+      "savedDisplayProviders": ["claude_code"],
+      "providers": [
+        {
+          "provider": "claude_code",
+          "enabled": true,
+          "connection": "stale",
+          "windows": [
+            {
+              "id": "claude_code/reserve-empty",
+              "provider": "claude_code",
+              "scope": "account",
+              "scopeLabel": "Luna",
+              "role": "fallbackReserve",
+              "usedPercent": 100,
+              "remainingPercent": 0,
+              "windowDurationMins": 10080,
+              "resetsAt": 1781773200,
+              "freshness": "stale",
+              "observedAt": 1781533200
+            }
+          ],
+          "fallbackActive": true,
+          "extraUsage": null,
+          "featuredWindowId": "claude_code/reserve-empty",
+          "lastSuccessfulAt": 1781533200,
+          "issueCode": "tokenRefreshOnNextRun",
+          "errorMessage": null
+        }
+      ],
+      "pace": {
+        "windows": [],
+        "updatedAtByProvider": {
+          "claude_code": 1781533200
+        }
+      },
+      "drawerWindowIds": []
+    }
+  ]
+}

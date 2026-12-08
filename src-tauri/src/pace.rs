@@ -32,6 +32,7 @@ const WEEK_MINUTES: i64 = 7 * 24 * 60;
 const PLAN_GRACE_PERCENT_POINTS: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum ForecastBasis {
     Recent,
@@ -41,6 +42,7 @@ pub enum ForecastBasis {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum ForecastConfidence {
     Collecting,
@@ -51,6 +53,7 @@ pub enum ForecastConfidence {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum PaceStatus {
     Safe,
@@ -61,12 +64,14 @@ pub enum PaceStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub enum PacePlanBreakdownKind {
     Weekly,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PacePlanSegmentView {
     pub starts_at: i64,
@@ -76,6 +81,7 @@ pub struct PacePlanSegmentView {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PacePlanBreakdownView {
     pub kind: PacePlanBreakdownKind,
@@ -84,6 +90,7 @@ pub struct PacePlanBreakdownView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PaceWindowView {
     pub window_id: String,
@@ -109,6 +116,7 @@ pub struct PaceWindowView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct PaceViewState {
     pub windows: Vec<PaceWindowView>,
@@ -295,6 +303,7 @@ impl PaceService {
             (view, notifications)
         };
 
+        crate::notify_native_pace_changed(&self.app);
         let _ = self.app.emit("pace://state-changed", view);
         for notification in notifications {
             let _ = self
@@ -339,6 +348,7 @@ impl PaceService {
             runtime.view = view.clone();
             view
         };
+        crate::notify_native_pace_changed(&self.app);
         let _ = self.app.emit("pace://state-changed", view);
     }
 

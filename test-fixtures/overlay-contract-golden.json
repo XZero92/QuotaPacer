@@ -1,0 +1,5040 @@
+{
+  "ko": {
+    "dates": [
+      {
+        "ts": 1767485100,
+        "clockHour": "0시 5분",
+        "weekdayTime": "일 00:05",
+        "weekday": "일",
+        "resetTime": "1월 4일 오전 12:05",
+        "riskShortClock": "00:05"
+      },
+      {
+        "ts": 1781514000,
+        "clockHour": "9시",
+        "weekdayTime": "월 09:00",
+        "weekday": "월",
+        "resetTime": "6월 15일 오전 9:00",
+        "riskShortClock": "09:00"
+      },
+      {
+        "ts": 1781611200,
+        "clockHour": "12시",
+        "weekdayTime": "화 12:00",
+        "weekday": "화",
+        "resetTime": "6월 16일 오후 12:00",
+        "riskShortClock": "12:00"
+      },
+      {
+        "ts": 1781703000,
+        "clockHour": "13시 30분",
+        "weekdayTime": "수 13:30",
+        "weekday": "수",
+        "resetTime": "6월 17일 오후 1:30",
+        "riskShortClock": "13:30"
+      },
+      {
+        "ts": 1781816400,
+        "clockHour": "21시",
+        "weekdayTime": "목 21:00",
+        "weekday": "목",
+        "resetTime": "6월 18일 오후 9:00",
+        "riskShortClock": "21:00"
+      },
+      {
+        "ts": 1781913540,
+        "clockHour": "23시 59분",
+        "weekdayTime": "금 23:59",
+        "weekday": "금",
+        "resetTime": "6월 19일 오후 11:59",
+        "riskShortClock": "23:59"
+      },
+      {
+        "ts": 1798243200,
+        "clockHour": "0시",
+        "weekdayTime": "토 00:00",
+        "weekday": "토",
+        "resetTime": "12월 26일 오전 12:00",
+        "riskShortClock": "00:00"
+      }
+    ],
+    "scenarios": {
+      "empty_guide": {
+        "small": {
+          "emptyGuide": {
+            "title": "설정에서 서비스를 연결하세요",
+            "smallHeading": "연결 없음",
+            "smallAction": "설정 열기",
+            "actionLabel": "설정 열기",
+            "largeAriaLabel": "QuotaPacer 사용량 안내",
+            "largeDescription": "연결할 AI 서비스를 켜면 사용량과 페이스를 바로 확인할 수 있습니다."
+          },
+          "single": false,
+          "groupLabel": "설정에서 서비스를 연결하세요",
+          "cells": [],
+          "width": 152,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": {
+            "title": "설정에서 서비스를 연결하세요",
+            "smallHeading": "연결 없음",
+            "smallAction": "설정 열기",
+            "actionLabel": "설정 열기",
+            "largeAriaLabel": "QuotaPacer 사용량 안내",
+            "largeDescription": "연결할 AI 서비스를 켜면 사용량과 페이스를 바로 확인할 수 있습니다."
+          },
+          "single": null,
+          "strips": [],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": {
+            "title": "설정에서 서비스를 연결하세요",
+            "smallHeading": "연결 없음",
+            "smallAction": "설정 열기",
+            "actionLabel": "설정 열기",
+            "largeAriaLabel": "QuotaPacer 사용량 안내",
+            "largeDescription": "연결할 AI 서비스를 켜면 사용량과 페이스를 바로 확인할 수 있습니다."
+          },
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": false,
+          "chips": [],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [],
+          "width": 360,
+          "height": 240,
+          "contentHeight": 240
+        },
+        "drawers": {}
+      },
+      "ready_multi_full": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "서비스별 남은 사용량",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "5h",
+              "value": 68,
+              "remaining": 68,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex 5시간 68% 남음 · 충분",
+              "sentence": "Codex 5시간 제한은 68% 남았습니다. 2시간 15분 후 초기화. 초기화까지 충분합니다."
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": false,
+              "period": "5h",
+              "value": 41,
+              "remaining": 41,
+              "planned": null,
+              "tone": "warning",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Claude Code 5시간 41% 남음 · 추세 확인 중",
+              "sentence": "Claude Code 5시간 제한은 41% 남았습니다. 1시간 41분 후 초기화. 추세를 확인 중입니다. · 추가 사용량 활성"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": false,
+              "period": "5h",
+              "value": 18,
+              "remaining": 18,
+              "planned": null,
+              "tone": "danger",
+              "risk": true,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Antigravity Gemini · 5시간 18% 남음 · 약 40분 후 소진",
+              "sentence": "Antigravity Gemini Models · 5시간 제한은 18% 남았습니다. 2시간 51분 후 초기화. 약 40분 후 소진 위험입니다."
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 68,
+                "safe": 49,
+                "hatch": {
+                  "from": 49,
+                  "to": 68,
+                  "tone": "confirmed"
+                },
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "68%",
+              "alert": false,
+              "countdownText": "2시간 15분",
+              "ariaLabel": "Codex 5시간 68% 남음 · 충분 · 2시간 15분 후 리셋",
+              "weeklyChip": {
+                "state": "ok",
+                "value": "62%",
+                "label": "주간 62% 남음 · 5시까지 10%"
+              }
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 41,
+                "safe": 18,
+                "hatch": {
+                  "from": 18,
+                  "to": 41,
+                  "tone": "provisional"
+                },
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "warning"
+              },
+              "value": "41%",
+              "alert": false,
+              "countdownText": "1시간 41분",
+              "ariaLabel": "Claude Code 5시간 41% 남음 · 추세 확인 중 · 1시간 41분 후 리셋 · 추가 사용량 활성",
+              "weeklyChip": {
+                "state": "risk",
+                "value": "36%",
+                "label": "주간 36% 남음 · 목 07:00 소진 · 1일 8시간 일찍"
+              }
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 18,
+                "safe": 0,
+                "hatch": {
+                  "from": 0,
+                  "to": 18,
+                  "tone": "risk"
+                },
+                "risk": true,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "danger"
+              },
+              "value": "18%",
+              "alert": true,
+              "countdownText": "2시간 51분",
+              "ariaLabel": "Antigravity Gemini · 5시간 18% 남음 · 약 40분 후 소진 · 2시간 51분 후 리셋",
+              "weeklyChip": {
+                "state": "ok",
+                "value": "80%",
+                "label": "주간 80% 남음 · 예측 준비 중"
+              }
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · 표시 중"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · 표시 중"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "codex/primary",
+                  "label": "5시간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "충분",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "2시간 15분 후",
+                  "metaTone": "muted",
+                  "value": "68%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 68,
+                    "safe": 49,
+                    "hatch": {
+                      "from": 49,
+                      "to": 68,
+                      "tone": "confirmed"
+                    },
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "68% 남음, 현재 속도면 초기화 때 49% 남음",
+                  "ariaLabel": "5시간, 68% 남음. 충분. 2시간 15분 후",
+                  "peekable": true,
+                  "peekAriaLabel": "5시간 자세히 보기"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "codex/secondary",
+                  "label": "주간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "5시까지 10%",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "목 09:00",
+                  "metaTone": "muted",
+                  "value": "62%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 62,
+                    "safe": 44,
+                    "hatch": {
+                      "from": 44,
+                      "to": 62,
+                      "tone": "confirmed"
+                    },
+                    "risk": false,
+                    "plannedRemaining": 55,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "62% 남음, 현재 속도면 초기화 때 44% 남음, 계획 기준 55%",
+                  "ariaLabel": "주간, 62% 남음. 5시까지 10%. 목 09:00",
+                  "peekable": true,
+                  "peekAriaLabel": "주간 자세히 보기"
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "reserveWaiting",
+                  "text": "Luna Reserve 대기 · 100%",
+                  "tone": "muted"
+                }
+              ],
+              "height": 130
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "active",
+                  "text": "추가 사용량 활성",
+                  "fullLabel": "추가 사용량 활성"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "claude_code/primary",
+                  "label": "5시간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "추세 확인 중",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "observe"
+                  },
+                  "meta": "1시간 41분 후",
+                  "metaTone": "muted",
+                  "value": "41%",
+                  "valueTone": "warning",
+                  "gauge": {
+                    "remaining": 41,
+                    "safe": 18,
+                    "hatch": {
+                      "from": 18,
+                      "to": 41,
+                      "tone": "provisional"
+                    },
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "warning"
+                  },
+                  "gaugeDescription": "41% 남음, 현재 속도면 초기화 때 18% 남음",
+                  "ariaLabel": "5시간, 41% 남음. 추세 확인 중. 1시간 41분 후",
+                  "peekable": true,
+                  "peekAriaLabel": "5시간 자세히 보기"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "claude_code/secondary",
+                  "label": "주간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "목 07:00 소진",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert",
+                    "detail": "1일 8시간 일찍"
+                  },
+                  "meta": "1일 8시간 일찍",
+                  "metaTone": "danger",
+                  "value": "36%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 36,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 36,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": 65,
+                    "borrow": {
+                      "from": 36,
+                      "to": 65,
+                      "stage": "borrow3"
+                    },
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "36% 남음, 초기화 전 소진 예상, 계획 기준 65%, 세 번째 이후 구간 몫 사용",
+                  "ariaLabel": "주간, 36% 남음. 목 07:00 소진 · 1일 8시간 일찍",
+                  "peekable": true,
+                  "peekAriaLabel": "주간 자세히 보기"
+                }
+              ],
+              "height": 110
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "antigravity/gemini-5h",
+                  "label": "Gemini · 5시간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "약 40분 후 소진",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "2시간 51분 후",
+                  "metaTone": "muted",
+                  "value": "18%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 18,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 18,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "18% 남음, 초기화 전 소진 예상",
+                  "ariaLabel": "Gemini · 5시간, 18% 남음. 약 40분 후 소진. 2시간 51분 후",
+                  "peekable": true,
+                  "peekAriaLabel": "Gemini · 5시간 자세히 보기"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "displayOnly",
+                  "windowId": "antigravity/gemini-noreset",
+                  "label": "Gemini · 주간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "리셋 시각 미정",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
+                  },
+                  "meta": "예측 없음",
+                  "metaTone": "muted",
+                  "value": "80%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 80,
+                    "safe": 80,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "80% 남음",
+                  "ariaLabel": "Gemini · 주간, 80% 남음. 리셋 시각 미정. 예측 없음",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "unusedGroup",
+                  "text": "Claude & GPT 모델 · 미사용",
+                  "tone": "muted"
+                }
+              ],
+              "height": 130
+            }
+          ],
+          "width": 360,
+          "height": 430,
+          "contentHeight": 430
+        },
+        "drawers": {
+          "codex/primary": {
+            "windowId": "codex/primary",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Codex 5시간 자세히",
+            "stats": [
+              {
+                "label": "예측 근거",
+                "value": "최근 1시간 30분",
+                "detail": "관측 속도 기준",
+                "tone": "neutral"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "49% 남음",
+                "detail": "사용률 51%",
+                "tone": "ok"
+              },
+              {
+                "label": "신뢰도",
+                "value": "확정",
+                "detail": "충분히 관측됨",
+                "tone": "ok"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "confirmed",
+              "forecastKey": "예측",
+              "forecastRate": "8.4%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "11.6%p/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 55.00000000000001,
+              "startLabel": "11시 44분",
+              "nowLabel": "지금 55%",
+              "resetLabel": "16시 44분 리셋",
+              "ariaLabel": "11시 44분 시작, 지금 55% 지점, 16시 44분 리셋"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": null
+            }
+          },
+          "codex/secondary": {
+            "windowId": "codex/secondary",
+            "long": true,
+            "risk": false,
+            "height": 270,
+            "ariaLabel": "Codex 주간 자세히",
+            "stats": [
+              {
+                "label": "계획 편차",
+                "value": "−7%p",
+                "detail": "계획보다 여유",
+                "tone": "ok"
+              },
+              {
+                "label": "현재 구간 여유",
+                "value": "10%",
+                "detail": "5시까지 여유",
+                "tone": "ok"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "44% 남음",
+                "detail": "사용률 56%",
+                "tone": "ok"
+              }
+            ],
+            "allocation": {
+              "stage": "reserve",
+              "summary": "계획상 여유",
+              "currentRange": "토 09:00 – 일 09:00",
+              "usedPercent": 38,
+              "plannedPercent": 45,
+              "days": [
+                {
+                  "weekday": "목",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 14,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "금",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 28,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "토",
+                  "allocationPercent": 20,
+                  "roundedPercent": 20,
+                  "cumulativePercent": 48,
+                  "isPast": false,
+                  "isCurrent": true
+                },
+                {
+                  "weekday": "일",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 62,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "월",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 76,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "화",
+                  "allocationPercent": 12,
+                  "roundedPercent": 12,
+                  "cumulativePercent": 88,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "수",
+                  "allocationPercent": 12,
+                  "roundedPercent": 12,
+                  "cumulativePercent": 100,
+                  "isPast": false,
+                  "isCurrent": false
+                }
+              ],
+              "overrunPieces": [],
+              "ariaLabel": "요일별 계획 배분. 38% 사용, 계획선 45%, 계획상 여유"
+            },
+            "allocationPending": null,
+            "basis": {
+              "basisKey": "예측 기준",
+              "basisValue": "누적 평균",
+              "confidenceLabel": "확정",
+              "confidence": "confirmed",
+              "forecastKey": "예측",
+              "forecastRate": "0.27%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "0.37%p/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 60.406746031746025,
+              "startLabel": "목 09:00",
+              "nowLabel": "지금 60%",
+              "resetLabel": "목 09:00 리셋",
+              "ariaLabel": "목 09:00 시작, 지금 60% 지점, 목 09:00 리셋"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": "주간 계획 설정 ↗"
+            }
+          },
+          "claude_code/primary": {
+            "windowId": "claude_code/primary",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Claude Code 5시간 자세히",
+            "stats": [
+              {
+                "label": "예측 근거",
+                "value": "최근 10분",
+                "detail": "관측 속도 기준",
+                "tone": "neutral"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "18% 남음",
+                "detail": "사용률 82%",
+                "tone": "ok"
+              },
+              {
+                "label": "신뢰도",
+                "value": "초기 추정",
+                "detail": "관측 더 필요",
+                "tone": "warn"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "provisional",
+              "forecastKey": "예측",
+              "forecastRate": "13.7%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "17.8%p/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 66.33333333333333,
+              "startLabel": "11시 10분",
+              "nowLabel": "지금 66%",
+              "resetLabel": "16시 10분 리셋",
+              "ariaLabel": "11시 10분 시작, 지금 66% 지점, 16시 10분 리셋"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": null
+            }
+          },
+          "claude_code/secondary": {
+            "windowId": "claude_code/secondary",
+            "long": true,
+            "risk": true,
+            "height": 322,
+            "ariaLabel": "Claude Code 주간 자세히",
+            "stats": [
+              {
+                "label": "계획 편차",
+                "value": "+29%p",
+                "detail": "계획 초과",
+                "tone": "warn"
+              },
+              {
+                "label": "현재 구간 초과",
+                "value": "24%p",
+                "detail": "다음 구간 몫 사용",
+                "tone": "warn"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "0% 남음",
+                "detail": "사용률 100%",
+                "tone": "danger"
+              }
+            ],
+            "allocation": {
+              "stage": "borrow3",
+              "summary": "세 번째 이후 구간 몫 사용",
+              "currentRange": "토 15:00 – 일 15:00",
+              "usedPercent": 64,
+              "plannedPercent": 35,
+              "days": [
+                {
+                  "weekday": "금",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 15,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "토",
+                  "allocationPercent": 25,
+                  "roundedPercent": 25,
+                  "cumulativePercent": 40,
+                  "isPast": false,
+                  "isCurrent": true
+                },
+                {
+                  "weekday": "일",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 55,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "월",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 70,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "화",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 80,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "수",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 90,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "목",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 100,
+                  "isPast": false,
+                  "isCurrent": false
+                }
+              ],
+              "overrunPieces": [
+                {
+                  "left": 35,
+                  "width": 5,
+                  "stage": "borrow1"
+                },
+                {
+                  "left": 40,
+                  "width": 15,
+                  "stage": "borrow2"
+                },
+                {
+                  "left": 55,
+                  "width": 9,
+                  "stage": "borrow3"
+                }
+              ],
+              "ariaLabel": "요일별 계획 배분. 64% 사용, 계획선 35%, 세 번째 이후 구간 몫 사용"
+            },
+            "allocationPending": null,
+            "basis": {
+              "basisKey": "예측 기준",
+              "basisValue": "최근 12시간 관측",
+              "confidenceLabel": "확정",
+              "confidence": "confirmed",
+              "forecastKey": "예측",
+              "forecastRate": "0.56%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "0.90%p/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "danger",
+              "milestonesAriaLabel": "현재, 소진 예상, 리셋 시각",
+              "nowKey": "현재",
+              "nowClock": "월 14:29",
+              "exhaustionKey": "소진 예상",
+              "exhaustionClock": "목 07:00",
+              "resetKey": "리셋",
+              "resetClock": "금 15:00",
+              "leadText": "리셋보다 1일 8시간 일찍 소진",
+              "nowAt": 42.54960317460317,
+              "exhaustionAtPct": 80.95238095238095
+            },
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": "주간 계획 설정 ↗"
+            }
+          },
+          "antigravity/gemini-5h": {
+            "windowId": "antigravity/gemini-5h",
+            "long": false,
+            "risk": true,
+            "height": 226,
+            "ariaLabel": "Antigravity Gemini · 5시간 자세히",
+            "stats": [
+              {
+                "label": "예측 근거",
+                "value": "최근 40분",
+                "detail": "관측 속도 기준",
+                "tone": "neutral"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "0% 남음",
+                "detail": "사용률 100%",
+                "tone": "danger"
+              },
+              {
+                "label": "신뢰도",
+                "value": "확정",
+                "detail": "충분히 관측됨",
+                "tone": "ok"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "confirmed",
+              "forecastKey": "예측",
+              "forecastRate": "13.3%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "38.1%p/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "danger",
+              "milestonesAriaLabel": "현재, 소진 예상, 리셋 시각",
+              "nowKey": "현재",
+              "nowClock": "14:29",
+              "exhaustionKey": "소진 예상",
+              "exhaustionClock": "15:10",
+              "resetKey": "리셋",
+              "resetClock": "17:20",
+              "leadText": "리셋보다 2시간 10분 일찍 소진",
+              "nowAt": 43,
+              "exhaustionAtPct": 56.666666666666664
+            },
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": null
+            }
+          }
+        }
+      },
+      "single_promoted_borrow_and_hidden_risk": {
+        "small": {
+          "emptyGuide": null,
+          "single": true,
+          "groupLabel": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "7d",
+              "value": 42,
+              "remaining": 42,
+              "planned": 56,
+              "tone": "warning",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex 주간 42% 남음 · 6%p 당겨씀",
+              "sentence": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달"
+            }
+          ],
+          "width": 98,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": {
+            "provider": "codex",
+            "providerName": "Codex",
+            "isStatus": false,
+            "isStale": false,
+            "windowLabel": "주간",
+            "statusTitle": null,
+            "statusDetail": null,
+            "action": null,
+            "gauge": {
+              "remaining": 42,
+              "safe": 0,
+              "hatch": {
+                "from": 0,
+                "to": 42,
+                "tone": "risk"
+              },
+              "risk": true,
+              "plannedRemaining": 56,
+              "borrow": {
+                "from": 42,
+                "to": 56,
+                "stage": "borrow1"
+              },
+              "hollow": false,
+              "tone": "danger"
+            },
+            "value": "42%",
+            "verdict": {
+              "text": "6%p 당겨씀",
+              "tone": "warn",
+              "alert": true,
+              "glyph": "alert"
+            },
+            "timing": "목 09:00 리셋",
+            "ariaLabel": "Codex 주간 42% 남음 · 6%p 당겨씀 · 목 09:00 리셋 · 추가 사용량 한도 도달",
+            "weeklyChip": null
+          },
+          "strips": [],
+          "hiddenRiskLabel": "숨긴 서비스 소진 위험: Claude Code",
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": true,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중 · 마지막 표시 서비스"
+            },
+            {
+              "provider": "claude_code",
+              "active": false,
+              "locked": false,
+              "hiddenRisk": true,
+              "label": "Claude Code · 숨김 · 소진 위험"
+            }
+          ],
+          "promotedProvider": "codex",
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": {
+            "extraUsage": {
+              "status": "limitReached",
+              "text": "추가 한도",
+              "fullLabel": "추가 사용량 한도 도달"
+            },
+            "sessionConsentHint": null,
+            "sessionConsentLabel": null,
+            "freshness": {
+              "isStale": false,
+              "label": "최신 사용량",
+              "compactText": null
+            }
+          },
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": false,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "limitReached",
+                  "text": "추가 사용량 한도 도달",
+                  "fullLabel": "추가 사용량 한도 도달"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "codex/weekly",
+                  "label": "주간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "6%p 당겨씀",
+                    "tone": "warn",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "계획 +14%p",
+                  "metaTone": "warn",
+                  "value": "42%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 42,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 42,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": 56,
+                    "borrow": {
+                      "from": 42,
+                      "to": 56,
+                      "stage": "borrow1"
+                    },
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "42% 남음, 초기화 전 소진 예상, 계획 기준 56%, 다음 구간 몫 사용",
+                  "ariaLabel": "주간, 42% 남음. 6%p 당겨씀. 계획 +14%p",
+                  "peekable": true,
+                  "peekAriaLabel": "주간 자세히 보기"
+                }
+              ],
+              "height": 44
+            }
+          ],
+          "width": 360,
+          "height": 92,
+          "contentHeight": 92
+        },
+        "drawers": {
+          "codex/weekly": {
+            "windowId": "codex/weekly",
+            "long": true,
+            "risk": true,
+            "height": 322,
+            "ariaLabel": "Codex 주간 자세히",
+            "stats": [
+              {
+                "label": "계획 편차",
+                "value": "+14%p",
+                "detail": "계획 초과",
+                "tone": "warn"
+              },
+              {
+                "label": "현재 구간 초과",
+                "value": "6%p",
+                "detail": "다음 구간 몫 사용",
+                "tone": "warn"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "0% 남음",
+                "detail": "사용률 100%",
+                "tone": "danger"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": {
+              "heading": "요일별 배분",
+              "message": "주간 계획 정보 대기 중"
+            },
+            "basis": {
+              "basisKey": "예측 기준",
+              "basisValue": "최근 3시간 관측",
+              "confidenceLabel": "초기 추정",
+              "confidence": "provisional",
+              "forecastKey": "예측",
+              "forecastRate": "0.75%p/h",
+              "averageKey": "누적 평균",
+              "averageRate": "0.57%p/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "warn",
+              "milestonesAriaLabel": "현재, 소진 예상, 리셋 시각",
+              "nowKey": "현재",
+              "nowClock": "월 14:29",
+              "exhaustionKey": "소진 예상",
+              "exhaustionClock": "수 12:40",
+              "resetKey": "리셋",
+              "resetClock": "목 09:00",
+              "leadText": "리셋보다 20시간 20분 일찍 소진",
+              "nowAt": 60.406746031746025,
+              "exhaustionAtPct": 87.89682539682539
+            },
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": "주간 계획 설정 ↗"
+            }
+          }
+        }
+      },
+      "fallback_reserve_active_and_billed_session": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "서비스별 남은 사용량",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "R",
+              "value": 64,
+              "remaining": 64,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex Luna Reserve 64% 남음 · 예측 준비 중",
+              "sentence": "Codex · Luna Reserve · 주간 제한 64% 남음 · 예측 준비 중"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": false,
+              "period": "5h",
+              "value": 0,
+              "remaining": 0,
+              "planned": null,
+              "tone": "danger",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Claude Code 5시간 0% 남음 · 세션 보고값",
+              "sentence": "Claude Code 5시간 제한은 0% 남았습니다. 2시간 15분 후 초기화. 페이스 관측 중입니다. · 세션 보고값 · 추가 사용량 활성"
+            }
+          ],
+          "width": 170,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "R",
+              "gauge": {
+                "remaining": 64,
+                "safe": 64,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "64%",
+              "alert": false,
+              "countdownText": "2일 18시간",
+              "ariaLabel": "Codex Luna Reserve 64% 남음 · Reserve 사용 중 · 2일 18시간 후 리셋",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 0,
+                "safe": 0,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": true,
+                "tone": "danger"
+              },
+              "value": "0%",
+              "alert": false,
+              "countdownText": "2시간 15분",
+              "ariaLabel": "Claude Code 5시간 0% 남음 · 세션 보고값 · 2시간 15분 후 리셋 · 추가 사용량 활성",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 84,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · 표시 중"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "reserveAvailable",
+                  "windowId": "codex/reserve",
+                  "label": "Luna Reserve",
+                  "isReserveAvailable": true,
+                  "verdict": {
+                    "text": "사용 중",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "Luna 전용",
+                  "metaTone": "muted",
+                  "value": "64%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 64,
+                    "safe": 64,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "64% 남음",
+                  "ariaLabel": "Luna Reserve, 64% 남음. 사용 중. Luna 전용",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "regularExhausted",
+                  "text": "5시간 소진 · 월 16:44 리셋",
+                  "tone": "warn"
+                }
+              ],
+              "height": 86
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "active",
+                  "text": "추가 사용량 활성",
+                  "fullLabel": "추가 사용량 활성"
+                },
+                "sessionConsentHint": "동의하면 세션 밖에서도 갱신",
+                "sessionConsentLabel": "상시 갱신 동의",
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "claude_code/session-5h",
+                  "label": "5시간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "세션 보고값",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
+                  },
+                  "meta": "추가 사용량으로 계속 사용 중(과금)",
+                  "metaTone": "muted",
+                  "value": "0%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 0,
+                    "safe": 0,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": true,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "0% 남음, 세션 보고값",
+                  "ariaLabel": "5시간, 0% 남음. 세션 보고값. 추가 사용량으로 계속 사용 중(과금)",
+                  "peekable": true,
+                  "peekAriaLabel": "5시간 자세히 보기"
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 206,
+          "contentHeight": 206
+        },
+        "drawers": {
+          "claude_code/session-5h": {
+            "windowId": "claude_code/session-5h",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Claude Code 5시간 자세히",
+            "stats": [
+              {
+                "label": "예측 근거",
+                "value": "—",
+                "detail": "세션 보고값",
+                "tone": "muted"
+              },
+              {
+                "label": "리셋 때 예상",
+                "value": "—",
+                "detail": "세션 보고값",
+                "tone": "muted"
+              },
+              {
+                "label": "신뢰도",
+                "value": "예측 불가",
+                "detail": null,
+                "tone": "muted"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "unavailable",
+              "forecastKey": "예측",
+              "forecastRate": "—",
+              "averageKey": "누적 평균",
+              "averageRate": "36.4%p/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 55.00000000000001,
+              "startLabel": "11시 44분",
+              "nowLabel": "지금 55%",
+              "resetLabel": "16시 44분 리셋",
+              "ariaLabel": "11시 44분 시작, 지금 55% 지점, 16시 44분 리셋"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "14시 29분 기준",
+              "sessionBadge": "세션 보고값",
+              "sessionBadgeTooltip": "Claude Code 상태줄이 보고한 값이라 예측하지 않습니다.",
+              "legendAriaLabel": "게이지 읽는 법",
+              "legendLines": [
+                "초록: 리셋 때 남을 몫",
+                "빗금: 현재 속도의 예상 소모",
+                "주황: 계획보다 당겨 쓴 폭",
+                "세로선: 지금 계획상 위치"
+              ],
+              "weeklyPlanLink": null
+            }
+          }
+        }
+      },
+      "status_states_consent_cli_stale": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "서비스별 남은 사용량",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "CLI",
+              "action": {
+                "kind": "chooseCli",
+                "text": "CLI",
+                "ariaLabel": "CLI 선택",
+                "tooltip": "Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
+                "pending": false
+              },
+              "label": "Codex · Codex CLI가 필요합니다",
+              "sentence": "Codex · Codex CLI가 필요합니다"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "동의",
+              "action": {
+                "kind": "grantConsent",
+                "text": "동의",
+                "ariaLabel": "동의 · 동의 필요",
+                "tooltip": "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+                "pending": false
+              },
+              "label": "Claude Code · 동의 필요",
+              "sentence": "Claude Code · 동의 필요"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": false,
+              "period": "5h",
+              "value": 55,
+              "remaining": 55,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": true,
+              "statusWord": null,
+              "action": null,
+              "label": "Antigravity Gemini · 5시간 55% 남음 · 관측 중 · 업데이트 지연",
+              "sentence": "Antigravity Gemini Models · 5시간 제한은 55% 남았습니다. 2시간 44분 후 초기화. 페이스 관측 중입니다. 업데이트가 지연되고 있습니다."
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Codex CLI가 필요합니다",
+              "action": {
+                "label": "CLI 선택",
+                "pending": false
+              },
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · Codex CLI가 필요합니다. Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "동의 필요",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": false,
+              "isStale": true,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 55,
+                "safe": 55,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "55%",
+              "alert": false,
+              "countdownText": "30분 전",
+              "ariaLabel": "Antigravity Gemini · 5시간 55% 남음 · 관측 중 · 업데이트 지연 · 30분 전",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · 표시 중"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · 표시 중"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "cli_missing",
+                  "title": "Codex CLI가 필요합니다",
+                  "detail": "Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
+                  "ariaLabel": "Codex · Codex CLI가 필요합니다",
+                  "consentButton": null,
+                  "cliChooseButton": {
+                    "label": "실행 파일 선택",
+                    "pending": false
+                  },
+                  "cliAutoButton": "자동 탐지"
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "consent_required",
+                  "title": "동의 필요",
+                  "detail": "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+                  "ariaLabel": "Claude Code · 동의 필요",
+                  "consentButton": {
+                    "label": "동의",
+                    "pending": false
+                  },
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": true,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": true,
+                  "label": "업데이트 지연 · 30분 전 · 요청 한도 대기 중",
+                  "compactText": "30분 전"
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "antigravity/g5h",
+                  "label": "Gemini · 5시간",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "관측 중",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "observe"
+                  },
+                  "meta": "2시간 44분 후",
+                  "metaTone": "muted",
+                  "value": "55%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 55,
+                    "safe": 55,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "55% 남음",
+                  "ariaLabel": "Gemini · 5시간, 55% 남음. 관측 중. 2시간 44분 후",
+                  "peekable": true,
+                  "peekAriaLabel": "Gemini · 5시간 자세히 보기"
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "status_states_starting_nolimits_error": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "서비스별 남은 사용량",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "…",
+              "action": null,
+              "label": "Codex · 사용량 확인 중",
+              "sentence": "Codex · 사용량 확인 중"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "지출",
+              "action": null,
+              "label": "Claude Code · 지출 한도 계정",
+              "sentence": "Claude Code · 지출 한도 계정. 지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "오류",
+              "action": null,
+              "label": "Antigravity · 사용량을 불러오지 못했습니다",
+              "sentence": "Antigravity · 사용량을 불러오지 못했습니다"
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "사용량 확인 중",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · 사용량 확인 중. Codex 계정 상태를 확인합니다.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "지출 한도 계정",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · 지출 한도 계정. 지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "사용량을 불러오지 못했습니다",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Antigravity · 사용량을 불러오지 못했습니다. Antigravity 사용량 조회 시간이 초과되었습니다.",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · 표시 중"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · 표시 중"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "starting",
+                  "title": "사용량 확인 중",
+                  "detail": "Codex 계정 상태를 확인합니다.",
+                  "ariaLabel": "Codex · 사용량 확인 중",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "spendManaged",
+                  "text": "지출 한도 계정",
+                  "fullLabel": "지출 한도 계정"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "최신 사용량",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "ready",
+                  "title": "지출 한도 계정",
+                  "detail": "지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
+                  "ariaLabel": "Claude Code · 지출 한도 계정",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "antigravity",
+                  "connection": "error",
+                  "title": "사용량을 불러오지 못했습니다",
+                  "detail": "Antigravity 사용량 조회 시간이 초과되었습니다.",
+                  "ariaLabel": "Antigravity · 사용량을 불러오지 못했습니다",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "status_states_login_auth_unsupported": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "서비스별 남은 사용량",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "인증",
+              "action": null,
+              "label": "Codex · ChatGPT 로그인이 필요합니다",
+              "sentence": "Codex · ChatGPT 로그인이 필요합니다"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "로그인",
+              "action": null,
+              "label": "Claude Code · Claude Code 로그인이 필요합니다",
+              "sentence": "Claude Code · Claude Code 로그인이 필요합니다"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "CLI",
+              "action": {
+                "kind": "chooseCli",
+                "text": "CLI",
+                "ariaLabel": "CLI 선택",
+                "tooltip": "Antigravity CLI 1.1.11 이상이 필요합니다.",
+                "pending": false
+              },
+              "label": "Antigravity · Antigravity CLI를 업데이트해 주세요",
+              "sentence": "Antigravity · Antigravity CLI를 업데이트해 주세요"
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "ChatGPT 로그인이 필요합니다",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · ChatGPT 로그인이 필요합니다. ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Claude Code 로그인이 필요합니다",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Antigravity CLI를 업데이트해 주세요",
+              "action": {
+                "label": "다른 CLI",
+                "pending": false
+              },
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Antigravity · Antigravity CLI를 업데이트해 주세요. Antigravity CLI 1.1.11 이상이 필요합니다.",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · 표시 중"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · 표시 중"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · 표시 중"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "unsupported_auth",
+                  "title": "ChatGPT 로그인이 필요합니다",
+                  "detail": "ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다.",
+                  "ariaLabel": "Codex · ChatGPT 로그인이 필요합니다",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "login_required",
+                  "title": "Claude Code 로그인이 필요합니다",
+                  "detail": "터미널에서 `claude`로 로그인해 주세요.",
+                  "ariaLabel": "Claude Code · Claude Code 로그인이 필요합니다",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "antigravity",
+                  "connection": "cli_unsupported",
+                  "title": "Antigravity CLI를 업데이트해 주세요",
+                  "detail": "Antigravity CLI 1.1.11 이상이 필요합니다.",
+                  "ariaLabel": "Antigravity · Antigravity CLI를 업데이트해 주세요",
+                  "consentButton": null,
+                  "cliChooseButton": {
+                    "label": "실행 파일 선택",
+                    "pending": false
+                  },
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "single_stale_token_refresh_and_reserve_exhausted": {
+        "small": {
+          "emptyGuide": null,
+          "single": true,
+          "groupLabel": "Claude Code · Claude Code 사용량",
+          "cells": [
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": true,
+              "statusWord": "오류",
+              "action": null,
+              "label": "Claude Code · Claude Code 사용량",
+              "sentence": "Claude Code · Claude Code 사용량"
+            }
+          ],
+          "width": 98,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": {
+            "provider": "claude_code",
+            "providerName": "Claude Code",
+            "isStatus": true,
+            "isStale": true,
+            "windowLabel": null,
+            "statusTitle": "Claude Code 사용량",
+            "statusDetail": "토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
+            "action": null,
+            "gauge": null,
+            "value": null,
+            "verdict": null,
+            "timing": null,
+            "ariaLabel": "Claude Code · Claude Code 사용량",
+            "weeklyChip": null
+          },
+          "strips": [],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "더보기 메뉴",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer 페이스 보드",
+          "chipsGroupLabel": "표시할 서비스",
+          "moreMenuLabel": "더보기 메뉴",
+          "showProviderChips": false,
+          "chips": [],
+          "promotedProvider": "claude_code",
+          "promotedProviderName": "Claude Code",
+          "promotedIsStale": true,
+          "promotedMeta": {
+            "extraUsage": null,
+            "sessionConsentHint": null,
+            "sessionConsentLabel": null,
+            "freshness": {
+              "isStale": true,
+              "label": "업데이트 지연 · 10분 전 · 다음 Claude 실행 때 갱신",
+              "compactText": "10분 전"
+            }
+          },
+          "sections": [
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": false,
+              "isStale": true,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": true,
+                  "label": "업데이트 지연 · 10분 전 · 다음 Claude 실행 때 갱신",
+                  "compactText": "10분 전"
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "reserveExhausted",
+                  "windowId": "claude_code/reserve-empty",
+                  "label": "Luna Reserve",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "소진",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "목 09:00",
+                  "metaTone": "muted",
+                  "value": "0%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 0,
+                    "safe": 0,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "0% 남음",
+                  "ariaLabel": "Luna Reserve, 0% 남음. 소진. 목 09:00",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                }
+              ],
+              "height": 44
+            }
+          ],
+          "width": 360,
+          "height": 92,
+          "contentHeight": 92
+        },
+        "drawers": {}
+      }
+    }
+  },
+  "en": {
+    "dates": [
+      {
+        "ts": 1767485100,
+        "clockHour": "12:05 AM",
+        "weekdayTime": "Sun 12:05 AM",
+        "weekday": "Sun",
+        "resetTime": "Jan 4, 12:05 AM",
+        "riskShortClock": "12:05 AM"
+      },
+      {
+        "ts": 1781514000,
+        "clockHour": "9 AM",
+        "weekdayTime": "Mon 9:00 AM",
+        "weekday": "Mon",
+        "resetTime": "Jun 15, 9:00 AM",
+        "riskShortClock": "9:00 AM"
+      },
+      {
+        "ts": 1781611200,
+        "clockHour": "12 PM",
+        "weekdayTime": "Tue 12:00 PM",
+        "weekday": "Tue",
+        "resetTime": "Jun 16, 12:00 PM",
+        "riskShortClock": "12:00 PM"
+      },
+      {
+        "ts": 1781703000,
+        "clockHour": "1:30 PM",
+        "weekdayTime": "Wed 1:30 PM",
+        "weekday": "Wed",
+        "resetTime": "Jun 17, 1:30 PM",
+        "riskShortClock": "1:30 PM"
+      },
+      {
+        "ts": 1781816400,
+        "clockHour": "9 PM",
+        "weekdayTime": "Thu 9:00 PM",
+        "weekday": "Thu",
+        "resetTime": "Jun 18, 9:00 PM",
+        "riskShortClock": "9:00 PM"
+      },
+      {
+        "ts": 1781913540,
+        "clockHour": "11:59 PM",
+        "weekdayTime": "Fri 11:59 PM",
+        "weekday": "Fri",
+        "resetTime": "Jun 19, 11:59 PM",
+        "riskShortClock": "11:59 PM"
+      },
+      {
+        "ts": 1798243200,
+        "clockHour": "12 AM",
+        "weekdayTime": "Sat 12:00 AM",
+        "weekday": "Sat",
+        "resetTime": "Dec 26, 12:00 AM",
+        "riskShortClock": "12:00 AM"
+      }
+    ],
+    "scenarios": {
+      "empty_guide": {
+        "small": {
+          "emptyGuide": {
+            "title": "Connect a service in Settings",
+            "smallHeading": "No service",
+            "smallAction": "Settings",
+            "actionLabel": "Open settings",
+            "largeAriaLabel": "QuotaPacer usage guide",
+            "largeDescription": "Enable an AI service to track usage and pace here."
+          },
+          "single": false,
+          "groupLabel": "Connect a service in Settings",
+          "cells": [],
+          "width": 152,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": {
+            "title": "Connect a service in Settings",
+            "smallHeading": "No service",
+            "smallAction": "Settings",
+            "actionLabel": "Open settings",
+            "largeAriaLabel": "QuotaPacer usage guide",
+            "largeDescription": "Enable an AI service to track usage and pace here."
+          },
+          "single": null,
+          "strips": [],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": {
+            "title": "Connect a service in Settings",
+            "smallHeading": "No service",
+            "smallAction": "Settings",
+            "actionLabel": "Open settings",
+            "largeAriaLabel": "QuotaPacer usage guide",
+            "largeDescription": "Enable an AI service to track usage and pace here."
+          },
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": false,
+          "chips": [],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [],
+          "width": 360,
+          "height": 240,
+          "contentHeight": 240
+        },
+        "drawers": {}
+      },
+      "ready_multi_full": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "Remaining usage by service",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "5h",
+              "value": 68,
+              "remaining": 68,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex 5 hours 68% remaining · Enough",
+              "sentence": "The Codex 5 hours limit has 68% remaining. Resets in 2h 15m. Usage should last until reset."
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": false,
+              "period": "5h",
+              "value": 41,
+              "remaining": 41,
+              "planned": null,
+              "tone": "warning",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Claude Code 5 hours 41% remaining · Checking trend",
+              "sentence": "The Claude Code 5 hours limit has 41% remaining. Resets in 1h 41m. The trend is being checked. · Extra usage active"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": false,
+              "period": "5h",
+              "value": 18,
+              "remaining": 18,
+              "planned": null,
+              "tone": "danger",
+              "risk": true,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Antigravity Gemini · 5 hours 18% remaining · Runs out in about 40m",
+              "sentence": "The Antigravity Gemini Models · 5 hours limit has 18% remaining. Resets in 2h 51m. Risk of running out in about 40m."
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 68,
+                "safe": 49,
+                "hatch": {
+                  "from": 49,
+                  "to": 68,
+                  "tone": "confirmed"
+                },
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "68%",
+              "alert": false,
+              "countdownText": "2h 15m",
+              "ariaLabel": "Codex 5 hours 68% remaining · Enough · Resets in 2h 15m",
+              "weeklyChip": {
+                "state": "ok",
+                "value": "62%",
+                "label": "Weekly 62% remaining · 10% till 5 AM"
+              }
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 41,
+                "safe": 18,
+                "hatch": {
+                  "from": 18,
+                  "to": 41,
+                  "tone": "provisional"
+                },
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "warning"
+              },
+              "value": "41%",
+              "alert": false,
+              "countdownText": "1h 41m",
+              "ariaLabel": "Claude Code 5 hours 41% remaining · Checking trend · Resets in 1h 41m · Extra usage active",
+              "weeklyChip": {
+                "state": "risk",
+                "value": "36%",
+                "label": "Weekly 36% remaining · Out Thu 7:00 AM · 1d 8h early"
+              }
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 18,
+                "safe": 0,
+                "hatch": {
+                  "from": 0,
+                  "to": 18,
+                  "tone": "risk"
+                },
+                "risk": true,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "danger"
+              },
+              "value": "18%",
+              "alert": true,
+              "countdownText": "2h 51m",
+              "ariaLabel": "Antigravity Gemini · 5 hours 18% remaining · Runs out in about 40m · Resets in 2h 51m",
+              "weeklyChip": {
+                "state": "ok",
+                "value": "80%",
+                "label": "Weekly 80% remaining · Preparing forecast"
+              }
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · shown"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · shown"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · shown"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "codex/primary",
+                  "label": "5 hours",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Enough",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "in 2h 15m",
+                  "metaTone": "muted",
+                  "value": "68%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 68,
+                    "safe": 49,
+                    "hatch": {
+                      "from": 49,
+                      "to": 68,
+                      "tone": "confirmed"
+                    },
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "68% remaining, 49% left at reset at this pace",
+                  "ariaLabel": "5 hours, 68% remaining. Enough. in 2h 15m",
+                  "peekable": true,
+                  "peekAriaLabel": "5 hours Show details"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "codex/secondary",
+                  "label": "Weekly",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "10% till 5 AM",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "Thu 9:00 AM",
+                  "metaTone": "muted",
+                  "value": "62%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 62,
+                    "safe": 44,
+                    "hatch": {
+                      "from": 44,
+                      "to": 62,
+                      "tone": "confirmed"
+                    },
+                    "risk": false,
+                    "plannedRemaining": 55,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "62% remaining, 44% left at reset at this pace, plan 55%",
+                  "ariaLabel": "Weekly, 62% remaining. 10% till 5 AM. Thu 9:00 AM",
+                  "peekable": true,
+                  "peekAriaLabel": "Weekly Show details"
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "reserveWaiting",
+                  "text": "Luna Reserve standing by · 100%",
+                  "tone": "muted"
+                }
+              ],
+              "height": 130
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "active",
+                  "text": "Extra usage active",
+                  "fullLabel": "Extra usage active"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "claude_code/primary",
+                  "label": "5 hours",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Checking trend",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "observe"
+                  },
+                  "meta": "in 1h 41m",
+                  "metaTone": "muted",
+                  "value": "41%",
+                  "valueTone": "warning",
+                  "gauge": {
+                    "remaining": 41,
+                    "safe": 18,
+                    "hatch": {
+                      "from": 18,
+                      "to": 41,
+                      "tone": "provisional"
+                    },
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "warning"
+                  },
+                  "gaugeDescription": "41% remaining, 18% left at reset at this pace",
+                  "ariaLabel": "5 hours, 41% remaining. Checking trend. in 1h 41m",
+                  "peekable": true,
+                  "peekAriaLabel": "5 hours Show details"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "claude_code/secondary",
+                  "label": "Weekly",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Out Thu 7:00 AM",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert",
+                    "detail": "1d 8h early"
+                  },
+                  "meta": "1d 8h early",
+                  "metaTone": "danger",
+                  "value": "36%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 36,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 36,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": 65,
+                    "borrow": {
+                      "from": 36,
+                      "to": 65,
+                      "stage": "borrow3"
+                    },
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "36% remaining, expected to run out before reset, plan 65%, Using the third or later segment",
+                  "ariaLabel": "Weekly, 36% remaining. Out Thu 7:00 AM · 1d 8h early",
+                  "peekable": true,
+                  "peekAriaLabel": "Weekly Show details"
+                }
+              ],
+              "height": 110
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "antigravity/gemini-5h",
+                  "label": "Gemini · 5 hours",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Runs out in about 40m",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "in 2h 51m",
+                  "metaTone": "muted",
+                  "value": "18%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 18,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 18,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "18% remaining, expected to run out before reset",
+                  "ariaLabel": "Gemini · 5 hours, 18% remaining. Runs out in about 40m. in 2h 51m",
+                  "peekable": true,
+                  "peekAriaLabel": "Gemini · 5 hours Show details"
+                },
+                {
+                  "rowType": "window",
+                  "kind": "displayOnly",
+                  "windowId": "antigravity/gemini-noreset",
+                  "label": "Gemini · Weekly",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Reset time unknown",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
+                  },
+                  "meta": "No forecast",
+                  "metaTone": "muted",
+                  "value": "80%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 80,
+                    "safe": 80,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "80% remaining",
+                  "ariaLabel": "Gemini · Weekly, 80% remaining. Reset time unknown. No forecast",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "unusedGroup",
+                  "text": "Claude & GPT models · unused",
+                  "tone": "muted"
+                }
+              ],
+              "height": 130
+            }
+          ],
+          "width": 360,
+          "height": 430,
+          "contentHeight": 430
+        },
+        "drawers": {
+          "codex/primary": {
+            "windowId": "codex/primary",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Codex 5 hours details",
+            "stats": [
+              {
+                "label": "Basis",
+                "value": "Last 1h 30m",
+                "detail": "Observed pace",
+                "tone": "neutral"
+              },
+              {
+                "label": "At reset",
+                "value": "49% left",
+                "detail": "51% used",
+                "tone": "ok"
+              },
+              {
+                "label": "Confidence",
+                "value": "Confirmed",
+                "detail": "Well observed",
+                "tone": "ok"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "confirmed",
+              "forecastKey": "Forecast",
+              "forecastRate": "8.4 pp/h",
+              "averageKey": "Average",
+              "averageRate": "11.6 pp/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 55.00000000000001,
+              "startLabel": "11:44 AM",
+              "nowLabel": "Now 55%",
+              "resetLabel": "Reset 4:44 PM",
+              "ariaLabel": "Started 11:44 AM, now 55% through, resets 4:44 PM"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": null
+            }
+          },
+          "codex/secondary": {
+            "windowId": "codex/secondary",
+            "long": true,
+            "risk": false,
+            "height": 270,
+            "ariaLabel": "Codex Weekly details",
+            "stats": [
+              {
+                "label": "Plan variance",
+                "value": "−7 pp",
+                "detail": "Under plan",
+                "tone": "ok"
+              },
+              {
+                "label": "Segment left",
+                "value": "10%",
+                "detail": "Until 5 AM",
+                "tone": "ok"
+              },
+              {
+                "label": "At reset",
+                "value": "44% left",
+                "detail": "56% used",
+                "tone": "ok"
+              }
+            ],
+            "allocation": {
+              "stage": "reserve",
+              "summary": "Ahead of plan",
+              "currentRange": "Sat 9:00 AM – Sun 9:00 AM",
+              "usedPercent": 38,
+              "plannedPercent": 45,
+              "days": [
+                {
+                  "weekday": "Thu",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 14,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Fri",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 28,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Sat",
+                  "allocationPercent": 20,
+                  "roundedPercent": 20,
+                  "cumulativePercent": 48,
+                  "isPast": false,
+                  "isCurrent": true
+                },
+                {
+                  "weekday": "Sun",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 62,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Mon",
+                  "allocationPercent": 14,
+                  "roundedPercent": 14,
+                  "cumulativePercent": 76,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Tue",
+                  "allocationPercent": 12,
+                  "roundedPercent": 12,
+                  "cumulativePercent": 88,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Wed",
+                  "allocationPercent": 12,
+                  "roundedPercent": 12,
+                  "cumulativePercent": 100,
+                  "isPast": false,
+                  "isCurrent": false
+                }
+              ],
+              "overrunPieces": [],
+              "ariaLabel": "Plan allocation by day. 38% used, plan line 45%, Ahead of plan"
+            },
+            "allocationPending": null,
+            "basis": {
+              "basisKey": "Basis",
+              "basisValue": "Period average",
+              "confidenceLabel": "Confirmed",
+              "confidence": "confirmed",
+              "forecastKey": "Forecast",
+              "forecastRate": "0.27 pp/h",
+              "averageKey": "Average",
+              "averageRate": "0.37 pp/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 60.406746031746025,
+              "startLabel": "Thu 9:00 AM",
+              "nowLabel": "Now 60%",
+              "resetLabel": "Reset Thu 9:00 AM",
+              "ariaLabel": "Started Thu 9:00 AM, now 60% through, resets Thu 9:00 AM"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": "Weekly plan ↗"
+            }
+          },
+          "claude_code/primary": {
+            "windowId": "claude_code/primary",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Claude Code 5 hours details",
+            "stats": [
+              {
+                "label": "Basis",
+                "value": "Last 10m",
+                "detail": "Observed pace",
+                "tone": "neutral"
+              },
+              {
+                "label": "At reset",
+                "value": "18% left",
+                "detail": "82% used",
+                "tone": "ok"
+              },
+              {
+                "label": "Confidence",
+                "value": "Early estimate",
+                "detail": "Needs more data",
+                "tone": "warn"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "provisional",
+              "forecastKey": "Forecast",
+              "forecastRate": "13.7 pp/h",
+              "averageKey": "Average",
+              "averageRate": "17.8 pp/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 66.33333333333333,
+              "startLabel": "11:10 AM",
+              "nowLabel": "Now 66%",
+              "resetLabel": "Reset 4:10 PM",
+              "ariaLabel": "Started 11:10 AM, now 66% through, resets 4:10 PM"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": null
+            }
+          },
+          "claude_code/secondary": {
+            "windowId": "claude_code/secondary",
+            "long": true,
+            "risk": true,
+            "height": 322,
+            "ariaLabel": "Claude Code Weekly details",
+            "stats": [
+              {
+                "label": "Plan variance",
+                "value": "+29 pp",
+                "detail": "Over plan",
+                "tone": "warn"
+              },
+              {
+                "label": "Segment over",
+                "value": "24 pp",
+                "detail": "From later days",
+                "tone": "warn"
+              },
+              {
+                "label": "At reset",
+                "value": "0% left",
+                "detail": "100% used",
+                "tone": "danger"
+              }
+            ],
+            "allocation": {
+              "stage": "borrow3",
+              "summary": "Using the third or later segment",
+              "currentRange": "Sat 3:00 PM – Sun 3:00 PM",
+              "usedPercent": 64,
+              "plannedPercent": 35,
+              "days": [
+                {
+                  "weekday": "Fri",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 15,
+                  "isPast": true,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Sat",
+                  "allocationPercent": 25,
+                  "roundedPercent": 25,
+                  "cumulativePercent": 40,
+                  "isPast": false,
+                  "isCurrent": true
+                },
+                {
+                  "weekday": "Sun",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 55,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Mon",
+                  "allocationPercent": 15,
+                  "roundedPercent": 15,
+                  "cumulativePercent": 70,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Tue",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 80,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Wed",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 90,
+                  "isPast": false,
+                  "isCurrent": false
+                },
+                {
+                  "weekday": "Thu",
+                  "allocationPercent": 10,
+                  "roundedPercent": 10,
+                  "cumulativePercent": 100,
+                  "isPast": false,
+                  "isCurrent": false
+                }
+              ],
+              "overrunPieces": [
+                {
+                  "left": 35,
+                  "width": 5,
+                  "stage": "borrow1"
+                },
+                {
+                  "left": 40,
+                  "width": 15,
+                  "stage": "borrow2"
+                },
+                {
+                  "left": 55,
+                  "width": 9,
+                  "stage": "borrow3"
+                }
+              ],
+              "ariaLabel": "Plan allocation by day. 64% used, plan line 35%, Using the third or later segment"
+            },
+            "allocationPending": null,
+            "basis": {
+              "basisKey": "Basis",
+              "basisValue": "Last 12h observed",
+              "confidenceLabel": "Confirmed",
+              "confidence": "confirmed",
+              "forecastKey": "Forecast",
+              "forecastRate": "0.56 pp/h",
+              "averageKey": "Average",
+              "averageRate": "0.90 pp/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "danger",
+              "milestonesAriaLabel": "Now, expected run-out and reset",
+              "nowKey": "Now",
+              "nowClock": "Mon 2:29 PM",
+              "exhaustionKey": "Runs out",
+              "exhaustionClock": "Thu 7:00 AM",
+              "resetKey": "Reset",
+              "resetClock": "Fri 3:00 PM",
+              "leadText": "Runs out 1d 8h before reset",
+              "nowAt": 42.54960317460317,
+              "exhaustionAtPct": 80.95238095238095
+            },
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": "Weekly plan ↗"
+            }
+          },
+          "antigravity/gemini-5h": {
+            "windowId": "antigravity/gemini-5h",
+            "long": false,
+            "risk": true,
+            "height": 226,
+            "ariaLabel": "Antigravity Gemini · 5 hours details",
+            "stats": [
+              {
+                "label": "Basis",
+                "value": "Last 40m",
+                "detail": "Observed pace",
+                "tone": "neutral"
+              },
+              {
+                "label": "At reset",
+                "value": "0% left",
+                "detail": "100% used",
+                "tone": "danger"
+              },
+              {
+                "label": "Confidence",
+                "value": "Confirmed",
+                "detail": "Well observed",
+                "tone": "ok"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "confirmed",
+              "forecastKey": "Forecast",
+              "forecastRate": "13.3 pp/h",
+              "averageKey": "Average",
+              "averageRate": "38.1 pp/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "danger",
+              "milestonesAriaLabel": "Now, expected run-out and reset",
+              "nowKey": "Now",
+              "nowClock": "2:29 PM",
+              "exhaustionKey": "Runs out",
+              "exhaustionClock": "3:10 PM",
+              "resetKey": "Reset",
+              "resetClock": "5:20 PM",
+              "leadText": "Runs out 2h 10m before reset",
+              "nowAt": 43,
+              "exhaustionAtPct": 56.666666666666664
+            },
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": null
+            }
+          }
+        }
+      },
+      "single_promoted_borrow_and_hidden_risk": {
+        "small": {
+          "emptyGuide": null,
+          "single": true,
+          "groupLabel": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "7d",
+              "value": 42,
+              "remaining": 42,
+              "planned": 56,
+              "tone": "warning",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex Weekly 42% remaining · 6 pp borrowed",
+              "sentence": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached"
+            }
+          ],
+          "width": 98,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": {
+            "provider": "codex",
+            "providerName": "Codex",
+            "isStatus": false,
+            "isStale": false,
+            "windowLabel": "Weekly",
+            "statusTitle": null,
+            "statusDetail": null,
+            "action": null,
+            "gauge": {
+              "remaining": 42,
+              "safe": 0,
+              "hatch": {
+                "from": 0,
+                "to": 42,
+                "tone": "risk"
+              },
+              "risk": true,
+              "plannedRemaining": 56,
+              "borrow": {
+                "from": 42,
+                "to": 56,
+                "stage": "borrow1"
+              },
+              "hollow": false,
+              "tone": "danger"
+            },
+            "value": "42%",
+            "verdict": {
+              "text": "6 pp borrowed",
+              "tone": "warn",
+              "alert": true,
+              "glyph": "alert"
+            },
+            "timing": "Resets Thu 9:00 AM",
+            "ariaLabel": "Codex Weekly 42% remaining · 6 pp borrowed · Resets Thu 9:00 AM · Extra usage limit reached",
+            "weeklyChip": null
+          },
+          "strips": [],
+          "hiddenRiskLabel": "Exhaustion risk in a hidden service: Claude Code",
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": true,
+              "hiddenRisk": false,
+              "label": "Codex · shown · last visible service"
+            },
+            {
+              "provider": "claude_code",
+              "active": false,
+              "locked": false,
+              "hiddenRisk": true,
+              "label": "Claude Code · hidden · exhaustion risk"
+            }
+          ],
+          "promotedProvider": "codex",
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": {
+            "extraUsage": {
+              "status": "limitReached",
+              "text": "Extra limit",
+              "fullLabel": "Extra usage limit reached"
+            },
+            "sessionConsentHint": null,
+            "sessionConsentLabel": null,
+            "freshness": {
+              "isStale": false,
+              "label": "Latest usage",
+              "compactText": null
+            }
+          },
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": false,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "limitReached",
+                  "text": "Extra usage limit reached",
+                  "fullLabel": "Extra usage limit reached"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "detail",
+                  "windowId": "codex/weekly",
+                  "label": "Weekly",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "6 pp borrowed",
+                    "tone": "warn",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "+14 pp vs plan",
+                  "metaTone": "warn",
+                  "value": "42%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 42,
+                    "safe": 0,
+                    "hatch": {
+                      "from": 0,
+                      "to": 42,
+                      "tone": "risk"
+                    },
+                    "risk": true,
+                    "plannedRemaining": 56,
+                    "borrow": {
+                      "from": 42,
+                      "to": 56,
+                      "stage": "borrow1"
+                    },
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "42% remaining, expected to run out before reset, plan 56%, Using the next segment",
+                  "ariaLabel": "Weekly, 42% remaining. 6 pp borrowed. +14 pp vs plan",
+                  "peekable": true,
+                  "peekAriaLabel": "Weekly Show details"
+                }
+              ],
+              "height": 44
+            }
+          ],
+          "width": 360,
+          "height": 92,
+          "contentHeight": 92
+        },
+        "drawers": {
+          "codex/weekly": {
+            "windowId": "codex/weekly",
+            "long": true,
+            "risk": true,
+            "height": 322,
+            "ariaLabel": "Codex Weekly details",
+            "stats": [
+              {
+                "label": "Plan variance",
+                "value": "+14 pp",
+                "detail": "Over plan",
+                "tone": "warn"
+              },
+              {
+                "label": "Segment over",
+                "value": "6 pp",
+                "detail": "From later days",
+                "tone": "warn"
+              },
+              {
+                "label": "At reset",
+                "value": "0% left",
+                "detail": "100% used",
+                "tone": "danger"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": {
+              "heading": "Allocation by day",
+              "message": "Waiting for plan data"
+            },
+            "basis": {
+              "basisKey": "Basis",
+              "basisValue": "Last 3h observed",
+              "confidenceLabel": "Early estimate",
+              "confidence": "provisional",
+              "forecastKey": "Forecast",
+              "forecastRate": "0.75 pp/h",
+              "averageKey": "Average",
+              "averageRate": "0.57 pp/h"
+            },
+            "timeline": null,
+            "riskBlock": {
+              "tone": "warn",
+              "milestonesAriaLabel": "Now, expected run-out and reset",
+              "nowKey": "Now",
+              "nowClock": "Mon 2:29 PM",
+              "exhaustionKey": "Runs out",
+              "exhaustionClock": "Wed 12:40 PM",
+              "resetKey": "Reset",
+              "resetClock": "Thu 9:00 AM",
+              "leadText": "Runs out 20h 20m before reset",
+              "nowAt": 60.406746031746025,
+              "exhaustionAtPct": 87.89682539682539
+            },
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": null,
+              "sessionBadgeTooltip": null,
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": "Weekly plan ↗"
+            }
+          }
+        }
+      },
+      "fallback_reserve_active_and_billed_session": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "Remaining usage by service",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": false,
+              "period": "R",
+              "value": 64,
+              "remaining": 64,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Codex Luna Reserve 64% remaining · Preparing forecast",
+              "sentence": "Codex · Luna Reserve · Weekly limit, 64% remaining · Preparing forecast"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": false,
+              "period": "5h",
+              "value": 0,
+              "remaining": 0,
+              "planned": null,
+              "tone": "danger",
+              "risk": false,
+              "stale": false,
+              "statusWord": null,
+              "action": null,
+              "label": "Claude Code 5 hours 0% remaining · Session reported",
+              "sentence": "The Claude Code 5 hours limit has 0% remaining. Resets in 2h 15m. Pace is being observed. · Session reported · Extra usage active"
+            }
+          ],
+          "width": 170,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "R",
+              "gauge": {
+                "remaining": 64,
+                "safe": 64,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "64%",
+              "alert": false,
+              "countdownText": "2d 18h",
+              "ariaLabel": "Codex Luna Reserve 64% remaining · Reserve in use · Resets in 2d 18h",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": false,
+              "isStale": false,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 0,
+                "safe": 0,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": true,
+                "tone": "danger"
+              },
+              "value": "0%",
+              "alert": false,
+              "countdownText": "2h 15m",
+              "ariaLabel": "Claude Code 5 hours 0% remaining · Session reported · Resets in 2h 15m · Extra usage active",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 84,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · shown"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · shown"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "reserveAvailable",
+                  "windowId": "codex/reserve",
+                  "label": "Luna Reserve",
+                  "isReserveAvailable": true,
+                  "verdict": {
+                    "text": "In use",
+                    "tone": "ok",
+                    "alert": false,
+                    "glyph": "check"
+                  },
+                  "meta": "Luna only",
+                  "metaTone": "muted",
+                  "value": "64%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 64,
+                    "safe": 64,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "64% remaining",
+                  "ariaLabel": "Luna Reserve, 64% remaining. In use. Luna only",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                },
+                {
+                  "rowType": "footnote",
+                  "kind": "regularExhausted",
+                  "text": "5 hours exhausted · resets Mon 4:44 PM",
+                  "tone": "warn"
+                }
+              ],
+              "height": 86
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "active",
+                  "text": "Extra usage active",
+                  "fullLabel": "Extra usage active"
+                },
+                "sessionConsentHint": "Consent to refresh outside sessions",
+                "sessionConsentLabel": "Consent",
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "claude_code/session-5h",
+                  "label": "5 hours",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Session reported",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
+                  },
+                  "meta": "Continuing with extra usage (billed)",
+                  "metaTone": "muted",
+                  "value": "0%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 0,
+                    "safe": 0,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": true,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "0% remaining, session reported",
+                  "ariaLabel": "5 hours, 0% remaining. Session reported. Continuing with extra usage (billed)",
+                  "peekable": true,
+                  "peekAriaLabel": "5 hours Show details"
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 206,
+          "contentHeight": 206
+        },
+        "drawers": {
+          "claude_code/session-5h": {
+            "windowId": "claude_code/session-5h",
+            "long": false,
+            "risk": false,
+            "height": 174,
+            "ariaLabel": "Claude Code 5 hours details",
+            "stats": [
+              {
+                "label": "Basis",
+                "value": "—",
+                "detail": "Session reported",
+                "tone": "muted"
+              },
+              {
+                "label": "At reset",
+                "value": "—",
+                "detail": "Session reported",
+                "tone": "muted"
+              },
+              {
+                "label": "Confidence",
+                "value": "Unavailable",
+                "detail": null,
+                "tone": "muted"
+              }
+            ],
+            "allocation": null,
+            "allocationPending": null,
+            "basis": {
+              "basisKey": null,
+              "basisValue": null,
+              "confidenceLabel": null,
+              "confidence": "unavailable",
+              "forecastKey": "Forecast",
+              "forecastRate": "—",
+              "averageKey": "Average",
+              "averageRate": "36.4 pp/h"
+            },
+            "timeline": {
+              "pendingMessage": null,
+              "nowAt": 55.00000000000001,
+              "startLabel": "11:44 AM",
+              "nowLabel": "Now 55%",
+              "resetLabel": "Reset 4:44 PM",
+              "ariaLabel": "Started 11:44 AM, now 55% through, resets 4:44 PM"
+            },
+            "riskBlock": null,
+            "footer": {
+              "asOf": "As of 2:29 PM",
+              "sessionBadge": "Session reported",
+              "sessionBadgeTooltip": "Reported by the Claude Code status line, so no forecast is made.",
+              "legendAriaLabel": "How to read the gauge",
+              "legendLines": [
+                "Green: left at reset",
+                "Hatched: projected use at this pace",
+                "Orange: borrowed ahead of plan",
+                "Tick: where the plan is right now"
+              ],
+              "weeklyPlanLink": null
+            }
+          }
+        }
+      },
+      "status_states_consent_cli_stale": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "Remaining usage by service",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "CLI",
+              "action": {
+                "kind": "chooseCli",
+                "text": "CLI",
+                "ariaLabel": "Choose CLI",
+                "tooltip": "Codex CLI was not found. Install it or choose the executable.",
+                "pending": false
+              },
+              "label": "Codex · Codex CLI required",
+              "sentence": "Codex · Codex CLI required"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "Agree",
+              "action": {
+                "kind": "grantConsent",
+                "text": "Agree",
+                "ariaLabel": "Agree · Consent required",
+                "tooltip": "Sends your local Claude login token only to the Anthropic usage API.",
+                "pending": false
+              },
+              "label": "Claude Code · Consent required",
+              "sentence": "Claude Code · Consent required"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": false,
+              "period": "5h",
+              "value": 55,
+              "remaining": 55,
+              "planned": null,
+              "tone": "normal",
+              "risk": false,
+              "stale": true,
+              "statusWord": null,
+              "action": null,
+              "label": "Antigravity Gemini · 5 hours 55% remaining · Observing · update delayed",
+              "sentence": "The Antigravity Gemini Models · 5 hours limit has 55% remaining. Resets in 2h 44m. Pace is being observed. Updates are delayed."
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Codex CLI required",
+              "action": {
+                "label": "Choose CLI",
+                "pending": false
+              },
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · Codex CLI required. Codex CLI was not found. Install it or choose the executable.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Consent required",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": false,
+              "isStale": true,
+              "statusTitle": null,
+              "action": null,
+              "period": "5h",
+              "gauge": {
+                "remaining": 55,
+                "safe": 55,
+                "hatch": null,
+                "risk": false,
+                "plannedRemaining": null,
+                "borrow": null,
+                "hollow": false,
+                "tone": "normal"
+              },
+              "value": "55%",
+              "alert": false,
+              "countdownText": "30 min ago",
+              "ariaLabel": "Antigravity Gemini · 5 hours 55% remaining · Observing · Update delayed · 30 min ago",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · shown"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · shown"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · shown"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "cli_missing",
+                  "title": "Codex CLI required",
+                  "detail": "Codex CLI was not found. Install it or choose the executable.",
+                  "ariaLabel": "Codex · Codex CLI required",
+                  "consentButton": null,
+                  "cliChooseButton": {
+                    "label": "Choose executable",
+                    "pending": false
+                  },
+                  "cliAutoButton": "Auto-detect"
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "consent_required",
+                  "title": "Consent required",
+                  "detail": "Sends your local Claude login token only to the Anthropic usage API.",
+                  "ariaLabel": "Claude Code · Consent required",
+                  "consentButton": {
+                    "label": "Agree",
+                    "pending": false
+                  },
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": true,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": true,
+                  "label": "Update delayed · 30 min ago · Rate limited",
+                  "compactText": "30 min ago"
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "short",
+                  "windowId": "antigravity/g5h",
+                  "label": "Gemini · 5 hours",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Observing",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "observe"
+                  },
+                  "meta": "in 2h 44m",
+                  "metaTone": "muted",
+                  "value": "55%",
+                  "valueTone": "normal",
+                  "gauge": {
+                    "remaining": 55,
+                    "safe": 55,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "normal"
+                  },
+                  "gaugeDescription": "55% remaining",
+                  "ariaLabel": "Gemini · 5 hours, 55% remaining. Observing. in 2h 44m",
+                  "peekable": true,
+                  "peekAriaLabel": "Gemini · 5 hours Show details"
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "status_states_starting_nolimits_error": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "Remaining usage by service",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "…",
+              "action": null,
+              "label": "Codex · Checking usage",
+              "sentence": "Codex · Checking usage"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "Spend",
+              "action": null,
+              "label": "Claude Code · Spend-managed account",
+              "sentence": "Claude Code · Spend-managed account. Account managed by spend limits · Check Claude settings for details"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "Error",
+              "action": null,
+              "label": "Antigravity · Couldn't load usage",
+              "sentence": "Antigravity · Couldn't load usage"
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Checking usage",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · Checking usage. Checking your Codex account status.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Spend-managed account",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · Spend-managed account. Account managed by spend limits · Check Claude settings for details",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Couldn't load usage",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Antigravity · Couldn't load usage. Antigravity usage request timed out.",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · shown"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · shown"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · shown"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "starting",
+                  "title": "Checking usage",
+                  "detail": "Checking your Codex account status.",
+                  "ariaLabel": "Codex · Checking usage",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": {
+                  "status": "spendManaged",
+                  "text": "Spend-managed account",
+                  "fullLabel": "Spend-managed account"
+                },
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": false,
+                  "label": "Latest usage",
+                  "compactText": null
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "ready",
+                  "title": "Spend-managed account",
+                  "detail": "Account managed by spend limits · Check Claude settings for details",
+                  "ariaLabel": "Claude Code · Spend-managed account",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "antigravity",
+                  "connection": "error",
+                  "title": "Couldn't load usage",
+                  "detail": "Antigravity usage request timed out.",
+                  "ariaLabel": "Antigravity · Couldn't load usage",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "status_states_login_auth_unsupported": {
+        "small": {
+          "emptyGuide": null,
+          "single": false,
+          "groupLabel": "Remaining usage by service",
+          "cells": [
+            {
+              "provider": "codex",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "Auth",
+              "action": null,
+              "label": "Codex · ChatGPT login required",
+              "sentence": "Codex · ChatGPT login required"
+            },
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "Login",
+              "action": null,
+              "label": "Claude Code · Claude Code login required",
+              "sentence": "Claude Code · Claude Code login required"
+            },
+            {
+              "provider": "antigravity",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": false,
+              "statusWord": "CLI",
+              "action": {
+                "kind": "chooseCli",
+                "text": "CLI",
+                "ariaLabel": "Choose CLI",
+                "tooltip": "Antigravity CLI 1.1.11 or newer is required.",
+                "pending": false
+              },
+              "label": "Antigravity · Update Antigravity CLI",
+              "sentence": "Antigravity · Update Antigravity CLI"
+            }
+          ],
+          "width": 242,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": null,
+          "strips": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "ChatGPT login required",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Codex · ChatGPT login required. Codex CLI signed in with a ChatGPT account is required.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Claude Code login required",
+              "action": null,
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in.",
+              "weeklyChip": null
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "isStatus": true,
+              "isStale": false,
+              "statusTitle": "Update Antigravity CLI",
+              "action": {
+                "label": "Other CLI",
+                "pending": false
+              },
+              "period": null,
+              "gauge": null,
+              "value": null,
+              "alert": false,
+              "countdownText": null,
+              "ariaLabel": "Antigravity · Update Antigravity CLI. Antigravity CLI 1.1.11 or newer is required.",
+              "weeklyChip": null
+            }
+          ],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 120,
+          "laneHeight": 36
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": true,
+          "chips": [
+            {
+              "provider": "codex",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Codex · shown"
+            },
+            {
+              "provider": "claude_code",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Claude Code · shown"
+            },
+            {
+              "provider": "antigravity",
+              "active": true,
+              "locked": false,
+              "hiddenRisk": false,
+              "label": "Antigravity · shown"
+            }
+          ],
+          "promotedProvider": null,
+          "promotedProviderName": null,
+          "promotedIsStale": false,
+          "promotedMeta": null,
+          "sections": [
+            {
+              "provider": "codex",
+              "providerName": "Codex",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "codex",
+                  "connection": "unsupported_auth",
+                  "title": "ChatGPT login required",
+                  "detail": "Codex CLI signed in with a ChatGPT account is required.",
+                  "ariaLabel": "Codex · ChatGPT login required",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "claude_code",
+                  "connection": "login_required",
+                  "title": "Claude Code login required",
+                  "detail": "Run `claude` in your terminal to sign in.",
+                  "ariaLabel": "Claude Code · Claude Code login required",
+                  "consentButton": null,
+                  "cliChooseButton": null,
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            },
+            {
+              "provider": "antigravity",
+              "providerName": "Antigravity",
+              "showHeader": true,
+              "isStale": false,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": null
+              },
+              "rows": [
+                {
+                  "rowType": "status",
+                  "provider": "antigravity",
+                  "connection": "cli_unsupported",
+                  "title": "Update Antigravity CLI",
+                  "detail": "Antigravity CLI 1.1.11 or newer is required.",
+                  "ariaLabel": "Antigravity · Update Antigravity CLI",
+                  "consentButton": null,
+                  "cliChooseButton": {
+                    "label": "Choose executable",
+                    "pending": false
+                  },
+                  "cliAutoButton": null
+                }
+              ],
+              "height": 66
+            }
+          ],
+          "width": 360,
+          "height": 258,
+          "contentHeight": 258
+        },
+        "drawers": {}
+      },
+      "single_stale_token_refresh_and_reserve_exhausted": {
+        "small": {
+          "emptyGuide": null,
+          "single": true,
+          "groupLabel": "Claude Code · Claude Code usage",
+          "cells": [
+            {
+              "provider": "claude_code",
+              "isStatus": true,
+              "period": "",
+              "value": null,
+              "remaining": 100,
+              "planned": null,
+              "tone": "muted",
+              "risk": false,
+              "stale": true,
+              "statusWord": "Error",
+              "action": null,
+              "label": "Claude Code · Claude Code usage",
+              "sentence": "Claude Code · Claude Code usage"
+            }
+          ],
+          "width": 98,
+          "height": 56
+        },
+        "middle": {
+          "emptyGuide": null,
+          "single": {
+            "provider": "claude_code",
+            "providerName": "Claude Code",
+            "isStatus": true,
+            "isStale": true,
+            "windowLabel": null,
+            "statusTitle": "Claude Code usage",
+            "statusDetail": "Token expired. Refreshes on your next Claude run.",
+            "action": null,
+            "gauge": null,
+            "value": null,
+            "verdict": null,
+            "timing": null,
+            "ariaLabel": "Claude Code · Claude Code usage",
+            "weeklyChip": null
+          },
+          "strips": [],
+          "hiddenRiskLabel": null,
+          "moreMenuLabel": "More menu",
+          "width": 300,
+          "height": 72,
+          "laneHeight": 72
+        },
+        "large": {
+          "emptyGuide": null,
+          "ariaLabel": "QuotaPacer pace board",
+          "chipsGroupLabel": "Services to show",
+          "moreMenuLabel": "More menu",
+          "showProviderChips": false,
+          "chips": [],
+          "promotedProvider": "claude_code",
+          "promotedProviderName": "Claude Code",
+          "promotedIsStale": true,
+          "promotedMeta": {
+            "extraUsage": null,
+            "sessionConsentHint": null,
+            "sessionConsentLabel": null,
+            "freshness": {
+              "isStale": true,
+              "label": "Update delayed · 10 min ago · Refreshes on next Claude run",
+              "compactText": "10 min ago"
+            }
+          },
+          "sections": [
+            {
+              "provider": "claude_code",
+              "providerName": "Claude Code",
+              "showHeader": false,
+              "isStale": true,
+              "meta": {
+                "extraUsage": null,
+                "sessionConsentHint": null,
+                "sessionConsentLabel": null,
+                "freshness": {
+                  "isStale": true,
+                  "label": "Update delayed · 10 min ago · Refreshes on next Claude run",
+                  "compactText": "10 min ago"
+                }
+              },
+              "rows": [
+                {
+                  "rowType": "window",
+                  "kind": "reserveExhausted",
+                  "windowId": "claude_code/reserve-empty",
+                  "label": "Luna Reserve",
+                  "isReserveAvailable": false,
+                  "verdict": {
+                    "text": "Exhausted",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
+                  },
+                  "meta": "Thu 9:00 AM",
+                  "metaTone": "muted",
+                  "value": "0%",
+                  "valueTone": "danger",
+                  "gauge": {
+                    "remaining": 0,
+                    "safe": 0,
+                    "hatch": null,
+                    "risk": false,
+                    "plannedRemaining": null,
+                    "borrow": null,
+                    "hollow": false,
+                    "tone": "danger"
+                  },
+                  "gaugeDescription": "0% remaining",
+                  "ariaLabel": "Luna Reserve, 0% remaining. Exhausted. Thu 9:00 AM",
+                  "peekable": false,
+                  "peekAriaLabel": null
+                }
+              ],
+              "height": 44
+            }
+          ],
+          "width": 360,
+          "height": 92,
+          "contentHeight": 92
+        },
+        "drawers": {}
+      }
+    }
+  }
+}

@@ -23,7 +23,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tauri-plugin-dialog = "2.7.2"
@@ -35,16 +35,40 @@ tauri-plugin-autostart = "2"
 ureq = "3"
 quotapacer-bridge-protocol = { path = "bridge-protocol" }
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+accesskit = "0.25"
+cosmic-text = "0.12"
+svgtypes = "0.15"
+tiny-skia = "0.11"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
+png = "0.17"
+
 [target.'cfg(windows)'.dependencies]
+accesskit_windows = "0.35"
+raw-window-handle = "0.6"
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+atk = "0.18"
+cairo-rs = "0.18"
+gdk = { version = "0.18", features = ["v3_24"] }
+glib = "0.18"
+gtk = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
