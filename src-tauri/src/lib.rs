@@ -1622,13 +1622,16 @@ fn setup_menus(
         .item(&context_quit)
         .build()?;
 
-    let mut builder = TrayIconBuilder::with_id("main-tray")
+    let builder = TrayIconBuilder::with_id("main-tray")
         .tooltip("QuotaPacer")
         .menu(&tray_menu)
         .show_menu_on_left_click(false);
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .icon(tauri::include_image!("icons/tray-icon-macos.png"))
+        .icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
     builder.build(app)?;
     Ok(OverlayMenus {
         context,

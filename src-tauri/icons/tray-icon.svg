@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="qp-tray-clip">
+      <rect x="1" y="1" width="126" height="126" rx="30" />
+    </clipPath>
+    <linearGradient id="qp-tray-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222833" />
+      <stop offset="100%" stop-color="#101318" />
+    </linearGradient>
+    <linearGradient id="qp-tray-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.07" />
+    </linearGradient>
+    <radialGradient id="qp-tray-glow" cx="50%" cy="32%" r="62%">
+      <stop offset="0%" stop-color="#5fe0a6" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#5fe0a6" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="qp-tray-mint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7ef5be" />
+      <stop offset="55%" stop-color="#5fe0a6" />
+      <stop offset="100%" stop-color="#2ec080" />
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="url(#qp-tray-bg)" />
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="url(#qp-tray-glow)" />
+
+  <g clip-path="url(#qp-tray-clip)">
+    <circle
+      cx="64"
+      cy="64"
+      r="25.5"
+      fill="#0d1015"
+      stroke="#ffffff"
+      stroke-opacity="0.06"
+      stroke-width="1.2"
+    />
+    <circle cx="64" cy="64" r="37" fill="none" stroke="#262c37" stroke-width="15.2" />
+    <path
+      d="M 64 27 A 37 37 0 1 1 28.81 75.43"
+      fill="none"
+      stroke="url(#qp-tray-mint)"
+      stroke-width="15.2"
+      stroke-linecap="round"
+    />
+    <circle cx="64" cy="64" r="10.3" fill="#5fe0a6" fill-opacity="0.14" />
+    <circle cx="64" cy="64" r="5.4" fill="#5fe0a6" />
+    <line
+      x1="77.6"
+      y1="77.6"
+      x2="104.8"
+      y2="104.8"
+      stroke="#11141a"
+      stroke-width="20.6"
+      stroke-linecap="round"
+    />
+    <line
+      x1="79"
+      y1="79"
+      x2="103.6"
+      y2="103.6"
+      stroke="#f4f7fb"
+      stroke-width="11.4"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <rect
+    x="1.8"
+    y="1.8"
+    width="124.4"
+    height="124.4"
+    rx="29.2"
+    fill="none"
+    stroke="url(#qp-tray-rim)"
+    stroke-width="1.6"
+  />
+</svg>
