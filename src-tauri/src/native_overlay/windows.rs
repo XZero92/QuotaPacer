@@ -6,6 +6,7 @@
 
 #![cfg(windows)]
 
+use crate::context_menu::{self, WhileOpen};
 use crate::lane_popover::{LaneAnchor, PopoverSide};
 use crate::native_overlay::a11y::{
     build_large_a11y_tree, build_middle_a11y_tree, build_small_a11y_tree, WindowA11y,
@@ -983,7 +984,13 @@ impl NativeOverlayController {
                 self.hide_tooltip();
                 self.close_popover(true);
                 if let Some(menus) = app.try_state::<OverlayMenus>() {
-                    let _ = self.window.popup_menu(&menus.context);
+                    // Also arrives from the menu loop while the menu is open.
+                    let _ = context_menu::popup(
+                        &self.window,
+                        &menus.context,
+                        None,
+                        WhileOpen::ReopenAtCursor,
+                    );
                 }
                 CursorKind::Arrow
             }
@@ -1035,7 +1042,12 @@ impl NativeOverlayController {
                         self.hide_tooltip();
                         self.close_popover(true);
                         if let Some(menus) = app.try_state::<OverlayMenus>() {
-                            let _ = self.window.popup_menu(&menus.context);
+                            let _ = context_menu::popup(
+                                &self.window,
+                                &menus.context,
+                                None,
+                                WhileOpen::Close,
+                            );
                         }
                     }
                     KeyEvent::Escape => {
@@ -1114,14 +1126,15 @@ impl NativeOverlayController {
             ControlId::MoreMenu => {
                 self.close_popover(true);
                 if let Some(menus) = app.try_state::<OverlayMenus>() {
-                    if let Some(r) = rect {
-                        let _ = self.window.popup_menu_at(
-                            &menus.context,
-                            LogicalPosition::new(f64::from(r.x), f64::from(r.bottom())),
-                        );
-                    } else {
-                        let _ = self.window.popup_menu(&menus.context);
-                    }
+                    // Pressing the button again while its menu is open closes the menu.
+                    let position =
+                        rect.map(|r| LogicalPosition::new(f64::from(r.x), f64::from(r.bottom())));
+                    let _ = context_menu::popup(
+                        &self.window,
+                        &menus.context,
+                        position,
+                        WhileOpen::Close,
+                    );
                 }
             }
             ControlId::OpenSettings => {
