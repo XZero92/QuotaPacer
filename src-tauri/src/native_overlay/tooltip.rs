@@ -204,6 +204,11 @@ impl NativeTooltip {
                 .resizable(false)
                 .shadow(false)
                 .visible(false)
+                // tao then shows it with SW_SHOWNOACTIVATE. SW_SHOW activated the tooltip even
+                // with WS_EX_NOACTIVATE, so hiding it handed activation back to the overlay,
+                // which delayed a right click's menu by about 5ms.
+                .focused(false)
+                .focusable(false)
                 .build()
                 .map_err(|e| format!("failed to build tooltip window: {e}"))?;
             let hwnd = extract_hwnd(&window)?;
