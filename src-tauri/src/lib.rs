@@ -1,3 +1,4 @@
+mod context_menu;
 mod lane_popover;
 #[cfg(any(windows, target_os = "linux"))]
 mod native_overlay;
@@ -1215,11 +1216,15 @@ fn show_overlay_context_menu(
     position: Option<OverlayMenuPosition>,
 ) -> Result<(), String> {
     let window = window.as_ref().window();
-    match validated_overlay_menu_position(position) {
-        Some(position) => window.popup_menu_at(&menus.context, position),
-        None => window.popup_menu(&menus.context),
-    }
-    .map_err(|error| error.to_string())
+    // The menu button sends its position; a right click opens the menu at the cursor.
+    let position = validated_overlay_menu_position(position);
+    let while_open = if position.is_some() {
+        context_menu::WhileOpen::Close
+    } else {
+        context_menu::WhileOpen::ReopenAtCursor
+    };
+    context_menu::popup(&window, &menus.context, position, while_open)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2334,6 +2339,28 @@ mod tests {
         ProviderUsageState, ScopeKind, UsageWindow, UsageWindowRole,
     };
     use tauri::{PhysicalPosition, PhysicalSize};
+
+    #[test]
+    fn npm_and_tauri_use_the_cargo_workspace_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../package.json")).unwrap();
+        assert_eq!(package["version"], version, "package.json");
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../../package-lock.json")).unwrap();
+        assert_eq!(lock["version"], version, "package-lock.json");
+        assert_eq!(
+            lock["packages"][""]["version"], version,
+            "package-lock.json"
+        );
+        // Without a version of its own, Tauri bundles the Cargo package version.
+        let tauri: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(
+            tauri.get("version").is_none(),
+            "tauri.conf.json has a version"
+        );
+    }
 
     fn appearance(overlay_opacity: u8) -> OverlayAppearance {
         OverlayAppearance { overlay_opacity }

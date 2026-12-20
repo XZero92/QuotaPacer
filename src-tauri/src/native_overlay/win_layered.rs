@@ -32,11 +32,11 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, LoadCursorW, SendMessageW, SetCursor,
     SetWindowLongPtrW, SetWindowPos, UpdateLayeredWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HTCAPTION,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_NO, IDC_WAIT, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_NO, IDC_WAIT, MSGF_MENU,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA, WM_DPICHANGED, WM_ENTERIDLE,
+    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 #[link(name = "dwmapi")]
@@ -601,6 +601,10 @@ unsafe extern "system" fn subclass_proc(
         WM_EXITSIZEMOVE => {
             let (x, y, _, _) = get_window_rect(hwnd);
             dispatch(WindowInputEvent::DragEnded { x, y });
+        }
+        WM_ENTERIDLE if wparam == MSGF_MENU as WPARAM => {
+            // The menu loop goes idle once it has painted the menu. The cursor is the menu's.
+            (state.callback)(WindowInputEvent::MenuIdle);
         }
         WM_DPICHANGED => {
             let dpi = (wparam & 0xffff) as u16;

@@ -43,6 +43,7 @@ pub enum WindowInputEvent {
     Key(KeyEvent),
     DragEnded { x: i32, y: i32 },
     DpiChanged { dpi: u16, x: i32, y: i32 },
+    MenuIdle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

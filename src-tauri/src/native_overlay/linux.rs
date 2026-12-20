@@ -1241,12 +1241,12 @@ impl NativeOverlayController {
                     begin_drag: false,
                 }
             }
-            WindowInputEvent::DragEnded { .. } | WindowInputEvent::DpiChanged { .. } => {
-                InputDispatchOutcome {
-                    cursor: CursorKind::Arrow,
-                    begin_drag: false,
-                }
-            }
+            WindowInputEvent::DragEnded { .. }
+            | WindowInputEvent::DpiChanged { .. }
+            | WindowInputEvent::MenuIdle => InputDispatchOutcome {
+                cursor: CursorKind::Arrow,
+                begin_drag: false,
+            },
         }
     }
 
