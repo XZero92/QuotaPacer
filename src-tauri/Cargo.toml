@@ -5,7 +5,7 @@ resolver = "2"
 # The app version for every crate here. Tauri reads it from this package because
 # tauri.conf.json has no version, and package.json must match it (checked by a test).
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 
 [package]
 name = "quota-pacer"

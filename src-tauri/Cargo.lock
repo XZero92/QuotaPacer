@@ -2833,7 +2833,7 @@ dependencies = [
 
 [[package]]
 name = "quota-pacer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "quotapacer-bridge-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "libc",
@@ -2877,7 +2877,7 @@ dependencies = [
 
 [[package]]
 name = "quotapacer-bridge-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde",
