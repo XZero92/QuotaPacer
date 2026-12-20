@@ -2340,6 +2340,28 @@ mod tests {
     };
     use tauri::{PhysicalPosition, PhysicalSize};
 
+    #[test]
+    fn npm_and_tauri_use_the_cargo_workspace_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../package.json")).unwrap();
+        assert_eq!(package["version"], version, "package.json");
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../../package-lock.json")).unwrap();
+        assert_eq!(lock["version"], version, "package-lock.json");
+        assert_eq!(
+            lock["packages"][""]["version"], version,
+            "package-lock.json"
+        );
+        // Without a version of its own, Tauri bundles the Cargo package version.
+        let tauri: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(
+            tauri.get("version").is_none(),
+            "tauri.conf.json has a version"
+        );
+    }
+
     fn appearance(overlay_opacity: u8) -> OverlayAppearance {
         OverlayAppearance { overlay_opacity }
     }
