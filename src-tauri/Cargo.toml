@@ -72,3 +72,9 @@ gtk = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Optimizes dependencies, but not this workspace's crates, in dev and test builds. The native
+# overlay draws mostly in tiny-skia and cosmic-text, so an unoptimized repaint took about 20ms
+# against about 2ms with this, which made `tauri dev` menus and animation lag.
+[profile.dev.package."*"]
+opt-level = 2
