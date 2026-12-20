@@ -58,6 +58,8 @@ pub struct NativeOverlayController {
     popover: NativeLanePopover,
     a11y: Mutex<Option<WindowA11y>>,
     animating: Arc<AtomicBool>,
+    /// A repaint held back until the context menu has been painted.
+    redraw_deferred: AtomicBool,
 }
 
 impl NativeOverlayController {
@@ -149,6 +151,7 @@ impl NativeOverlayController {
             popover: NativeLanePopover::new(),
             a11y: Mutex::new(Some(a11y_adapter)),
             animating: Arc::new(AtomicBool::new(false)),
+            redraw_deferred: AtomicBool::new(false),
         });
 
         // Position and size before show.
@@ -232,9 +235,20 @@ impl NativeOverlayController {
     }
 
     pub fn redraw(&self) {
+        if context_menu::is_opening() {
+            self.redraw_deferred.store(true, Ordering::SeqCst);
+            return;
+        }
         let still_active = self.render_frame(true);
         if still_active {
             self.ensure_animation_loop();
+        }
+    }
+
+    /// Draws the repaint held back while the context menu was opening, if there was one.
+    fn redraw_if_deferred(&self) {
+        if self.redraw_deferred.swap(false, Ordering::SeqCst) {
+            self.redraw();
         }
     }
 
@@ -351,6 +365,11 @@ impl NativeOverlayController {
     }
 
     fn tick_transitions(&self) -> bool {
+        if context_menu::is_opening() {
+            // Keep animating; this frame is drawn once the menu has been painted.
+            self.redraw_deferred.store(true, Ordering::SeqCst);
+            return true;
+        }
         if !self.window.is_visible().unwrap_or(false) {
             if let Ok(mut guard) = self.state.lock() {
                 guard.transitions.reset();
@@ -954,7 +973,12 @@ impl NativeOverlayController {
                     }
                 };
                 if let Some((id, enabled, _, rect)) = hit_ctrl {
-                    self.redraw();
+                    if enabled && id == ControlId::MoreMenu {
+                        // The pressed button is drawn once the menu it opens has been painted.
+                        self.redraw_deferred.store(true, Ordering::SeqCst);
+                    } else {
+                        self.redraw();
+                    }
                     if enabled {
                         self.activate_control(app, id, Some(rect));
                     }
@@ -981,17 +1005,8 @@ impl NativeOverlayController {
                 CursorKind::Arrow
             }
             WindowInputEvent::RightUp { .. } => {
-                self.hide_tooltip();
-                self.close_popover(true);
-                if let Some(menus) = app.try_state::<OverlayMenus>() {
-                    // Also arrives from the menu loop while the menu is open.
-                    let _ = context_menu::popup(
-                        &self.window,
-                        &menus.context,
-                        None,
-                        WhileOpen::ReopenAtCursor,
-                    );
-                }
+                // Also arrives from the menu loop while the menu is open.
+                self.show_context_menu(app, None, WhileOpen::ReopenAtCursor);
                 CursorKind::Arrow
             }
             WindowInputEvent::Wheel { delta } => {
@@ -1039,16 +1054,7 @@ impl NativeOverlayController {
                         }
                     }
                     KeyEvent::ContextMenu => {
-                        self.hide_tooltip();
-                        self.close_popover(true);
-                        if let Some(menus) = app.try_state::<OverlayMenus>() {
-                            let _ = context_menu::popup(
-                                &self.window,
-                                &menus.context,
-                                None,
-                                WhileOpen::Close,
-                            );
-                        }
+                        self.show_context_menu(app, None, WhileOpen::Close);
                     }
                     KeyEvent::Escape => {
                         self.hide_tooltip();
@@ -1099,7 +1105,31 @@ impl NativeOverlayController {
                 self.redraw();
                 CursorKind::Arrow
             }
+            WindowInputEvent::MenuIdle => {
+                context_menu::mark_painted();
+                self.redraw_if_deferred();
+                CursorKind::Arrow
+            }
         }
+    }
+
+    /// Shows the overlay context menu at `position` relative to the window, or at the cursor.
+    ///
+    /// Overlay repaints wait from here until Windows has painted the menu, as the menu would
+    /// otherwise stay an empty box while they run; see [`context_menu::is_opening`].
+    fn show_context_menu(
+        &self,
+        app: &AppHandle,
+        position: Option<LogicalPosition<f64>>,
+        while_open: WhileOpen,
+    ) {
+        self.hide_tooltip();
+        self.close_popover(true);
+        if let Some(menus) = app.try_state::<OverlayMenus>() {
+            let _ = context_menu::popup(&self.window, &menus.context, position, while_open);
+        }
+        // Draws what waited when the menu closed before it was painted.
+        self.redraw_if_deferred();
     }
 
     fn set_peek_open(&self, app: &AppHandle, window_id: String, requested_open: Option<bool>) {
@@ -1124,18 +1154,10 @@ impl NativeOverlayController {
     fn activate_control(&self, app: &AppHandle, id: ControlId, rect: Option<LogicalRect>) {
         match id {
             ControlId::MoreMenu => {
-                self.close_popover(true);
-                if let Some(menus) = app.try_state::<OverlayMenus>() {
-                    // Pressing the button again while its menu is open closes the menu.
-                    let position =
-                        rect.map(|r| LogicalPosition::new(f64::from(r.x), f64::from(r.bottom())));
-                    let _ = context_menu::popup(
-                        &self.window,
-                        &menus.context,
-                        position,
-                        WhileOpen::Close,
-                    );
-                }
+                // Pressing the button again while its menu is open closes the menu.
+                let position =
+                    rect.map(|r| LogicalPosition::new(f64::from(r.x), f64::from(r.bottom())));
+                self.show_context_menu(app, position, WhileOpen::Close);
             }
             ControlId::OpenSettings => {
                 self.close_popover(true);

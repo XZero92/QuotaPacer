@@ -12,7 +12,25 @@ use tauri::{LogicalPosition, Runtime, Window};
 
 thread_local! {
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    static MENU_PAINTED: Cell<bool> = const { Cell::new(false) };
     static REOPEN_AT_CURSOR: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is showing a menu that Windows has not painted yet.
+///
+/// Windows paints a popup menu only after the thread has handled its posted and input
+/// messages, so a window repaint handled first, such as the overlay losing the hover to the
+/// menu or an animation frame, keeps the menu an empty box for as long as the repaint takes.
+/// The overlay holds its repaints back while this is true.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_opening() -> bool {
+    MENU_OPEN.get() && !MENU_PAINTED.get()
+}
+
+/// Records that the open menu has been painted, which its owner learns from `WM_ENTERIDLE`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn mark_painted() {
+    MENU_PAINTED.set(true);
 }
 
 /// What a request does when it arrives while the menu is already open.
@@ -62,6 +80,7 @@ fn track<P, E>(
     let _open = OpenMenu::enter();
     let mut result = show(position);
     while result.is_ok() && REOPEN_AT_CURSOR.replace(false) {
+        MENU_PAINTED.set(false);
         result = show(None);
     }
     result
@@ -73,6 +92,7 @@ struct OpenMenu;
 impl OpenMenu {
     fn enter() -> Self {
         MENU_OPEN.set(true);
+        MENU_PAINTED.set(false);
         REOPEN_AT_CURSOR.set(false);
         Self
     }
@@ -211,5 +231,39 @@ mod tests {
         });
         assert!(panicked.is_err());
         assert_eq!(open_with_nested_request(None, None), (vec![None], 0));
+    }
+
+    #[test]
+    fn each_shown_menu_is_opening_until_it_is_painted() {
+        let mut opening = Vec::new();
+        track(
+            Some(4),
+            WhileOpen::Close,
+            |at| {
+                opening.push(is_opening());
+                mark_painted();
+                opening.push(is_opening());
+                if at.is_some() {
+                    // A right click on the painted menu shows it again at the cursor.
+                    track(
+                        None::<i32>,
+                        WhileOpen::ReopenAtCursor,
+                        |_| -> Result<(), ()> { panic!("a second menu opened while one was open") },
+                        || {},
+                    )?;
+                }
+                Ok::<(), ()>(())
+            },
+            || panic!("nothing to close"),
+        )
+        .unwrap();
+        assert_eq!(opening, [true, false, true, false]);
+        assert!(!is_opening());
+    }
+
+    #[test]
+    fn a_menu_that_closes_unpainted_is_no_longer_opening() {
+        track(None::<i32>, WhileOpen::Close, |_| Ok::<(), ()>(()), || {}).unwrap();
+        assert!(!is_opening());
     }
 }
