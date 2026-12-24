@@ -4,7 +4,6 @@
 //! the Large overlay's lane column using `lane_popover_position` / `lane_popover_size` and
 //! `LightDismiss` from `crate::lane_popover`.
 
-#![cfg(any(windows, target_os = "linux"))]
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::lane_popover::LightDismiss;

@@ -10,11 +10,8 @@ use crate::native_overlay::gtk_presenter::{
     apply_empty_input_shape, configure_transparent_gtk_window, is_wayland_display, CairoPresenter,
 };
 use crate::native_overlay::layout::LogicalRect;
-use crate::native_overlay::tooltip::{PendingTooltip, TooltipScheduler};
 use gtk::prelude::*;
 use std::cell::RefCell;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
 use tiny_skia::Pixmap;
 
 struct TooltipGtkHost {
@@ -24,67 +21,6 @@ struct TooltipGtkHost {
 
 thread_local! {
     static TOOLTIP_GTK_HOST: RefCell<Option<TooltipGtkHost>> = const { RefCell::new(None) };
-}
-
-pub struct LinuxNativeTooltip {
-    scheduler: TooltipScheduler,
-    visible: bool,
-}
-
-impl Default for LinuxNativeTooltip {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl LinuxNativeTooltip {
-    pub fn new() -> Self {
-        Self {
-            scheduler: TooltipScheduler::new(),
-            visible: false,
-        }
-    }
-
-    pub fn generation_counter(&self) -> Arc<AtomicU64> {
-        self.scheduler.generation_counter()
-    }
-
-    /// Schedules a tooltip after `HOVER_DELAY_MS`. Returns `(expected_gen, should_hide_existing)`.
-    pub fn schedule(
-        &mut self,
-        key: String,
-        target_rect: LogicalRect,
-        text: String,
-    ) -> Option<(u64, bool)> {
-        let gen = self.scheduler.schedule(key, target_rect, text)?;
-        let should_hide = self.visible;
-        self.visible = false;
-        Some((gen, should_hide))
-    }
-
-    /// Cancels any pending hover timer. Returns `true` if a visible tooltip should be hidden.
-    pub fn cancel(&mut self) -> bool {
-        self.scheduler.cancel();
-        let was_visible = self.visible;
-        self.visible = false;
-        was_visible
-    }
-
-    pub fn take_ready_if_current(&mut self, gen: u64) -> Option<PendingTooltip> {
-        self.scheduler.take_ready_if_current(gen)
-    }
-
-    pub fn mark_shown(&mut self, key: String) {
-        self.scheduler.mark_active(key);
-        self.visible = true;
-    }
-
-    pub fn spawn_delay<F>(generation: Arc<AtomicU64>, expected_gen: u64, on_ready: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        TooltipScheduler::spawn_delay(generation, expected_gen, on_ready);
-    }
 }
 
 /// Hides the GTK tooltip window and releases its Cairo surface immediately.

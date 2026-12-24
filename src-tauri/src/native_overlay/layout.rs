@@ -1,7 +1,6 @@
 //! Deterministic logical-pixel geometry, hit testing, focus order, input event types,
 //! and popover lane anchors shared by the native overlay and lane popover.
 
-#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
 use crate::usage::ProviderId;

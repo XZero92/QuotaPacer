@@ -49,7 +49,7 @@ QuotaPacer는 AI 코딩 에이전트의 계정 사용량을 화면 위의 작은
 
 ## 현재 구현 기준선
 
-현재 버전은 Tauri 2와 Rust를 사용합니다. Windows와 Linux는 오버레이, 레인 팝오버, 설정 창을 `tiny-skia`와 `cosmic-text`로 그립니다. Windows는 Win32 레이어드 창과 AccessKit UIA를 사용합니다. Linux는 GTK3 DrawingArea, Cairo, ATK/AT-SPI를 사용하며 오버레이와 팝오버 배치는 해당 컴포지터의 기능을 따릅니다. macOS와 `QUOTAPACER_OVERLAY_RENDERER=webview` 경로는 React와 TypeScript 화면을 사용합니다. 오버레이와 팝오버의 문자열, 게이지와 레이아웃은 Rust 모델과 TypeScript 계약 테스트로 동기화합니다.
+현재 버전은 Tauri 2와 Rust를 사용합니다. 오버레이, 레인 팝오버, 설정 창은 `tiny-skia`와 `cosmic-text`로 그립니다. Windows는 Win32 레이어드 창과 AccessKit UIA를 사용합니다. Linux는 GTK3 DrawingArea, Cairo, ATK/AT-SPI를 사용하며 오버레이와 팝오버 배치는 해당 컴포지터의 기능을 따릅니다. macOS는 레이어 기반 NSView와 AccessKit NSAccessibility를 사용하며 팝오버와 툴팁은 앱을 활성화하지 않는 NSPanel로 띄웁니다. `QUOTAPACER_OVERLAY_RENDERER=webview` 경로는 React와 TypeScript 화면을 사용합니다. 오버레이와 팝오버의 문자열, 게이지와 레이아웃은 Rust 모델과 TypeScript 계약 테스트로 동기화합니다.
 
 설정의 두 화면은 `settings_service.rs`의 세션 및 명령을 공유합니다. Rust가 설정 저장, 자동 실행, CLI 검증, statusLine 파일 수정과 최근 이력 삭제를 처리합니다. 네이티브 설정은 폼을 먼저 표시하고 OS 상태와 CLI 탐색을 백그라운드에서 불러옵니다. 미리보기에는 세션 ID와 리비전이 있으며 저장 또는 폐기 후 다음 세션에서 이전 미리보기를 무시합니다. 확인 대화상자는 활성 컨트롤 범위를 제한하고 취소하면 직전 포커스로 돌아갑니다. 네이티브 폼의 키보드 동작과 접근성 노드, 고정 글꼴을 사용한 CPU 렌더링은 Rust 테스트에서 검증합니다.
 

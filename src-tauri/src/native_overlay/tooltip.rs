@@ -1,6 +1,5 @@
 //! Delayed native tooltip scheduler and geometry, plus the Windows layered tooltip host.
 
-#![cfg(any(windows, target_os = "linux"))]
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::native_overlay::layout::LogicalRect;
@@ -117,6 +116,71 @@ struct TooltipWindow {
     window: Window,
     hwnd: isize,
     presenter: LayeredPresenter,
+}
+
+/// Hover scheduling plus whether the tooltip window is showing, for the Linux and macOS hosts.
+#[cfg(not(windows))]
+pub struct HoverTooltip {
+    scheduler: TooltipScheduler,
+    visible: bool,
+}
+
+#[cfg(not(windows))]
+impl Default for HoverTooltip {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(not(windows))]
+impl HoverTooltip {
+    pub fn new() -> Self {
+        Self {
+            scheduler: TooltipScheduler::new(),
+            visible: false,
+        }
+    }
+
+    pub fn generation_counter(&self) -> Arc<AtomicU64> {
+        self.scheduler.generation_counter()
+    }
+
+    /// Schedules a tooltip after `HOVER_DELAY_MS`. Returns `(expected_gen, should_hide_existing)`.
+    pub fn schedule(
+        &mut self,
+        key: String,
+        target_rect: LogicalRect,
+        text: String,
+    ) -> Option<(u64, bool)> {
+        let gen = self.scheduler.schedule(key, target_rect, text)?;
+        let should_hide = self.visible;
+        self.visible = false;
+        Some((gen, should_hide))
+    }
+
+    /// Cancels any pending hover timer. Returns `true` if a visible tooltip should be hidden.
+    pub fn cancel(&mut self) -> bool {
+        self.scheduler.cancel();
+        let was_visible = self.visible;
+        self.visible = false;
+        was_visible
+    }
+
+    pub fn take_ready_if_current(&mut self, gen: u64) -> Option<PendingTooltip> {
+        self.scheduler.take_ready_if_current(gen)
+    }
+
+    pub fn mark_shown(&mut self, key: String) {
+        self.scheduler.mark_active(key);
+        self.visible = true;
+    }
+
+    pub fn spawn_delay<F>(generation: Arc<AtomicU64>, expected_gen: u64, on_ready: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        TooltipScheduler::spawn_delay(generation, expected_gen, on_ready);
+    }
 }
 
 #[cfg(windows)]

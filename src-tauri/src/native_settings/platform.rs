@@ -1,10 +1,16 @@
 #[cfg(windows)]
 use super::HEIGHT;
-use super::{action, input, with_host, WIDTH};
+#[cfg(not(target_os = "macos"))]
+use super::WIDTH;
+use super::{action, input, with_host};
 use crate::native_overlay::a11y::A11yTreeSnapshot;
-use crate::native_overlay::layout::{CursorKind, WindowInputEvent};
+use crate::native_overlay::layout::CursorKind;
+#[cfg(not(target_os = "macos"))]
+use crate::native_overlay::layout::WindowInputEvent;
 use std::{path::PathBuf, sync::Arc};
-use tauri::{Manager, Window};
+#[cfg(not(target_os = "macos"))]
+use tauri::LogicalSize;
+use tauri::{Manager, PhysicalPosition, Window};
 use tiny_skia::Pixmap;
 
 fn numeric_value(data: Option<accesskit::ActionData>) -> Option<f64> {
@@ -12,6 +18,18 @@ fn numeric_value(data: Option<accesskit::ActionData>) -> Option<f64> {
         Some(accesskit::ActionData::NumericValue(value)) => Some(value),
         _ => None,
     }
+}
+
+/// Resizes and moves the hidden window. `position` is physical and the size is logical.
+#[cfg(not(target_os = "macos"))]
+pub fn place_window(
+    window: &Window,
+    position: PhysicalPosition<i32>,
+    (width, height): (f64, f64),
+    _scale: f64,
+) {
+    let _ = window.set_size(LogicalSize::new(width, height));
+    let _ = window.set_position(position);
 }
 
 #[cfg(windows)]
@@ -23,6 +41,8 @@ mod imp {
         set_window_pos_rect, LayeredPresenter,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+
+    pub use super::place_window as place;
 
     pub fn pick(
         window: &Window,
@@ -162,6 +182,8 @@ mod imp {
     use crate::native_overlay::linux_a11y::LinuxWindowA11y;
     use gtk::prelude::*;
 
+    pub use super::place_window as place;
+
     pub fn pick(
         window: &Window,
         title: String,
@@ -253,4 +275,110 @@ mod imp {
     }
 }
 
-pub use imp::{pick, Platform};
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use crate::native_overlay::mac_surface::{set_window_rect, InputOutcome, SurfaceView};
+    use crate::native_overlay::ns_window;
+    use objc2::rc::Retained;
+    use tauri_plugin_dialog::DialogExt;
+
+    /// Resizes and moves the hidden window. tao would apply both only after the window is shown.
+    pub fn place(window: &Window, position: PhysicalPosition<i32>, size: (f64, f64), scale: f64) {
+        if let Ok((native_window, mtm)) = ns_window(window) {
+            set_window_rect(&native_window, (position.x, position.y), size, scale, mtm);
+        }
+    }
+
+    pub fn pick(
+        window: &Window,
+        title: String,
+        done: impl FnOnce(Result<Option<PathBuf>, String>) + Send + 'static,
+    ) {
+        window
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_parent(window)
+            .pick_file(move |path| {
+                done(
+                    path.map(|path| path.into_path())
+                        .transpose()
+                        .map_err(|error| error.to_string()),
+                )
+            });
+    }
+
+    pub struct Platform {
+        view: Retained<SurfaceView>,
+    }
+
+    impl Platform {
+        pub fn attach(
+            window: &Window,
+            generation: u64,
+            title: &str,
+            _height: f32,
+        ) -> Result<Self, String> {
+            let (native_window, mtm) = ns_window(window)?;
+            let content = native_window
+                .contentView()
+                .ok_or("the settings window has no content view")?;
+            let view = SurfaceView::install(&content, mtm);
+
+            let app = window.app_handle().clone();
+            view.attach_a11y(
+                title,
+                Arc::new(move |request, control, data| {
+                    action(&app, generation, request, control, numeric_value(data));
+                }),
+            );
+            let app = window.app_handle().clone();
+            view.set_handlers(
+                move |event| {
+                    let result = input(&app, generation, event);
+                    InputOutcome {
+                        cursor: result.cursor.unwrap_or(CursorKind::Arrow),
+                        begin_drag: result.drag_title,
+                    }
+                },
+                move |scale| {
+                    with_host(generation, |host| {
+                        host.scale = scale as f32;
+                        host.render();
+                    });
+                },
+                |_| {},
+            );
+            Ok(Self { view })
+        }
+
+        pub fn scale(&self, window: &Window) -> f32 {
+            window.scale_factor().unwrap_or(1.0) as f32
+        }
+
+        pub fn present(&mut self, pixmap: &Pixmap, _scale: f32) -> Result<(), String> {
+            self.view.present(pixmap)
+        }
+
+        pub fn update_tree(&mut self, snapshot: A11yTreeSnapshot, _scale: f32) {
+            self.view.update_a11y(snapshot);
+        }
+
+        pub fn before_show(&self) {}
+
+        pub fn after_show(&self) {}
+
+        pub fn focus(&self) {
+            self.view.take_key_events();
+        }
+    }
+
+    impl Drop for Platform {
+        fn drop(&mut self) {
+            self.view.detach();
+        }
+    }
+}
+
+pub use imp::{pick, place, Platform};

@@ -1,12 +1,11 @@
-//! Native overlay renderer shared between Windows and Linux.
+//! Native overlay renderer shared between Windows, Linux, and macOS.
 //!
 //! Platform-independent geometry, CPU painting (`tiny-skia` + `cosmic-text`),
 //! micro-transitions, AccessKit tree construction, tooltip scheduling, and popover
 //! state live in the common submodules; OS-specific presentation, input, and window
-//! hosts live in `windows` / `win_layered` and `linux` / `gtk_presenter` / `gtk_layer_shell`
-//! / `linux_a11y` / `linux_popover` / `linux_tooltip`.
-
-#![cfg(any(windows, target_os = "linux"))]
+//! hosts live in `windows` / `win_layered`, `linux` / `gtk_presenter` / `gtk_layer_shell`
+//! / `linux_a11y` / `linux_popover` / `linux_tooltip`, and `macos` / `mac_surface`
+//! / `macos_popover` / `macos_tooltip`.
 
 pub mod a11y;
 pub mod layout;
@@ -39,3 +38,14 @@ pub mod linux_popover;
 pub mod linux_tooltip;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+
+#[cfg(target_os = "macos")]
+pub mod mac_surface;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_popover;
+#[cfg(target_os = "macos")]
+pub mod macos_tooltip;
+#[cfg(target_os = "macos")]
+pub use macos::*;

@@ -13,14 +13,12 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
-#[cfg(any(windows, target_os = "linux"))]
 use crate::native_overlay;
 
 pub(super) fn clear_pace_history(state: &AppState) -> Result<(), String> {
     state.pace.clear_history(&state.usage.state())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn notification_permission(
     app: &tauri::AppHandle,
     request: bool,
@@ -311,11 +309,9 @@ pub(super) fn save_editable_settings(
         let saved_display = state.settings.display_providers();
         let _ = menus.sync_providers(&enabled, &saved_display);
         lane_popover::close(app, true);
-        #[cfg(any(windows, target_os = "linux"))]
         native_overlay::notify_display_providers_changed(app, saved_display.clone());
         let _ = app.emit("ui://display-providers-changed", saved_display);
     }
-    #[cfg(any(windows, target_os = "linux"))]
     native_overlay::notify_settings_saved(app, &state.settings);
     emit_language_update(app, saved.language);
     let provider_discovery = collect_provider_discovery(state);

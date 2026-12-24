@@ -4,7 +4,6 @@
 //! `src/App.css`, and `src/LaneDrawer.css`, while simultaneously populating `OverlayHitMap`
 //! so painted geometry and hit/focus/accessibility bounds can never drift.
 
-#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
 use crate::native_overlay::layout::{
@@ -328,6 +327,8 @@ impl OverlayPainter {
             db.load_system_fonts();
             if cfg!(windows) {
                 "Segoe UI".to_string()
+            } else if cfg!(target_os = "macos") {
+                "Apple SD Gothic Neo".to_string()
             } else {
                 "Sans".to_string()
             }

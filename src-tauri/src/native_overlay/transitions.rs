@@ -10,7 +10,6 @@
 //! `sample_and_prune` removes it and `is_active()` returns `false` so the caller can stop
 //! its frame timer completely (0% idle CPU).
 
-#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
 use crate::usage::ProviderId;

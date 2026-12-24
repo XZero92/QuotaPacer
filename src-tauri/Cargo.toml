@@ -39,14 +39,12 @@ chrono = "0.4"
 tauri-plugin-autostart = "2"
 ureq = "3"
 quotapacer-bridge-protocol = { path = "bridge-protocol" }
-
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 accesskit = "0.25"
 cosmic-text = "0.12"
 svgtypes = "0.15"
 tiny-skia = "0.11"
 
-[target.'cfg(any(windows, target_os = "linux"))'.dev-dependencies]
+[dev-dependencies]
 png = "0.17"
 
 [target.'cfg(windows)'.dependencies]
@@ -74,6 +72,52 @@ cairo-rs = "0.18"
 gdk = { version = "0.18", features = ["v3_24"] }
 glib = "0.18"
 gtk = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "0.27"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSColor",
+    "NSCursor",
+    "NSEvent",
+    "NSGraphics",
+    "NSPanel",
+    "NSResponder",
+    "NSScreen",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "CFData",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSGeometry",
+    "NSNotification",
+    "NSString",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+    "objc2-core-foundation",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

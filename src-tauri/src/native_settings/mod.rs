@@ -1,4 +1,4 @@
-//! Webview-less settings window on Windows and Linux.
+//! Webview-less settings window.
 mod details;
 mod model;
 mod platform;
@@ -25,11 +25,11 @@ use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalSize, Window, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalSize, Window, WindowEvent};
 use view::{Frame, HEIGHT, WIDTH};
 
 thread_local! {
-    // The GTK objects, Win32 subclass and accessibility hosts belong to the UI thread.
+    // The AppKit view, GTK objects, Win32 subclass and accessibility hosts belong to the UI thread.
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
 }
 
@@ -264,14 +264,14 @@ fn position(window: &Window, app: &AppHandle) -> f32 {
         (f64::from(WIDTH) * scale).round() as u32,
         (height * scale).round() as u32,
     );
-    let _ = window.set_size(LogicalSize::new(f64::from(WIDTH), height));
-    let _ = window.set_position(settings_window_position_beside_overlay(
+    let position = settings_window_position_beside_overlay(
         overlay.map(|(position, size, _)| (position, size)),
         work.position,
         work.size,
         size,
         (SETTINGS_WINDOW_GAP * scale).round() as i32,
-    ));
+    );
+    platform::place(window, position, (f64::from(WIDTH), height), scale);
     height as f32
 }
 

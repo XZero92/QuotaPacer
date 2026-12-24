@@ -1,7 +1,6 @@
 //! Platform-independent overlay render state, transition target synchronization,
-//! and shared helper utilities for native overlay controllers (Windows & Linux).
+//! and shared helper utilities for native overlay controllers (Windows, Linux, and macOS).
 
-#![cfg(any(windows, target_os = "linux"))]
 #![allow(dead_code)]
 
 use crate::native_overlay::layout::{ControlId, OverlayHitMap};

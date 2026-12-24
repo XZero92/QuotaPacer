@@ -1,7 +1,6 @@
 //! Platform-independent AccessKit accessibility tree builders and stable control ID tracking,
 //! plus the Windows UI Automation (`accesskit_windows::SubclassingAdapter`) host bridge.
 
-#![cfg(any(windows, target_os = "linux"))]
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::native_overlay::layout::{ControlId, LogicalRect, OverlayHitMap};
@@ -13,7 +12,7 @@ use crate::overlay_model::{
 use accesskit::{
     Action, ActionData, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler};
 #[cfg(windows)]
 use accesskit_windows::{SubclassingAdapter, HWND};
@@ -21,7 +20,7 @@ use std::collections::HashMap;
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::sync::Arc;
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 use std::sync::Mutex;
 
 pub const ROOT_NODE_ID: NodeId = NodeId(1);
@@ -35,25 +34,25 @@ pub struct A11yTreeSnapshot {
 pub type A11yControlActionCallback = Arc<dyn Fn(Action, ControlId) + Send + Sync>;
 pub type A11yActionWithData = Arc<dyn Fn(Action, ControlId, Option<ActionData>) + Send + Sync>;
 
-#[cfg(windows)]
-struct SharedActivation {
-    latest_tree: Arc<Mutex<TreeUpdate>>,
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct SharedActivation {
+    pub(crate) latest_tree: Arc<Mutex<TreeUpdate>>,
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 impl ActivationHandler for SharedActivation {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         self.latest_tree.lock().ok().map(|guard| guard.clone())
     }
 }
 
-#[cfg(windows)]
-struct SharedActionHandler {
-    control_map: Arc<Mutex<HashMap<NodeId, ControlId>>>,
-    on_action: A11yActionWithData,
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct SharedActionHandler {
+    pub(crate) control_map: Arc<Mutex<HashMap<NodeId, ControlId>>>,
+    pub(crate) on_action: A11yActionWithData,
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 impl ActionHandler for SharedActionHandler {
     fn do_action(&mut self, request: ActionRequest) {
         let ctrl = self

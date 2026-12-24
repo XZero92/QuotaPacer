@@ -3,7 +3,7 @@
 //! Renders Small, Middle, and Large overlays using the shared CPU `OverlayPainter`
 //! (`tiny-skia` + `cosmic-text`) into a GTK3 `QpDrawingArea` backed by a reusable
 //! `cairo::ImageSurface(Format::ARgb32)` (`Operator::Source` / `paint_with_alpha`),
-//! together with `LinuxNativeTooltip`, `LinuxNativeLanePopover`, and `LinuxWindowA11y`
+//! together with `linux_tooltip`, `LinuxNativeLanePopover`, and `LinuxWindowA11y`
 //! (GTK3 ATK / AT-SPI2). All GTK3 / GDK / Cairo / ATK objects stay strictly thread-local
 //! on the GTK main thread.
 
@@ -23,15 +23,13 @@ use crate::native_overlay::layout::{
 };
 use crate::native_overlay::linux_a11y::LinuxWindowA11y;
 use crate::native_overlay::linux_popover::LinuxNativeLanePopover;
-use crate::native_overlay::linux_tooltip::{
-    hide_tooltip_gtk, show_tooltip_gtk, LinuxNativeTooltip,
-};
+use crate::native_overlay::linux_tooltip::{hide_tooltip_gtk, show_tooltip_gtk};
 use crate::native_overlay::painter::{OverlayPainter, PaintInteraction};
 use crate::native_overlay::state::{
     cli_action_error_message, compute_initial_position, initial_ui_ctx, opacity_to_alpha,
     provider_display_name, OverlayRenderState,
 };
-use crate::native_overlay::tooltip::position_tooltip;
+use crate::native_overlay::tooltip::{position_tooltip, HoverTooltip};
 use crate::native_overlay::transitions::TransitionTracker;
 use crate::overlay_model::{
     build_lane_drawer, build_large_overlay, build_middle_overlay, build_small_overlay, ClockContext,
@@ -81,7 +79,7 @@ pub struct NativeOverlayController {
     window: Window,
     state: Mutex<OverlayRenderState>,
     painter: Mutex<OverlayPainter>,
-    tooltip: Mutex<LinuxNativeTooltip>,
+    tooltip: Mutex<HoverTooltip>,
     popover: LinuxNativeLanePopover,
     animating: Arc<AtomicBool>,
 }
@@ -186,7 +184,7 @@ impl NativeOverlayController {
                 transitions: TransitionTracker::new(),
             }),
             painter: Mutex::new(painter),
-            tooltip: Mutex::new(LinuxNativeTooltip::new()),
+            tooltip: Mutex::new(HoverTooltip::new()),
             popover: LinuxNativeLanePopover::new(),
             animating: Arc::new(AtomicBool::new(false)),
         });
@@ -881,7 +879,7 @@ impl NativeOverlayController {
                 hide_tooltip_gtk();
             }
             let app_clone = app.clone();
-            LinuxNativeTooltip::spawn_delay(gen_counter, expected_gen, move || {
+            HoverTooltip::spawn_delay(gen_counter, expected_gen, move || {
                 let app_for_main = app_clone.clone();
                 let _ = app_clone.run_on_main_thread(move || {
                     if let Some(ctrl) = app_for_main.try_state::<Arc<NativeOverlayController>>() {
