@@ -30,6 +30,7 @@ import {
   shortPaceStatus,
   shortWindowVerdict,
   verdictGlyph,
+  observedVerdict,
   verdictPhrase,
   weekdayLabel,
   weeklyChipWindow,
@@ -56,7 +57,12 @@ import {
   displayPercent,
   effectiveDisplayProviders,
   extraUsageBadgeLabel,
-  extraUsageBilledNotice,
+  extraUsageCostNotice,
+  canShowDetails,
+  canShowForecast,
+  percentText,
+  staleTiming,
+  isExhausted,
   formatResetTime,
   formatWindowDuration,
   formatWindowLabel,
@@ -140,11 +146,6 @@ function shiftScenarioTimestamps(scenario: ContractScenario): ContractScenario {
       ),
     },
   };
-}
-
-function percentText(value: number | null | undefined) {
-  const display = displayPercent(value);
-  return display === null ? "—" : `${display}%`;
 }
 
 function normalizeVerdict(verdict: Verdict) {
@@ -318,9 +319,11 @@ function buildWeeklyChip(
 ) {
   const weekly = weeklyChipWindow(providerState, representative);
   if (!weekly || weekly.id === representative?.id) return null;
-  const weeklyPace = pace.windows.find((w) => w.windowId === weekly.id);
+  const weeklyPace = canShowForecast(weekly)
+    ? pace.windows.find((w) => w.windowId === weekly.id)
+    : undefined;
   const risk =
-    (weekly.remainingPercent ?? 100) <= 0 ||
+    (weekly.freshness !== "stale" && isExhausted(weekly)) ||
     hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
   const overPlan =
     !risk &&
@@ -344,6 +347,8 @@ function representativeVerdict(
   updatedAt: number | null,
   language: Language,
 ): Verdict {
+  const observation = observedVerdict(window, language);
+  if (observation) return observation;
   if (isLunaReserve(window)) {
     return {
       text: text(language, "Reserve 사용 중", "Reserve in use"),
@@ -431,15 +436,20 @@ function projectSmall(
     }
 
     const warning = otherWeeklyWarning(providerState, featured, pace, language);
-    const featuredPace = pace.windows.find((w) => w.windowId === featured.id);
+    const featuredPace = canShowForecast(featured)
+      ? pace.windows.find((w) => w.windowId === featured.id)
+      : undefined;
     const short = isShortWindow(featured) && featured.resetsAt !== null;
     const status = shortPaceStatus(featuredPace, featured.resetsAt);
     const risk = short
       ? status === "risk"
       : hasConfirmedEarlyExhaustion(featuredPace, featured.resetsAt);
-    const planned = isShortWindow(featured)
-      ? null
-      : plannedRemainingPercent(featuredPace);
+    const planned =
+      stale || isShortWindow(featured)
+        ? null
+        : plannedRemainingPercent(
+            pace.windows.find((w) => w.windowId === featured.id),
+          );
     const remainingText = percentText(featured.remainingPercent);
     const windowName = formatWindowLabel(featured, language);
     const verdict = windowVerdict(featured, featuredPace, updatedAt, language);
@@ -469,7 +479,7 @@ function projectSmall(
                 "Usage should last until reset",
               );
     const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
-    const suffix = `${featured.freshness === "sessionReported" ? ` · ${sessionReportedLabel(language)}` : ""}${extraLabel ? ` · ${extraLabel}` : ""}`;
+    const suffix = `${featured.freshness === "sessionReported" && !isExhausted(featured) ? ` · ${sessionReportedLabel(language)}` : ""}${extraLabel ? ` · ${extraLabel}` : ""}`;
     const planLabel =
       planned === null
         ? ""
@@ -478,27 +488,24 @@ function projectSmall(
             `, 현재 시각 계획 기준 ${Math.round(planned)}% 남음`,
             `, ${Math.round(planned)}% remaining by the current plan`,
           );
-    const staleSentence = stale
-      ? text(
-          language,
-          " 업데이트가 지연되고 있습니다.",
-          " Updates are delayed.",
-        )
-      : "";
     const staleTag = stale
       ? text(language, " · 업데이트 지연", " · update delayed")
       : "";
-    const sentence = short
-      ? text(
-          language,
-          `${name} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
-          `The ${name} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
-        )
-      : text(
-          language,
-          `${name} · ${windowName} 제한 ${remainingText} 남음${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
-          `${name} · ${windowName} limit, ${remainingText} remaining${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
-        );
+    const sentence =
+      short &&
+      !stale &&
+      !isExhausted(featured) &&
+      verdictGlyph(verdict) !== "none"
+        ? text(
+            language,
+            `${name} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${suffix}`,
+            `The ${name} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${suffix}`,
+          )
+        : text(
+            language,
+            `${name} · ${windowName} 제한 ${remainingText} 남음${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+            `${name} · ${windowName} limit, ${remainingText} remaining${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+          );
 
     return {
       provider: providerState.provider,
@@ -636,7 +643,9 @@ function projectMiddle(
       };
     }
 
-    const featuredPace = pace.windows.find((w) => w.windowId === featured.id);
+    const featuredPace = canShowForecast(featured)
+      ? pace.windows.find((w) => w.windowId === featured.id)
+      : undefined;
     const model = paceGaugeModel(featured, featuredPace);
     const verdict = representativeVerdict(
       featured,
@@ -646,8 +655,13 @@ function projectMiddle(
     );
     const staleReason = staleReasonLabel(providerState.issueCode, language);
     const timing = isStale
-      ? (staleReason ??
-        staleLabel(providerState.lastSuccessfulAt, nowMs, language))
+      ? staleTiming(
+          featured,
+          providerState.lastSuccessfulAt,
+          language,
+          nowMs,
+          staleReason,
+        )
       : isShortWindow(featured)
         ? resetCountdown(featured.resetsAt, updatedAt, language)
         : featured.resetsAt === null
@@ -729,7 +743,9 @@ function projectMiddle(
       };
     }
 
-    const featuredPace = pace.windows.find((w) => w.windowId === featured.id);
+    const featuredPace = canShowForecast(featured)
+      ? pace.windows.find((w) => w.windowId === featured.id)
+      : undefined;
     const model = paceGaugeModel(featured, featuredPace);
     const verdict = representativeVerdict(
       featured,
@@ -973,14 +989,10 @@ function projectLarge(
           }
           const w = row.windowId ? windowsById.get(row.windowId) : undefined;
           if (!w) return null;
-          const pw = paceByWindow.get(w.id);
+          const pw = canShowForecast(w) ? paceByWindow.get(w.id) : undefined;
           const label = laneWindowLabel(w, language);
           const value = percentText(w.remainingPercent);
           const model = paceGaugeModel(w, pw);
-          const billed =
-            providerState.extraUsage === "active" &&
-            w.remainingPercent !== null &&
-            w.remainingPercent <= 0;
           const resetAt =
             w.resetsAt === null
               ? null
@@ -990,9 +1002,8 @@ function projectLarge(
           let metaTone: "muted" | "warn" | "danger" = "muted";
           if (row.kind === "short") {
             verdict = shortWindowVerdict(w, pw, updatedAt, language);
-            meta = billed
-              ? extraUsageBilledNotice(language)
-              : w.resetsAt === null || updatedAt === null
+            meta =
+              w.resetsAt === null || updatedAt === null
                 ? text(language, "리셋 미정", "Reset unknown")
                 : text(
                     language,
@@ -1002,9 +1013,7 @@ function projectLarge(
           } else if (row.kind === "detail") {
             verdict = longWindowAction(w, pw, language);
             const delta = pw?.planDeltaPercentPoints ?? null;
-            if (billed) {
-              meta = extraUsageBilledNotice(language);
-            } else if (verdict.detail) {
+            if (verdict.detail) {
               meta = verdict.detail;
               metaTone = "danger";
             } else if (
@@ -1044,7 +1053,23 @@ function projectLarge(
             };
             meta = resetAt;
           }
-          if (w.freshness === "sessionReported" && verdict) {
+          if (w.freshness === "stale") {
+            verdict = observedVerdict(w, language);
+            meta = staleTiming(w, updatedAt, language, nowMs);
+            metaTone = "muted";
+          } else if (isExhausted(w) && !isLunaReserve(w)) {
+            verdict = observedVerdict(w, language);
+            if (providerState.extraUsage === "active") {
+              const notice = extraUsageCostNotice(language);
+              meta = resetAt
+                ? text(
+                    language,
+                    `${notice} · ${resetAt} 리셋`,
+                    `${notice} · Resets ${resetAt}`,
+                  )
+                : notice;
+            }
+          } else if (w.freshness === "sessionReported" && verdict) {
             verdict = {
               text: sessionReportedLabel(language),
               tone: "muted",
@@ -1063,7 +1088,9 @@ function projectLarge(
           ]
             .filter(Boolean)
             .join(". ");
-          const peekable = row.kind === "short" || row.kind === "detail";
+          const peekable =
+            canShowDetails(w) &&
+            (row.kind === "short" || row.kind === "detail");
           return {
             rowType: "window",
             kind: row.kind,
@@ -1129,7 +1156,7 @@ function projectDrawer(
 ) {
   for (const provider of usage.providers) {
     const window = provider.windows.find((w) => w.id === windowId);
-    if (!window) continue;
+    if (!window || !canShowDetails(window)) continue;
     const pw = pace.windows.find((w) => w.windowId === windowId);
     const updatedAt = providerUpdatedAt(provider, pace.updatedAtByProvider);
     const sessionReported = window.freshness === "sessionReported";

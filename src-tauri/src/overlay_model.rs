@@ -117,6 +117,9 @@ pub fn display_percent(value: Option<f64>) -> Option<i64> {
 }
 
 pub fn percent_text(value: Option<f64>) -> String {
+    if value.is_some_and(|v| v > 0.0 && v < 1.0) {
+        return "<1%".to_string();
+    }
     match display_percent(value) {
         Some(v) => format!("{v}%"),
         None => "—".to_string(),
@@ -314,11 +317,11 @@ pub fn extra_usage_short_label(status: ExtraUsageStatus, language: Language) -> 
     }
 }
 
-pub fn extra_usage_billed_notice(language: Language) -> &'static str {
+pub fn extra_usage_cost_notice(language: Language) -> &'static str {
     text(
         language,
-        "추가 사용량으로 계속 사용 중(과금)",
-        "Continuing with extra usage (billed)",
+        "추가 사용 시 과금 가능",
+        "Extra usage may cost more",
     )
 }
 
@@ -1270,8 +1273,8 @@ pub fn gauge_description(model: &PaceGaugeModel, language: Language) -> String {
         .to_string();
     };
     let mut parts = vec![match language {
-        Language::Ko => format!("{}% 남음", js_round(remaining)),
-        Language::En => format!("{}% remaining", js_round(remaining)),
+        Language::Ko => format!("{} 남음", percent_text(Some(remaining))),
+        Language::En => format!("{} remaining", percent_text(Some(remaining))),
     }];
     if model.hollow {
         parts.push(text(language, "세션 보고값", "session reported").to_string());
@@ -1359,12 +1362,76 @@ impl Verdict {
     }
 }
 
+fn is_exhausted(window: &UsageWindow) -> bool {
+    window.remaining_percent.is_some_and(|p| p <= 0.0)
+}
+
+fn can_show_forecast(window: &UsageWindow) -> bool {
+    window.freshness != Freshness::Stale && !is_exhausted(window)
+}
+
+// Session-only details show the observation source, without a forecast.
+fn can_show_details(window: &UsageWindow) -> bool {
+    window.freshness == Freshness::SessionReported || can_show_forecast(window)
+}
+
+fn observed_verdict(window: &UsageWindow, language: Language) -> Option<Verdict> {
+    let (label, tone, glyph) = if window.freshness == Freshness::Stale {
+        (
+            text(language, "새 값 대기", "Awaiting update"),
+            VerdictTone::Muted,
+            VerdictGlyph::None,
+        )
+    } else if is_exhausted(window) {
+        (
+            if window.freshness == Freshness::SessionReported {
+                text(
+                    language,
+                    "소진 · 세션 보고값",
+                    "Exhausted · Session reported",
+                )
+            } else {
+                text(language, "소진", "Exhausted")
+            },
+            VerdictTone::Danger,
+            VerdictGlyph::Alert,
+        )
+    } else {
+        return None;
+    };
+    Some(Verdict {
+        text: label.to_string(),
+        tone,
+        alert: glyph == VerdictGlyph::Alert,
+        detail: None,
+        glyph,
+    })
+}
+
+fn stale_timing(
+    window: &UsageWindow,
+    updated_at: Option<i64>,
+    reason: Option<&str>,
+    clock: ClockContext,
+    language: Language,
+) -> String {
+    if window.resets_at.is_some_and(|r| r <= clock.now_ms / 1000) {
+        return text(language, "리셋 예정 시각 지남", "Reset time passed").to_string();
+    }
+    reason
+        .map(str::to_string)
+        .unwrap_or_else(|| stale_label(updated_at, clock.now_ms, language))
+}
+
 pub fn short_window_verdict(
     window: &UsageWindow,
     pace: Option<&PaceWindowView>,
     updated_at: Option<i64>,
     language: Language,
 ) -> Verdict {
+    if let Some(v) = observed_verdict(window, language) {
+        return v;
+    }
     if window.freshness == Freshness::SessionReported {
         return Verdict {
             text: session_reported_label(language).to_string(),
@@ -1375,6 +1442,19 @@ pub fn short_window_verdict(
         };
     }
     let status = short_pace_status(pace, window.resets_at);
+    if status == ShortPaceStatus::Safe
+        && pace.is_some_and(|p| {
+            p.projected_end_percent.is_none() && p.recent_used_percent_points.is_some()
+        })
+    {
+        return Verdict {
+            text: text(language, "최근 변화 작음", "Little recent change").to_string(),
+            tone: VerdictTone::Muted,
+            alert: false,
+            detail: None,
+            glyph: VerdictGlyph::None,
+        };
+    }
     match status {
         ShortPaceStatus::Collecting => Verdict {
             text: text(language, "관측 중", "Observing").to_string(),
@@ -1430,6 +1510,9 @@ pub fn long_window_action(
     clock: ClockContext,
     language: Language,
 ) -> Verdict {
+    if let Some(v) = observed_verdict(window, language) {
+        return v;
+    }
     if window.freshness == Freshness::SessionReported {
         return Verdict {
             text: session_reported_label(language).to_string(),
@@ -1565,6 +1648,9 @@ pub fn representative_verdict(
     clock: ClockContext,
     language: Language,
 ) -> Verdict {
+    if let Some(v) = observed_verdict(window, language) {
+        return v;
+    }
     if is_luna_reserve(window) {
         return Verdict {
             text: text(language, "Reserve 사용 중", "Reserve in use").to_string(),
@@ -1682,7 +1768,7 @@ pub fn providers_with_exhaustion_risk(
             continue;
         };
         let has_risk = provider.windows.iter().any(|w| {
-            if is_luna_reserve(w) {
+            if is_luna_reserve(w) || w.freshness == Freshness::Stale {
                 return false;
             }
             let Some(entry) = pace_by_id.get(w.id.as_str()) else {
@@ -1724,7 +1810,11 @@ pub fn peekable_window_ids(usage: &UsageViewState) -> HashSet<String> {
         for row in &section.rows {
             if matches!(row.kind, LargeRowKind::Short | LargeRowKind::Detail) {
                 if let Some(id) = &row.window_id {
-                    ids.insert(id.clone());
+                    if usage.provider(section.provider).is_some_and(|p| {
+                        p.windows.iter().any(|w| &w.id == id && can_show_details(w))
+                    }) {
+                        ids.insert(id.clone());
+                    }
                 }
             }
         }
@@ -1906,8 +1996,8 @@ pub fn build_weekly_chip(
     if Some(weekly.id.as_str()) == representative.map(|r| r.id.as_str()) {
         return None;
     }
-    let weekly_pace = pace_for(pace, &weekly.id);
-    let risk = weekly.remaining_percent.unwrap_or(100.0) <= 0.0
+    let weekly_pace = pace_for(pace, &weekly.id).filter(|_| can_show_forecast(weekly));
+    let risk = (weekly.freshness != Freshness::Stale && is_exhausted(weekly))
         || has_confirmed_early_exhaustion(weekly_pace, weekly.resets_at);
     let over_plan = !risk
         && weekly_pace
@@ -2132,7 +2222,7 @@ pub fn build_small_overlay(
             continue;
         };
 
-        let featured_pace = pace_for(pace, &featured.id);
+        let featured_pace = pace_for(pace, &featured.id).filter(|_| can_show_forecast(featured));
         let short = is_short_window(featured) && featured.resets_at.is_some();
         let status = short_pace_status(featured_pace, featured.resets_at);
         let risk = if short {
@@ -2140,10 +2230,10 @@ pub fn build_small_overlay(
         } else {
             has_confirmed_early_exhaustion(featured_pace, featured.resets_at)
         };
-        let planned = if is_short_window(featured) {
+        let planned = if stale || is_short_window(featured) {
             None
         } else {
-            planned_remaining_percent(featured_pace)
+            planned_remaining_percent(pace_for(pace, &featured.id))
         };
         let remaining_text = percent_text(featured.remaining_percent);
         let window_name = format_window_label(featured, language);
@@ -2179,7 +2269,7 @@ pub fn build_small_overlay(
         };
         let extra_label = extra_usage_badge_label(provider.extra_usage, language);
         let mut suffix = String::new();
-        if featured.freshness == Freshness::SessionReported {
+        if featured.freshness == Freshness::SessionReported && !is_exhausted(featured) {
             suffix.push_str(" · ");
             suffix.push_str(session_reported_label(language));
         }
@@ -2194,29 +2284,24 @@ pub fn build_small_overlay(
                 Language::En => format!(", {}% remaining by the current plan", js_round(p)),
             },
         };
-        let stale_sentence = if stale {
-            text(
-                language,
-                " 업데이트가 지연되고 있습니다.",
-                " Updates are delayed.",
-            )
-        } else {
-            ""
-        };
         let stale_tag = if stale {
             text(language, " · 업데이트 지연", " · update delayed")
         } else {
             ""
         };
         let phrase = verdict.phrase();
-        let sentence = if short {
+        let sentence = if short
+            && !stale
+            && !is_exhausted(featured)
+            && verdict.glyph != VerdictGlyph::None
+        {
             let countdown = reset_countdown(featured.resets_at, updated_at, language);
             match language {
                 Language::Ko => format!(
-                    "{name} {window_name} 제한은 {remaining_text} 남았습니다. {countdown}. {confidence_sentence}.{stale_sentence}{suffix}"
+                    "{name} {window_name} 제한은 {remaining_text} 남았습니다. {countdown}. {confidence_sentence}.{suffix}"
                 ),
                 Language::En => format!(
-                    "The {name} {window_name} limit has {remaining_text} remaining. {countdown}. {confidence_sentence}.{stale_sentence}{suffix}"
+                    "The {name} {window_name} limit has {remaining_text} remaining. {countdown}. {confidence_sentence}.{suffix}"
                 ),
             }
         } else {
@@ -2239,14 +2324,15 @@ pub fn build_small_overlay(
             }
         };
         let warning = provider.windows.iter().find_map(|w| {
-            if w.id == featured.id
+            if w.freshness == Freshness::Stale
+                || w.id == featured.id
                 || !is_weekly_window(w)
                 || is_luna_reserve(w)
                 || provider.fallback_active
             {
                 return None;
             }
-            let pw = pace_for(pace, &w.id);
+            let pw = pace_for(pace, &w.id).filter(|_| can_show_forecast(w));
             if w.remaining_percent != Some(0.0) && !has_confirmed_early_exhaustion(pw, w.resets_at)
             {
                 return None;
@@ -2495,15 +2581,20 @@ pub fn build_middle_overlay(
             }
             Some(featured) => {
                 let updated_at = provider_updated_at(provider, pace);
-                let featured_pace = pace_for(pace, &featured.id);
+                let featured_pace =
+                    pace_for(pace, &featured.id).filter(|_| can_show_forecast(featured));
                 let model = pace_gauge_model(featured, featured_pace, true);
                 let verdict =
                     representative_verdict(featured, featured_pace, updated_at, clock, language);
                 let stale_reason = stale_reason_label(provider.issue_code, language);
                 let timing = if is_stale {
-                    stale_reason.map(ToString::to_string).unwrap_or_else(|| {
-                        stale_label(provider.last_successful_at, clock.now_ms, language)
-                    })
+                    stale_timing(
+                        featured,
+                        provider.last_successful_at,
+                        stale_reason,
+                        clock,
+                        language,
+                    )
                 } else if is_short_window(featured) {
                     reset_countdown(featured.resets_at, updated_at, language)
                 } else {
@@ -2600,7 +2691,8 @@ pub fn build_middle_overlay(
             }
             Some(featured) => {
                 let updated_at = provider_updated_at(provider, pace);
-                let featured_pace = pace_for(pace, &featured.id);
+                let featured_pace =
+                    pace_for(pace, &featured.id).filter(|_| can_show_forecast(featured));
                 let model = pace_gauge_model(featured, featured_pace, true);
                 let verdict =
                     representative_verdict(featured, featured_pace, updated_at, clock, language);
@@ -2965,20 +3057,17 @@ fn build_large_window_lane(
 ) -> LargeWindowLaneModel {
     let label = lane_window_label(window, language);
     let value = percent_text(window.remaining_percent);
+    let pace = pace.filter(|_| can_show_forecast(window));
     let model = pace_gauge_model(window, pace, true);
-    let billed = extra_usage == Some(ExtraUsageStatus::Active)
-        && window.remaining_percent.is_some_and(|p| p <= 0.0);
     let reset_at = window
         .resets_at
         .map(|ts| format_weekday_time(ts, clock, language));
 
     let mut meta_tone = MetaTone::Muted;
-    let (mut verdict, meta) = match kind {
+    let (mut verdict, mut meta) = match kind {
         LargeRowKind::Short => {
             let v = short_window_verdict(window, pace, updated_at, language);
-            let m = if billed {
-                Some(extra_usage_billed_notice(language).to_string())
-            } else if window.resets_at.is_none() || updated_at.is_none() {
+            let m = if window.resets_at.is_none() || updated_at.is_none() {
                 Some(text(language, "리셋 미정", "Reset unknown").to_string())
             } else {
                 let cd = compact_countdown(window.resets_at, updated_at, language);
@@ -2992,9 +3081,7 @@ fn build_large_window_lane(
         LargeRowKind::Detail => {
             let v = long_window_action(window, pace, clock, language);
             let delta = pace.and_then(|p| p.plan_delta_percent_points);
-            let m = if billed {
-                Some(extra_usage_billed_notice(language).to_string())
-            } else if let Some(detail) = &v.detail {
+            let m = if let Some(detail) = &v.detail {
                 meta_tone = MetaTone::Danger;
                 Some(detail.clone())
             } else if let Some(d) =
@@ -3043,7 +3130,26 @@ fn build_large_window_lane(
         _ => (None, None),
     };
 
-    if window.freshness == Freshness::SessionReported && verdict.is_some() {
+    if window.freshness == Freshness::Stale {
+        verdict = observed_verdict(window, language);
+        meta = Some(stale_timing(window, updated_at, None, clock, language));
+        meta_tone = MetaTone::Muted;
+    } else if is_exhausted(window) && !is_luna_reserve(window) {
+        verdict = observed_verdict(window, language);
+        if extra_usage == Some(ExtraUsageStatus::Active) {
+            let notice = extra_usage_cost_notice(language);
+            meta = Some(match window.resets_at {
+                Some(ts) => {
+                    let reset = format_weekday_time(ts, clock, language);
+                    match language {
+                        Language::Ko => format!("{notice} · {reset} 리셋"),
+                        Language::En => format!("{notice} · Resets {reset}"),
+                    }
+                }
+                None => notice.to_string(),
+            });
+        }
+    } else if window.freshness == Freshness::SessionReported && verdict.is_some() {
         verdict = Some(Verdict {
             text: session_reported_label(language).to_string(),
             tone: VerdictTone::Muted,
@@ -3066,7 +3172,8 @@ fn build_large_window_lane(
         }
     }
     let aria_label = aria_parts.join(". ");
-    let peekable = matches!(kind, LargeRowKind::Short | LargeRowKind::Detail);
+    let peekable =
+        can_show_details(window) && matches!(kind, LargeRowKind::Short | LargeRowKind::Detail);
     let peek_aria_label =
         peekable.then(|| format!("{label} {}", text(language, "자세히 보기", "Show details")));
 
@@ -3614,6 +3721,9 @@ pub fn lane_drawer_height_for(
 ) -> Option<f64> {
     for provider in &usage.providers {
         if let Some(window) = provider.windows.iter().find(|w| w.id == window_id) {
+            if !can_show_details(window) {
+                return None;
+            }
             let pw = pace_for(pace, window_id);
             let updated_at = provider_updated_at(provider, pace);
             let long = !is_short_window(window);
@@ -3642,6 +3752,9 @@ pub fn build_lane_drawer(
         .providers
         .iter()
         .find_map(|p| p.windows.iter().find(|w| w.id == window_id).map(|w| (p, w)))?;
+    if !can_show_details(window) {
+        return None;
+    }
     let pw = pace_for(pace, window_id);
     let updated_at = provider_updated_at(provider, pace);
     let session_reported = window.freshness == Freshness::SessionReported;

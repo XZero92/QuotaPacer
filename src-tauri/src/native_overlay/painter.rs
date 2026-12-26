@@ -705,7 +705,11 @@ impl OverlayPainter {
                 };
                 match cell.value {
                     Some(v) => {
-                        let num_s = v.to_string();
+                        let num_s = if cell.remaining > 0.0 && cell.remaining < 1.0 {
+                            "<1".to_string()
+                        } else {
+                            v.to_string()
+                        };
                         let three = v >= 100;
                         let num_fs = if three { 11.0 } else { 13.0 };
                         let pct_fs = if three { 7.5 } else { 9.0 };

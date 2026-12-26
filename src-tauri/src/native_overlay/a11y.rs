@@ -379,8 +379,8 @@ pub fn build_small_a11y_tree(
             let mut cnode = Node::new(Role::Group);
             cnode.set_label(cell.label.as_str());
             cnode.set_bounds(b.phys_rect(cell_rect));
-            if let Some(val) = cell.value {
-                cnode.set_value(format!("{val}%"));
+            if cell.value.is_some() {
+                cnode.set_value(crate::overlay_model::percent_text(Some(cell.remaining)));
                 cnode.set_numeric_value(cell.remaining);
                 cnode.set_min_numeric_value(0.0);
                 cnode.set_max_numeric_value(100.0);

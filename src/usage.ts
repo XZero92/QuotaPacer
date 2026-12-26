@@ -138,6 +138,36 @@ export function displayPercent(
   return Math.round(Math.max(0, Math.min(100, value)));
 }
 
+export function percentText(value: number | null | undefined) {
+  if (value != null && value > 0 && value < 1) return "<1%";
+  const display = displayPercent(value);
+  return display === null ? "—" : `${display}%`;
+}
+
+export function isExhausted(window: UsageWindow) {
+  return window.remainingPercent !== null && window.remainingPercent <= 0;
+}
+
+export function canShowForecast(window: UsageWindow) {
+  return window.freshness !== "stale" && !isExhausted(window);
+}
+
+export function canShowDetails(window: UsageWindow) {
+  return window.freshness === "sessionReported" || canShowForecast(window);
+}
+
+export function staleTiming(
+  window: UsageWindow,
+  updatedAt: number | null,
+  language: Language,
+  now = Date.now(),
+  reason?: string | null,
+) {
+  if (window.resetsAt !== null && window.resetsAt * 1000 <= now)
+    return text(language, "리셋 예정 시각 지남", "Reset time passed");
+  return reason ?? staleLabel(updatedAt, now, language);
+}
+
 export function compareUsageWindows(left: UsageWindow, right: UsageWindow) {
   const leftRemaining = left.remainingPercent ?? Number.POSITIVE_INFINITY;
   const rightRemaining = right.remainingPercent ?? Number.POSITIVE_INFINITY;
@@ -224,7 +254,7 @@ export function providersWithExhaustionRisk(
   const risky: ProviderId[] = [];
   for (const provider of enabledProviders(usage)) {
     const hasConfirmedRisk = provider.windows.some((window) => {
-      if (isLunaReserve(window)) return false;
+      if (isLunaReserve(window) || window.freshness === "stale") return false;
       const entry = paceByWindow.get(window.id);
       if (
         !entry ||
@@ -312,12 +342,8 @@ export function extraUsageBadgeLabel(
   }
 }
 
-export function extraUsageBilledNotice(language: Language = "ko") {
-  return text(
-    language,
-    "추가 사용량으로 계속 사용 중(과금)",
-    "Continuing with extra usage (billed)",
-  );
+export function extraUsageCostNotice(language: Language = "ko") {
+  return text(language, "추가 사용 시 과금 가능", "Extra usage may cost more");
 }
 
 export function spendManagedDetail(language: Language = "ko") {

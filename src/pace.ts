@@ -8,7 +8,7 @@ import type {
   ProviderUsageState,
   UsageWindow,
 } from "./types";
-import { isLunaReserve, usageTone, displayPercent } from "./usage";
+import { isLunaReserve, usageTone, percentText, isExhausted } from "./usage";
 
 /* ------------------------------------------------------------------ */
 /* Duration and time formatting                                        */
@@ -482,13 +482,37 @@ export function verdictGlyph(verdict: Verdict): VerdictGlyph {
   return "none";
 }
 
-/** Concise sub-day verdict: 충분 / 관측 중 / 추세 확인 중 / 약 40분 후 소진. */
+export function observedVerdict(
+  window: UsageWindow,
+  language: Language,
+): Verdict | null {
+  if (window.freshness === "stale")
+    return {
+      text: text(language, "새 값 대기", "Awaiting update"),
+      tone: "muted",
+      alert: false,
+      glyph: "none",
+    };
+  if (isExhausted(window))
+    return {
+      text:
+        window.freshness === "sessionReported"
+          ? text(language, "소진 · 세션 보고값", "Exhausted · Session reported")
+          : text(language, "소진", "Exhausted"),
+      tone: "danger",
+      alert: true,
+    };
+  return null;
+}
+
 export function shortWindowVerdict(
   window: UsageWindow,
   pace: PaceWindowView | undefined,
   updatedAt: number | null,
   language: Language,
 ): Verdict {
+  const observation = observedVerdict(window, language);
+  if (observation) return observation;
   if (window.freshness === "sessionReported") {
     return {
       text: text(language, "세션 보고값", "Session reported"),
@@ -498,6 +522,17 @@ export function shortWindowVerdict(
     };
   }
   const status = shortPaceStatus(pace, window.resetsAt);
+  if (
+    status === "safe" &&
+    pace?.projectedEndPercent == null &&
+    pace?.recentUsedPercentPoints != null
+  )
+    return {
+      text: text(language, "최근 변화 작음", "Little recent change"),
+      tone: "muted",
+      alert: false,
+      glyph: "none",
+    };
   if (status === "collecting")
     return {
       text: text(language, "관측 중", "Observing"),
@@ -539,6 +574,8 @@ export function longWindowAction(
   pace: PaceWindowView | undefined,
   language: Language,
 ): Verdict {
+  const observation = observedVerdict(window, language);
+  if (observation) return observation;
   if (window.freshness === "sessionReported") {
     return {
       text: text(language, "세션 보고값", "Session reported"),
@@ -728,6 +765,7 @@ export function otherWeeklyWarning(
   if (provider.fallbackActive) return "";
   for (const w of provider.windows) {
     if (
+      w.freshness === "stale" ||
       w.id === featured.id ||
       w.windowDurationMins !== 10080 ||
       isLunaReserve(w)
@@ -739,8 +777,7 @@ export function otherWeeklyWarning(
       !hasConfirmedEarlyExhaustion(pw, w.resetsAt)
     )
       continue;
-    const pct = displayPercent(w.remainingPercent);
-    const value = pct === null ? "—" : `${pct}%`;
+    const value = percentText(w.remainingPercent);
     const action = verdictPhrase(longWindowAction(w, pw, language));
     return text(
       language,

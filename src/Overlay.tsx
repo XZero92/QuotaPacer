@@ -26,6 +26,7 @@ import {
   formatLeadDuration,
   hasConfirmedEarlyExhaustion,
   verdictGlyph,
+  observedVerdict,
   verdictPhrase,
   type Verdict,
 } from "./pace";
@@ -49,7 +50,12 @@ import {
   displayPercent,
   effectiveDisplayProviders,
   extraUsageBadgeLabel,
-  extraUsageBilledNotice,
+  extraUsageCostNotice,
+  canShowDetails,
+  canShowForecast,
+  percentText,
+  staleTiming,
+  isExhausted,
   formatWindowDuration,
   formatWindowLabel,
   hiddenProvidersWithExhaustionRisk,
@@ -349,11 +355,6 @@ export function compactCountdown(
   return formatLeadDuration(Math.max(0, resetsAt - updatedAt), language);
 }
 
-function percentText(value: number | null | undefined) {
-  const display = displayPercent(value);
-  return display === null ? "—" : `${display}%`;
-}
-
 function isSpendManagedOnly(providerState: ProviderUsageState) {
   return (
     providerState.windows.length === 0 &&
@@ -584,15 +585,18 @@ function smallRingModel(
   }
 
   const warning = otherWeeklyWarning(providerState, featured, pace, language);
-  const featuredPace = paceFor(pace, featured.id);
+  const featuredPace = canShowForecast(featured)
+    ? paceFor(pace, featured.id)
+    : undefined;
   const short = isShortWindow(featured) && featured.resetsAt !== null;
   const status = shortPaceStatus(featuredPace, featured.resetsAt);
   const risk = short
     ? status === "risk"
     : hasConfirmedEarlyExhaustion(featuredPace, featured.resetsAt);
-  const planned = isShortWindow(featured)
-    ? null
-    : plannedRemainingPercent(featuredPace);
+  const planned =
+    stale || isShortWindow(featured)
+      ? null
+      : plannedRemainingPercent(paceFor(pace, featured.id));
   const remainingText = percentText(featured.remainingPercent);
   const windowName = formatWindowLabel(featured, language);
   const verdict = windowVerdict(featured, featuredPace, updatedAt, language);
@@ -623,7 +627,7 @@ function smallRingModel(
               "Usage should last until reset",
             );
   const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
-  const suffix = `${featured.freshness === "sessionReported" ? ` · ${sessionReportedLabel(language)}` : ""}${extraLabel ? ` · ${extraLabel}` : ""}`;
+  const suffix = `${featured.freshness === "sessionReported" && !isExhausted(featured) ? ` · ${sessionReportedLabel(language)}` : ""}${extraLabel ? ` · ${extraLabel}` : ""}`;
   const planLabel =
     planned === null
       ? ""
@@ -632,23 +636,24 @@ function smallRingModel(
           `, 현재 시각 계획 기준 ${Math.round(planned)}% 남음`,
           `, ${Math.round(planned)}% remaining by the current plan`,
         );
-  const staleSentence = stale
-    ? text(language, " 업데이트가 지연되고 있습니다.", " Updates are delayed.")
-    : "";
   const staleTag = stale
     ? text(language, " · 업데이트 지연", " · update delayed")
     : "";
-  const sentence = short
-    ? text(
-        language,
-        `${name} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
-        `The ${name} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${staleSentence}${suffix}`,
-      )
-    : text(
-        language,
-        `${name} · ${windowName} 제한 ${remainingText} 남음${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
-        `${name} · ${windowName} limit, ${remainingText} remaining${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
-      );
+  const sentence =
+    short &&
+    !stale &&
+    !isExhausted(featured) &&
+    verdictGlyph(verdict) !== "none"
+      ? text(
+          language,
+          `${name} ${windowName} 제한은 ${remainingText} 남았습니다. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${suffix}`,
+          `The ${name} ${windowName} limit has ${remainingText} remaining. ${resetCountdown(featured.resetsAt, updatedAt, language)}. ${confidenceSentence}.${suffix}`,
+        )
+      : text(
+          language,
+          `${name} · ${windowName} 제한 ${remainingText} 남음${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+          `${name} · ${windowName} limit, ${remainingText} remaining${planLabel} · ${verdictPhrase(verdict)}${staleTag}${suffix}`,
+        );
 
   return {
     window: featured,
@@ -746,7 +751,9 @@ function SmallRingCell({
       <strong
         className={`ring-value ${model.value !== null && model.value >= 100 ? "is-three-digit" : ""}`}
       >
-        {model.value ?? "—"}
+        {model.remaining > 0 && model.remaining < 1
+          ? "<1"
+          : (model.value ?? "—")}
         {model.value !== null && <small>%</small>}
       </strong>
     );
@@ -868,9 +875,11 @@ function WeeklyChip({
   if (!weekly || weekly.id === representative?.id) {
     return <span className="weekly-chip is-placeholder" aria-hidden="true" />;
   }
-  const weeklyPace = paceFor(pace, weekly.id);
+  const weeklyPace = canShowForecast(weekly)
+    ? paceFor(pace, weekly.id)
+    : undefined;
   const risk =
-    (weekly.remainingPercent ?? 100) <= 0 ||
+    (weekly.freshness !== "stale" && isExhausted(weekly)) ||
     hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
   const overPlan =
     !risk &&
@@ -997,7 +1006,9 @@ function MiddleLane({
     );
   }
 
-  const featuredPace = paceFor(pace, featured.id);
+  const featuredPace = canShowForecast(featured)
+    ? paceFor(pace, featured.id)
+    : undefined;
   const model = paceGaugeModel(featured, featuredPace);
   const verdict = representativeVerdict(
     featured,
@@ -1007,8 +1018,13 @@ function MiddleLane({
   );
   const staleReason = staleReasonLabel(providerState.issueCode, language);
   const timing = isStale
-    ? (staleReason ??
-      staleLabel(providerState.lastSuccessfulAt, undefined, language))
+    ? staleTiming(
+        featured,
+        providerState.lastSuccessfulAt,
+        language,
+        undefined,
+        staleReason,
+      )
     : isShortWindow(featured)
       ? resetCountdown(featured.resetsAt, updatedAt, language)
       : featured.resetsAt === null
@@ -1066,6 +1082,8 @@ function representativeVerdict(
   updatedAt: number | null,
   language: "ko" | "en",
 ): Verdict {
+  const observation = observedVerdict(window, language);
+  if (observation) return observation;
   if (isLunaReserve(window)) {
     return {
       text: text(language, "Reserve 사용 중", "Reserve in use"),
@@ -1159,7 +1177,9 @@ function MiddleStrip({
     );
   }
 
-  const featuredPace = paceFor(pace, featured.id);
+  const featuredPace = canShowForecast(featured)
+    ? paceFor(pace, featured.id)
+    : undefined;
   const model = paceGaugeModel(featured, featuredPace);
   const verdict = representativeVerdict(
     featured,
@@ -1426,7 +1446,14 @@ export function peekableWindowIds(usage: UsageViewState): Set<string> {
   const ids = new Set<string>();
   for (const section of usage.layout.large.sections) {
     for (const row of section.rows) {
-      if (isPeekableRow(row) && row.windowId) ids.add(row.windowId);
+      if (
+        isPeekableRow(row) &&
+        row.windowId &&
+        usage.providers.some((p) =>
+          p.windows.some((w) => w.id === row.windowId && canShowDetails(w)),
+        )
+      )
+        ids.add(row.windowId);
     }
   }
   return ids;
@@ -1481,10 +1508,6 @@ function WindowLane({
   const label = laneWindowLabel(window, language);
   const value = percentText(window.remainingPercent);
   const model = paceGaugeModel(window, pace);
-  const billed =
-    extraUsage === "active" &&
-    window.remainingPercent !== null &&
-    window.remainingPercent <= 0;
   const resetAt =
     window.resetsAt === null
       ? null
@@ -1496,9 +1519,8 @@ function WindowLane({
   switch (row.kind) {
     case "short":
       verdict = shortWindowVerdict(window, pace, updatedAt, language);
-      meta = billed
-        ? extraUsageBilledNotice(language)
-        : window.resetsAt === null || updatedAt === null
+      meta =
+        window.resetsAt === null || updatedAt === null
           ? text(language, "리셋 미정", "Reset unknown")
           : text(
               language,
@@ -1509,9 +1531,7 @@ function WindowLane({
     case "detail": {
       verdict = longWindowAction(window, pace, language);
       const delta = pace?.planDeltaPercentPoints ?? null;
-      if (billed) {
-        meta = extraUsageBilledNotice(language);
-      } else if (verdict.detail) {
+      if (verdict.detail) {
         meta = verdict.detail;
         metaTone = "danger";
       } else if (
@@ -1559,7 +1579,23 @@ function WindowLane({
       verdict = null;
       meta = null;
   }
-  if (window.freshness === "sessionReported" && verdict) {
+  if (window.freshness === "stale") {
+    verdict = observedVerdict(window, language);
+    meta = staleTiming(window, updatedAt, language);
+    metaTone = "muted";
+  } else if (isExhausted(window) && !isLunaReserve(window)) {
+    verdict = observedVerdict(window, language);
+    if (extraUsage === "active") {
+      const notice = extraUsageCostNotice(language);
+      meta = resetAt
+        ? text(
+            language,
+            `${notice} · ${resetAt} 리셋`,
+            `${notice} · Resets ${resetAt}`,
+          )
+        : notice;
+    }
+  } else if (window.freshness === "sessionReported" && verdict) {
     verdict = {
       text: sessionReportedLabel(language),
       tone: "muted",
@@ -1589,7 +1625,7 @@ function WindowLane({
       ariaLabel={ariaLabel}
       gauge={<PaceGauge model={model} size="regular" />}
       accessory={
-        onTogglePeek && isPeekableRow(row) ? (
+        onTogglePeek && canShowDetails(window) && isPeekableRow(row) ? (
           <PeekToggle
             label={label}
             expanded={peekExpanded}
@@ -1947,7 +1983,11 @@ function LargeOverlay({
                     key={window.id}
                     row={row}
                     window={window}
-                    pace={paceByWindow.get(window.id)}
+                    pace={
+                      canShowForecast(window)
+                        ? paceByWindow.get(window.id)
+                        : undefined
+                    }
                     updatedAt={updatedAt}
                     extraUsage={providerState.extraUsage}
                     peekExpanded={window.id === peekWindowId}

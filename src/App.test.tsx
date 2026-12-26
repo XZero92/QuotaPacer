@@ -649,7 +649,94 @@ describe("QuotaPacer 오버레이", () => {
     expect(hint).toHaveAccessibleName("동의하면 세션 밖에서도 갱신");
   });
 
-  it("추가 사용량 활성 상태에서 0% 창은 과금 계속 안내를 표시한다", async () => {
+  it.each(["small", "middle", "large"] as const)(
+    "소진 후 사용률 변화가 없어도 충분으로 표시하지 않는다 (%s)",
+    async (size) => {
+      const drained = {
+        ...fiveHourWindow,
+        remainingPercent: 0,
+        usedPercent: 100,
+      };
+      const pace = shortPace("confirmed", "safe");
+      Object.assign(pace.windows[0], {
+        recentUsedPercentPoints: 0,
+        projectedEndPercent: null,
+        projectedRemainingAtReset: null,
+      });
+      mockStartup({
+        size,
+        usage: makeUsageView(
+          [codex({ windows: [drained], featuredWindowId: drained.id })],
+          ["codex"],
+        ),
+        pace,
+      });
+      const { container } = render(<App />);
+      if (size === "small") {
+        await screen.findByText("0");
+        expect(
+          container.querySelector(".small-ring-cell"),
+        ).toHaveAccessibleName(/소진/);
+      } else expect(await screen.findByText("소진")).toBeInTheDocument();
+      expect(screen.queryByText("충분")).not.toBeInTheDocument();
+    },
+  );
+
+  it("잔량 0.4%는 0%와 구분한다", async () => {
+    const window = {
+      ...fiveHourWindow,
+      remainingPercent: 0.4,
+      usedPercent: 99.6,
+    };
+    mockStartup({
+      size: "middle",
+      usage: makeUsageView(
+        [codex({ windows: [window], featuredWindowId: window.id })],
+        ["codex"],
+      ),
+      pace: shortPace("collecting", "unavailable"),
+    });
+    render(<App />);
+    expect(await screen.findByText("<1%")).toBeInTheDocument();
+    expect(screen.queryByText("소진")).not.toBeInTheDocument();
+  });
+
+  it.each(["middle", "large"] as const)(
+    "갱신 지연 중 리셋이 지나면 이전 위험 예측을 숨긴다 (%s)",
+    async (size) => {
+      const stale = {
+        ...fiveHourWindow,
+        remainingPercent: 10,
+        usedPercent: 90,
+        freshness: "stale" as const,
+        resetsAt: UPDATED_AT + 1200,
+      };
+      mockStartup({
+        size,
+        usage: makeUsageView(
+          [
+            codex({
+              connection: "stale",
+              windows: [stale],
+              featuredWindowId: stale.id,
+            }),
+          ],
+          ["codex"],
+        ),
+        pace: shortPace("confirmed", "exhaustionRisk", UPDATED_AT + 600),
+      });
+      render(<App />);
+      expect(await screen.findByText("새 값 대기")).toBeInTheDocument();
+      expect(screen.getByText("리셋 예정 시각 지남")).toBeInTheDocument();
+      expect(screen.getByText("10%")).toBeInTheDocument();
+      expect(screen.queryByText(/후 소진/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /자세히 보기/ }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("추가 사용량 활성 상태에서 0% 창은 과금 가능성만 안내한다", async () => {
     mockStartup({
       size: "large",
       usage: makeUsageView(
@@ -674,9 +761,11 @@ describe("QuotaPacer 오버레이", () => {
     });
     render(<App />);
     expect(
-      await screen.findByText("추가 사용량으로 계속 사용 중(과금)"),
+      await screen.findByText(/추가 사용 시 과금 가능 · .* 리셋/),
     ).toBeInTheDocument();
     expect(screen.getByText("추가 사용량 활성")).toBeInTheDocument();
+    expect(screen.getByText("소진")).toBeInTheDocument();
+    expect(screen.queryByText(/계속 사용 중/)).not.toBeInTheDocument();
   });
 
   it("Claude 동의 필요 상태 레인은 동의 없이 조회 설정을 연다", async () => {

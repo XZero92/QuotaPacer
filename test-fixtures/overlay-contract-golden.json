@@ -1368,8 +1368,8 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Claude Code 5시간 0% 남음 · 세션 보고값",
-              "sentence": "Claude Code 5시간 제한은 0% 남았습니다. 2시간 15분 후 초기화. 페이스 관측 중입니다. · 세션 보고값 · 추가 사용량 활성"
+              "label": "Claude Code 5시간 0% 남음 · 소진 · 세션 보고값",
+              "sentence": "Claude Code · 5시간 제한 0% 남음 · 소진 · 세션 보고값 · 추가 사용량 활성"
             }
           ],
           "width": 170.0,
@@ -1424,9 +1424,9 @@
                 "tone": "danger"
               },
               "value": "0%",
-              "alert": false,
+              "alert": true,
               "countdownText": "2시간 15분",
-              "ariaLabel": "Claude Code 5시간 0% 남음 · 세션 보고값 · 2시간 15분 후 리셋 · 추가 사용량 활성",
+              "ariaLabel": "Claude Code 5시간 0% 남음 · 소진 · 세션 보고값 · 2시간 15분 후 리셋 · 추가 사용량 활성",
               "weeklyChip": null
             }
           ],
@@ -1546,12 +1546,12 @@
                   "label": "5시간",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "세션 보고값",
-                    "tone": "muted",
-                    "alert": false,
-                    "glyph": "none"
+                    "text": "소진 · 세션 보고값",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
                   },
-                  "meta": "추가 사용량으로 계속 사용 중(과금)",
+                  "meta": "추가 사용 시 과금 가능 · 월 16:44 리셋",
                   "metaTone": "muted",
                   "value": "0%",
                   "valueTone": "danger",
@@ -1566,7 +1566,7 @@
                     "tone": "danger"
                   },
                   "gaugeDescription": "0% 남음, 세션 보고값",
-                  "ariaLabel": "5시간, 0% 남음. 세션 보고값. 추가 사용량으로 계속 사용 중(과금)",
+                  "ariaLabel": "5시간, 0% 남음. 소진 · 세션 보고값. 추가 사용 시 과금 가능 · 월 16:44 리셋",
                   "peekable": true,
                   "peekAriaLabel": "5시간 자세히 보기"
                 }
@@ -1706,8 +1706,8 @@
               "stale": true,
               "statusWord": null,
               "action": null,
-              "label": "Antigravity Gemini · 5시간 55% 남음 · 관측 중 · 업데이트 지연",
-              "sentence": "Antigravity Gemini Models · 5시간 제한은 55% 남았습니다. 2시간 44분 후 초기화. 페이스 관측 중입니다. 업데이트가 지연되고 있습니다."
+              "label": "Antigravity Gemini · 5시간 55% 남음 · 새 값 대기 · 업데이트 지연",
+              "sentence": "Antigravity · Gemini Models · 5시간 제한 55% 남음 · 새 값 대기 · 업데이트 지연"
             }
           ],
           "width": 242.0,
@@ -1777,7 +1777,7 @@
               "value": "55%",
               "alert": false,
               "countdownText": "30분 전",
-              "ariaLabel": "Antigravity Gemini · 5시간 55% 남음 · 관측 중 · 업데이트 지연 · 30분 전",
+              "ariaLabel": "Antigravity Gemini · 5시간 55% 남음 · 새 값 대기 · 업데이트 지연 · 30분 전",
               "weeklyChip": null
             }
           ],
@@ -1902,12 +1902,12 @@
                   "label": "Gemini · 5시간",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "관측 중",
+                    "text": "새 값 대기",
                     "tone": "muted",
                     "alert": false,
-                    "glyph": "observe"
+                    "glyph": "none"
                   },
-                  "meta": "2시간 44분 후",
+                  "meta": "업데이트 지연 · 30분 전",
                   "metaTone": "muted",
                   "value": "55%",
                   "valueTone": "normal",
@@ -1922,9 +1922,9 @@
                     "tone": "normal"
                   },
                   "gaugeDescription": "55% 남음",
-                  "ariaLabel": "Gemini · 5시간, 55% 남음. 관측 중. 2시간 44분 후",
-                  "peekable": true,
-                  "peekAriaLabel": "Gemini · 5시간 자세히 보기"
+                  "ariaLabel": "Gemini · 5시간, 55% 남음. 새 값 대기. 업데이트 지연 · 30분 전",
+                  "peekable": false,
+                  "peekAriaLabel": null
                 }
               ],
               "height": 66.0
@@ -2524,12 +2524,12 @@
                   "label": "Luna Reserve",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "소진",
-                    "tone": "danger",
-                    "alert": true,
-                    "glyph": "alert"
+                    "text": "새 값 대기",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
                   },
-                  "meta": "목 09:00",
+                  "meta": "업데이트 지연 · 10분 전",
                   "metaTone": "muted",
                   "value": "0%",
                   "valueTone": "danger",
@@ -2544,7 +2544,7 @@
                     "tone": "danger"
                   },
                   "gaugeDescription": "0% 남음",
-                  "ariaLabel": "Luna Reserve, 0% 남음. 소진. 목 09:00",
+                  "ariaLabel": "Luna Reserve, 0% 남음. 새 값 대기. 업데이트 지연 · 10분 전",
                   "peekable": false,
                   "peekAriaLabel": null
                 }
@@ -3929,8 +3929,8 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Claude Code 5 hours 0% remaining · Session reported",
-              "sentence": "The Claude Code 5 hours limit has 0% remaining. Resets in 2h 15m. Pace is being observed. · Session reported · Extra usage active"
+              "label": "Claude Code 5 hours 0% remaining · Exhausted · Session reported",
+              "sentence": "Claude Code · 5 hours limit, 0% remaining · Exhausted · Session reported · Extra usage active"
             }
           ],
           "width": 170.0,
@@ -3985,9 +3985,9 @@
                 "tone": "danger"
               },
               "value": "0%",
-              "alert": false,
+              "alert": true,
               "countdownText": "2h 15m",
-              "ariaLabel": "Claude Code 5 hours 0% remaining · Session reported · Resets in 2h 15m · Extra usage active",
+              "ariaLabel": "Claude Code 5 hours 0% remaining · Exhausted · Session reported · Resets in 2h 15m · Extra usage active",
               "weeklyChip": null
             }
           ],
@@ -4107,12 +4107,12 @@
                   "label": "5 hours",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "Session reported",
-                    "tone": "muted",
-                    "alert": false,
-                    "glyph": "none"
+                    "text": "Exhausted · Session reported",
+                    "tone": "danger",
+                    "alert": true,
+                    "glyph": "alert"
                   },
-                  "meta": "Continuing with extra usage (billed)",
+                  "meta": "Extra usage may cost more · Resets Mon 4:44 PM",
                   "metaTone": "muted",
                   "value": "0%",
                   "valueTone": "danger",
@@ -4127,7 +4127,7 @@
                     "tone": "danger"
                   },
                   "gaugeDescription": "0% remaining, session reported",
-                  "ariaLabel": "5 hours, 0% remaining. Session reported. Continuing with extra usage (billed)",
+                  "ariaLabel": "5 hours, 0% remaining. Exhausted · Session reported. Extra usage may cost more · Resets Mon 4:44 PM",
                   "peekable": true,
                   "peekAriaLabel": "5 hours Show details"
                 }
@@ -4267,8 +4267,8 @@
               "stale": true,
               "statusWord": null,
               "action": null,
-              "label": "Antigravity Gemini · 5 hours 55% remaining · Observing · update delayed",
-              "sentence": "The Antigravity Gemini Models · 5 hours limit has 55% remaining. Resets in 2h 44m. Pace is being observed. Updates are delayed."
+              "label": "Antigravity Gemini · 5 hours 55% remaining · Awaiting update · update delayed",
+              "sentence": "Antigravity · Gemini Models · 5 hours limit, 55% remaining · Awaiting update · update delayed"
             }
           ],
           "width": 242.0,
@@ -4338,7 +4338,7 @@
               "value": "55%",
               "alert": false,
               "countdownText": "30 min ago",
-              "ariaLabel": "Antigravity Gemini · 5 hours 55% remaining · Observing · Update delayed · 30 min ago",
+              "ariaLabel": "Antigravity Gemini · 5 hours 55% remaining · Awaiting update · Update delayed · 30 min ago",
               "weeklyChip": null
             }
           ],
@@ -4463,12 +4463,12 @@
                   "label": "Gemini · 5 hours",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "Observing",
+                    "text": "Awaiting update",
                     "tone": "muted",
                     "alert": false,
-                    "glyph": "observe"
+                    "glyph": "none"
                   },
-                  "meta": "in 2h 44m",
+                  "meta": "Update delayed · 30 min ago",
                   "metaTone": "muted",
                   "value": "55%",
                   "valueTone": "normal",
@@ -4483,9 +4483,9 @@
                     "tone": "normal"
                   },
                   "gaugeDescription": "55% remaining",
-                  "ariaLabel": "Gemini · 5 hours, 55% remaining. Observing. in 2h 44m",
-                  "peekable": true,
-                  "peekAriaLabel": "Gemini · 5 hours Show details"
+                  "ariaLabel": "Gemini · 5 hours, 55% remaining. Awaiting update. Update delayed · 30 min ago",
+                  "peekable": false,
+                  "peekAriaLabel": null
                 }
               ],
               "height": 66.0
@@ -5085,12 +5085,12 @@
                   "label": "Luna Reserve",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "Exhausted",
-                    "tone": "danger",
-                    "alert": true,
-                    "glyph": "alert"
+                    "text": "Awaiting update",
+                    "tone": "muted",
+                    "alert": false,
+                    "glyph": "none"
                   },
-                  "meta": "Thu 9:00 AM",
+                  "meta": "Update delayed · 10 min ago",
                   "metaTone": "muted",
                   "value": "0%",
                   "valueTone": "danger",
@@ -5105,7 +5105,7 @@
                     "tone": "danger"
                   },
                   "gaugeDescription": "0% remaining",
-                  "ariaLabel": "Luna Reserve, 0% remaining. Exhausted. Thu 9:00 AM",
+                  "ariaLabel": "Luna Reserve, 0% remaining. Awaiting update. Update delayed · 10 min ago",
                   "peekable": false,
                   "peekAriaLabel": null
                 }

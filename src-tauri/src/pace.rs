@@ -1837,6 +1837,72 @@ mod tests {
     }
 
     #[test]
+    fn flat_usage_at_the_limit_is_exhausted_even_without_a_forecast() {
+        use crate::overlay_model::{percent_text, short_window_verdict};
+        let now = 1800;
+        let window = short_window(300, 100, now + 3600);
+        let samples = [0, 900, now].map(|t| sample(&window, t, 100));
+        let pace = calculate_window(&window, now, &PaceSettings::default(), &samples, None);
+        assert_eq!(pace.projected_exhaustion_at, None);
+        let verdict = short_window_verdict(&window, Some(&pace), Some(now), Language::Ko);
+        assert_eq!(verdict.text, "소진");
+        assert!(verdict.alert);
+        assert_eq!(percent_text(Some(0.0)), "0%");
+        assert_eq!(percent_text(Some(0.4)), "<1%");
+        assert_eq!(percent_text(Some(1.0)), "1%");
+    }
+
+    #[test]
+    fn failed_refresh_with_cached_risk_does_not_replay_the_forecast() {
+        use crate::overlay_model::{
+            build_lane_drawer, build_large_overlay, build_middle_overlay, build_small_overlay,
+            peekable_window_ids, providers_with_exhaustion_risk, ClockContext,
+        };
+        let last = 1800;
+        let window = short_window(300, 90, last + 1200);
+        let samples = [
+            sample(&window, 0, 60),
+            sample(&window, 900, 75),
+            sample(&window, last, 90),
+        ];
+        let mut view = usage(window.clone(), last);
+        let pace = calculate_state(&view, &PaceSettings::default(), &samples);
+        assert_eq!(pace.windows[0].projected_exhaustion_at, Some(last + 600));
+        assert!(peekable_window_ids(&view).contains(&window.id));
+        view.providers[0] = ProviderUsageState::failure_from(
+            &view.providers[0],
+            ConnectionState::Error,
+            crate::usage::UsageIssueCode::Timeout,
+            "timeout",
+        );
+        let clock = ClockContext::fixed((last + 2400) * 1000, 0);
+        let ctx = HashMap::new();
+        let small = build_small_overlay(&view, &pace, &ctx, clock, Language::Ko);
+        let middle = build_middle_overlay(&view, &pace, &ctx, clock, Language::Ko);
+        let large = build_large_overlay(
+            &view,
+            &pace,
+            &ProviderId::REGISTERED,
+            &ctx,
+            clock,
+            Language::Ko,
+        );
+        assert!(!small.cells[0].risk);
+        assert!(!small.cells[0].sentence.contains("후 초기화"));
+        let lane = middle.single.unwrap();
+        assert_eq!(lane.value.as_deref(), Some("10%"));
+        assert_eq!(lane.timing.as_deref(), Some("리셋 예정 시각 지남"));
+        let crate::overlay_model::LargeRowModel::Window(row) = &large.sections[0].rows[0] else {
+            panic!("missing lane")
+        };
+        assert_eq!(row.verdict.as_ref().unwrap().text, "새 값 대기");
+        assert!(!row.peekable && !row.gauge.risk);
+        assert!(providers_with_exhaustion_risk(&view, &pace).is_empty());
+        assert!(peekable_window_ids(&view).is_empty());
+        assert!(build_lane_drawer(&view, &pace, &window.id, clock, Language::Ko).is_none());
+    }
+
+    #[test]
     fn negative_short_window_change_returns_to_collecting() {
         let as_of = 30 * 60;
         let window = short_window(300, 8, 5 * 60 * 60);

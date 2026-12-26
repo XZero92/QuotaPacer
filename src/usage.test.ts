@@ -9,7 +9,7 @@ import { projectOverlayLayout } from "./layoutProjection";
 import {
   displayPercent,
   extraUsageBadgeLabel,
-  extraUsageBilledNotice,
+  extraUsageCostNotice,
   formatCompactWindowDuration,
   formatWindowDuration,
   formatWindowLabel,
@@ -357,12 +357,8 @@ describe("사용량 표시 규칙", () => {
     );
     expect(extraUsageBadgeLabel("spendManaged", "ko")).toBe("지출 한도 계정");
     expect(extraUsageBadgeLabel(null, "ko")).toBeNull();
-    expect(extraUsageBilledNotice("ko")).toBe(
-      "추가 사용량으로 계속 사용 중(과금)",
-    );
-    expect(extraUsageBilledNotice("en")).toBe(
-      "Continuing with extra usage (billed)",
-    );
+    expect(extraUsageCostNotice("ko")).toBe("추가 사용 시 과금 가능");
+    expect(extraUsageCostNotice("en")).toBe("Extra usage may cost more");
     expect(spendManagedDetail("ko")).toContain("지출 한도로 관리되는 계정");
     expect(staleReasonLabel("tokenRefreshOnNextRun", "ko")).toBe(
       "다음 Claude 실행 때 갱신",

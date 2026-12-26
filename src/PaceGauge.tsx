@@ -1,3 +1,4 @@
+import { percentText } from "./usage";
 import type { CSSProperties } from "react";
 import { text, useLanguage } from "./i18n";
 import { planColorStageLabel, type PaceGaugeModel } from "./pace";
@@ -97,8 +98,8 @@ export function gaugeDescription(
   const parts = [
     text(
       language,
-      `${Math.round(model.remaining)}% 남음`,
-      `${Math.round(model.remaining)}% remaining`,
+      `${percentText(model.remaining)} 남음`,
+      `${percentText(model.remaining)} remaining`,
     ),
   ];
   if (model.hollow) {
