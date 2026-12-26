@@ -41,7 +41,7 @@ Install and sign in to the CLI of each service you want to track. CLIs for servi
 | Service     | Requirements                                                                                                                                                                                                                                                                                                |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Codex       | Codex CLI 0.144.6 or later recommended, signed in with an authentication method that supports account usage lookup (ChatGPT sign-in recommended). API-key and Amazon Bedrock authentication are not supported. Earlier versions remain usable when app-server initialization and the required methods work. |
-| Claude Code | Signed in to a Claude subscription account with the `claude` CLI. Usage is queried only after you turn on **Usage lookup consent** in Settings. API-key authentication has no subscription usage and is not supported.                                                                                      |
+| Claude Code | Signed in to a Claude subscription account with the `claude` CLI. Enable **Allow background checks** and save to poll usage. API-key authentication has no subscription usage and is not supported.                                                                                      |
 | Antigravity | `agy` CLI **1.1.11 or later**, signed in to an account. Earlier versions treat the usage query as a prompt that spends quota, so they are not queried. A `GEMINI_API_KEY` connection has no account usage and is not supported.                                                                             |
 
 CLIs are located through the saved path, per-service environment variables (`CODEX_CLI_PATH`, `CLAUDE_CLI_PATH`, `AGY_CLI_PATH`), `PATH`, OS-specific discovery, and default install locations, in that order. If discovery fails, choose the executable in Settings.
@@ -79,7 +79,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 
 - **Codex:** the app does not read authentication tokens or account email addresses. It uses only the app-server interface of the Codex CLI you signed in to.
 - **Antigravity:** the app does not read tokens. It uses only the usage returned by `agy -p "/usage" --output-format json`, which starts no conversation and spends no quota. QuotaPacer disables automatic update checks during lookups, and `agy` checks for updates as usual when you run it directly.
-- **Claude Code:** works only after you turn on **Usage lookup consent**. The app then **reads the local Claude sign-in token** (`~/.claude/.credentials.json`, or the Keychain on macOS) **for each query and sends it only to Anthropic's usage API**.
+- **Claude Code:** API polling starts only after you enable **Allow background checks** and save. The app then **reads the local Claude sign-in token** (`~/.claude/.credentials.json`, or the Keychain on macOS) **for each query and sends it only to Anthropic's usage API**.
   - The token is never stored or logged.
   - Token refresh is left to the Claude CLI; the app never refreshes it.
   - This usage API is not a publicly documented Anthropic interface and may change without notice.
@@ -91,7 +91,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 - A backup is taken first, and only the statusLine command string changes. Your existing statusLine command keeps running.
 - The bridge forwards only usage percentages and reset times to the app over a local channel restricted to the current user.
 - Disconnecting or uninstalling the app restores the original contents.
-- Connecting the statusLine without usage lookup consent still delivers live values during sessions.
+- Connecting the statusLine without usage lookup consent still delivers live values during sessions. Turning off the service keeps the connection until you disconnect it in Settings.
 
 **What is stored**
 

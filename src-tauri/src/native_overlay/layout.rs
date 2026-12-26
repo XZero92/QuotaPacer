@@ -80,7 +80,7 @@ pub enum ControlId {
     OpenSettings,
     ProviderChip(ProviderId),
     PeekToggle(String),
-    ConsentGrant(ProviderId),
+    OpenClaudeSettings(ProviderId),
     CliChoose(ProviderId),
     CliAuto(ProviderId),
     PopoverLegend,

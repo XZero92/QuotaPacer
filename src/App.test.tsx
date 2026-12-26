@@ -301,6 +301,9 @@ describe("QuotaPacer 오버레이", () => {
       expect.stringMatching(/^Claude Code 5시간 18% 남음 · 약 40분 후 소진/),
     );
     expect(cells[1]).toHaveClass("tone-danger");
+    expect(cells[1].querySelector(".weekly-danger")).toHaveTextContent("7d!");
+    expect(cells[1]).toHaveAccessibleName(/주간 25% 남음/);
+    expect(cells[0].querySelector(".weekly-danger")).toBeNull();
     expect(cells[1].querySelector(".small-risk-icon")).toHaveTextContent("!");
     expect(cells[0].querySelector(".ring-value")).toHaveTextContent("70%");
     expect(cells[0].querySelector(".ring-gauge")).toHaveStyle({
@@ -340,10 +343,9 @@ describe("QuotaPacer 오버레이", () => {
 
     mockStartup({ size: "small", usage: CONSENT_VIEW });
     const consent = render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: /^동의 · / }));
-    expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
-      provider: "claude_code",
-      consented: true,
+    fireEvent.click(await screen.findByRole("button", { name: /^설정 · / }));
+    expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+      section: "claude",
     });
     consent.unmount();
 
@@ -454,7 +456,7 @@ describe("QuotaPacer 오버레이", () => {
     });
     render(<App />);
     const riskButton = await screen.findByRole("button", {
-      name: "숨긴 서비스 소진 위험: Claude Code",
+      name: "숨긴 서비스 소진 위험: Claude Code · 눌러서 오버레이에 추가",
     });
     expect(riskButton).toBeInTheDocument();
     fireEvent.click(riskButton);
@@ -677,13 +679,12 @@ describe("QuotaPacer 오버레이", () => {
     expect(screen.getByText("추가 사용량 활성")).toBeInTheDocument();
   });
 
-  it("Claude 동의 필요 상태 레인은 즉시 동의 IPC를 호출한다", async () => {
+  it("Claude 동의 필요 상태 레인은 동의 없이 조회 설정을 연다", async () => {
     mockStartup({ size: "large", usage: CONSENT_VIEW });
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "동의" }));
-    expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
-      provider: "claude_code",
-      consented: true,
+    fireEvent.click(await screen.findByRole("button", { name: "조회 설정" }));
+    expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+      section: "claude",
     });
   });
 
@@ -699,9 +700,7 @@ describe("QuotaPacer 오버레이", () => {
     mocks.open.mockResolvedValue("C:\\tools\\codex.cmd");
     render(<App />);
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "실행 파일 선택" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "파일 선택" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("set_provider_executable", {
         provider: "codex",
@@ -754,15 +753,20 @@ describe("QuotaPacer 오버레이", () => {
     },
   );
 
-  it("Middle 단일·다중 모드에서 Claude 동의 대기 시 바로 동의할 수 있다", async () => {
+  it("Middle 단일·다중 모드에서 Claude 동의 대기 시 조회 설정을 연다", async () => {
     mockStartup({ size: "middle", usage: CONSENT_VIEW, pace: MAIN_PACE });
     const { unmount } = render(<App />);
-    const singleAgree = await screen.findByRole("button", { name: "동의" });
+    const singleAgree = await screen.findByRole("button", {
+      name: "조회 설정",
+    });
     fireEvent.click(singleAgree);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "set_provider_oauth_consent",
+      expect.anything(),
+    );
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
-        provider: "claude_code",
-        consented: true,
+      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+        section: "claude",
       }),
     );
     unmount();
@@ -773,12 +777,11 @@ describe("QuotaPacer 오버레이", () => {
     ]);
     mockStartup({ size: "middle", usage: multiConsent, pace: MAIN_PACE });
     render(<App />);
-    const stripAgree = await screen.findByRole("button", { name: "동의" });
+    const stripAgree = await screen.findByRole("button", { name: "조회 설정" });
     fireEvent.click(stripAgree);
     await waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
-        provider: "claude_code",
-        consented: true,
+      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+        section: "claude",
       }),
     );
   });

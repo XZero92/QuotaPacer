@@ -521,7 +521,7 @@ impl OverlayPainter {
                 &mut pixmap,
                 cell.provider,
                 rail_x + 0.5,
-                ring_y + 5.0,
+                ring_y + if cell.weekly_risk { 0.0 } else { 5.0 },
                 13.0,
                 [TEXT_1[0], TEXT_1[1], TEXT_1[2], icon_alpha],
                 ts,
@@ -532,7 +532,7 @@ impl OverlayPainter {
                     &mut pixmap,
                     &cell.period,
                     rail_x + (14.0 - pw_t) * 0.5,
-                    ring_y + 27.0,
+                    ring_y + if cell.weekly_risk { 15.0 } else { 27.0 },
                     10.0,
                     Weight::BOLD,
                     TEXT_2,
@@ -540,6 +540,18 @@ impl OverlayPainter {
                 );
             }
 
+            if cell.weekly_risk {
+                self.draw_text(
+                    &mut pixmap,
+                    "7d!",
+                    rail_x - 1.0,
+                    ring_y + 30.0,
+                    10.0,
+                    Weight::BOLD,
+                    DANGER,
+                    scale,
+                );
+            }
             // 42px ring gauge (gap 5px from rail)
             let ring_x = rail_x + 14.0 + 5.0;
             let ring_cx = ring_x + 21.0;
@@ -603,7 +615,9 @@ impl OverlayPainter {
             if let Some(ref action) = cell.action {
                 let ctrl_id = match action.kind {
                     SmallActionKind::ChooseCli => ControlId::CliChoose(cell.provider),
-                    SmallActionKind::GrantConsent => ControlId::ConsentGrant(cell.provider),
+                    SmallActionKind::OpenClaudeSettings => {
+                        ControlId::OpenClaudeSettings(cell.provider)
+                    }
                 };
                 let hovered = interaction.hovered_control.as_ref() == Some(&ctrl_id);
                 let focused = interaction.ring_on(&ctrl_id);
@@ -1496,7 +1510,7 @@ impl OverlayPainter {
                                     local_rect.w,
                                     local_rect.h,
                                 );
-                                let id = ControlId::ConsentGrant(status.provider);
+                                let id = ControlId::OpenClaudeSettings(status.provider);
                                 self.draw_button(
                                     &mut body_pm,
                                     local_rect,
@@ -3418,8 +3432,8 @@ impl OverlayPainter {
 
         if let Some(ref risk_label) = model.hidden_risk_label {
             let dot_cx = gutter_x + 14.0;
-            let dot_cy = menu_top + 24.0 + 6.0 + 4.0;
-            let hit_rect = LogicalRect::new(dot_cx - 10.0, dot_cy - 10.0, 20.0, 20.0);
+            let dot_cy = menu_top + 24.0 + 14.0;
+            let hit_rect = LogicalRect::new(dot_cx - 12.0, dot_cy - 12.0, 24.0, 24.0);
             let hovered = interaction.hovered_control.as_ref() == Some(&ControlId::HiddenRisk);
             let focused = interaction.ring_on(&ControlId::HiddenRisk);
             if hovered {
@@ -3515,8 +3529,8 @@ impl OverlayPainter {
                 if let Some(ref action) = single.action {
                     let btn_rect = LogicalRect::new(content_right - action_w, 9.0, action_w, 22.0);
                     let (id, style) = match single.action_kind {
-                        Some(MiddleActionKind::GrantConsent) => (
-                            ControlId::ConsentGrant(single.provider),
+                        Some(MiddleActionKind::OpenClaudeSettings) => (
+                            ControlId::OpenClaudeSettings(single.provider),
                             ButtonStyle::Primary,
                         ),
                         _ => (ControlId::CliChoose(single.provider), ButtonStyle::Soft),
@@ -3755,8 +3769,8 @@ impl OverlayPainter {
                 if let Some(ref action) = strip.action {
                     let btn_rect = LogicalRect::new(right_x - action_w, cy - 11.0, action_w, 22.0);
                     let (id, style) = match strip.action_kind {
-                        Some(MiddleActionKind::GrantConsent) => (
-                            ControlId::ConsentGrant(strip.provider),
+                        Some(MiddleActionKind::OpenClaudeSettings) => (
+                            ControlId::OpenClaudeSettings(strip.provider),
                             ButtonStyle::Primary,
                         ),
                         _ => (ControlId::CliChoose(strip.provider), ButtonStyle::Soft),

@@ -531,6 +531,7 @@ impl SettingsStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn set_provider_oauth_consent(
         &self,
         provider: ProviderId,

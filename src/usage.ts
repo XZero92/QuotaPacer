@@ -436,7 +436,7 @@ export function localizedConnectionTitle(
   const name = providerDisplayName(provider);
   switch (connection) {
     case "consent_required":
-      return text(language, "동의 필요", "Consent required");
+      return text(language, "조회 방식 선택", "Choose access");
     case "starting":
       return text(language, "사용량 확인 중", "Checking usage");
     case "no_limits":

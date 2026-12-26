@@ -191,8 +191,18 @@ impl Frame {
         );
 
         if !draft.enabled {
-            self.elements[group].rect.h = 48.0;
-            return top + 58.0;
+            let mut bottom = top + 48.0;
+            if provider == ProviderId::ClaudeCode
+                && (!model.profile_feedback.is_empty()
+                    || model.profiles.iter().any(|p| {
+                        details::status_actions(p.status).contains(&StatusLineAction::Disconnect)
+                    }))
+            {
+                let start = self.row_separator(bottom);
+                bottom = self.statusline(model, start, false) + 8.0;
+            }
+            self.elements[group].rect.h = bottom - top;
+            return bottom + 10.0;
         }
 
         let mut y = self.row_separator(top + 47.0);
@@ -266,7 +276,10 @@ impl Frame {
             self.text(
                 Area::Body,
                 R::new(ROW_LEFT, y, ROW_WIDTH - 54.0, 18.0),
-                model.text("사용량 조회 동의", "Usage API consent"),
+                model.text(
+                    "상시 조회 허용 · 저장 시 적용",
+                    "Allow background checks · applies on save",
+                ),
                 12.0,
                 TEXT_2,
                 false,
@@ -289,7 +302,7 @@ impl Frame {
             y += 60.0;
             if !model.profiles.is_empty() || !model.profile_feedback.is_empty() {
                 y = self.row_separator(y);
-                y = self.statusline(model, y);
+                y = self.statusline(model, y, true);
             }
         }
 
@@ -399,8 +412,15 @@ impl Frame {
         self.elements.last_mut().unwrap().tooltip = Some(text.into());
     }
 
-    fn statusline(&mut self, model: &Model, mut y: f32) -> f32 {
-        for (index, profile) in model.profiles.iter().enumerate() {
+    fn statusline(&mut self, model: &Model, mut y: f32, enabled: bool) -> f32 {
+        for (index, profile) in model
+            .profiles
+            .iter()
+            .filter(|p| {
+                enabled || details::status_actions(p.status).contains(&StatusLineAction::Disconnect)
+            })
+            .enumerate()
+        {
             if index > 0 {
                 y += 6.0;
             }
@@ -424,6 +444,9 @@ impl Frame {
                 tone,
             );
             for &action in details::status_actions(profile.status).iter().rev() {
+                if !enabled && action != StatusLineAction::Disconnect {
+                    continue;
+                }
                 let label = match action {
                     StatusLineAction::Connect => {
                         model.text("statusLine 연결", "Connect statusLine")
@@ -449,10 +472,17 @@ impl Frame {
             self.text(
                 Area::Body,
                 R::new(ROW_LEFT, y + 28.0, ROW_WIDTH, 16.0),
-                model.text(
-                    "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
-                    "Updates live during sessions · works without usage API consent",
-                ),
+                if !enabled {
+                    model.text(
+                        "서비스가 꺼져도 statusLine 연결은 유지됩니다.",
+                        "Turning off the service keeps statusLine connected.",
+                    )
+                } else {
+                    model.text(
+                        "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
+                        "Updates live during sessions · works without usage API consent",
+                    )
+                },
                 11.0,
                 TEXT_2,
                 false,
@@ -584,6 +614,11 @@ impl Frame {
             model.text(&format!("~/.claude/settings.json({path})의 statusLine 항목을 수정하며, 첫 수정 전 원본 백업을 QuotaPacer 앱 데이터 폴더에 저장합니다. 기존 명령이 있으면 체이닝으로 유지됩니다."),
                 &format!("Modifies the statusLine entry in ~/.claude/settings.json ({path}) and saves a backup of the original file in QuotaPacer's app data folder before the first edit. Any existing command is preserved via chaining.")).to_owned()
         };
+        let description = description
+            + model.text(
+                " 즉시 적용되며 설정을 취소해도 유지됩니다.",
+                " Applies immediately, even if you discard other settings.",
+            );
         let primary = if action == StatusLineAction::Disconnect {
             model.text("해제", "Disconnect")
         } else {

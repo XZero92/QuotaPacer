@@ -4,10 +4,11 @@ import type {
   Language,
   PacePlanBreakdownView,
   PaceWindowView,
+  PaceViewState,
   ProviderUsageState,
   UsageWindow,
 } from "./types";
-import { isLunaReserve, usageTone } from "./usage";
+import { isLunaReserve, usageTone, displayPercent } from "./usage";
 
 /* ------------------------------------------------------------------ */
 /* Duration and time formatting                                        */
@@ -716,4 +717,36 @@ export function confidenceLabel(
     default:
       return text(language, "예측 불가", "Unavailable");
   }
+}
+
+export function otherWeeklyWarning(
+  provider: ProviderUsageState,
+  featured: UsageWindow,
+  pace: PaceViewState,
+  language: Language,
+) {
+  if (provider.fallbackActive) return "";
+  for (const w of provider.windows) {
+    if (
+      w.id === featured.id ||
+      w.windowDurationMins !== 10080 ||
+      isLunaReserve(w)
+    )
+      continue;
+    const pw = pace.windows.find((item) => item.windowId === w.id);
+    if (
+      w.remainingPercent !== 0 &&
+      !hasConfirmedEarlyExhaustion(pw, w.resetsAt)
+    )
+      continue;
+    const pct = displayPercent(w.remainingPercent);
+    const value = pct === null ? "—" : `${pct}%`;
+    const action = verdictPhrase(longWindowAction(w, pw, language));
+    return text(
+      language,
+      ` · 주간 ${value} 남음 · ${action}`,
+      ` · Weekly ${value} remaining · ${action}`,
+    );
+  }
+  return "";
 }

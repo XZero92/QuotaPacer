@@ -16,7 +16,7 @@ fn session(id: u64, language: Language) -> SettingsSession {
         session_id: id,
         launch_at_login: false,
         overlay_visible: true,
-        weekly_reset_at: None,
+        weekly_resets: Vec::new(),
         settings: EditableSettings {
             language,
             pace_settings: PaceSettings::default(),
@@ -360,6 +360,19 @@ fn protected_scope_and_unobserved_hidden_scope_are_independent() {
     info.has_base_windows = true;
     let frame = Frame::build(&mut model);
     assert!(frame.available(&locked, false, false));
+}
+
+#[test]
+fn disabled_claude_keeps_the_disconnect_action() {
+    let mut m = model(Language::Ko);
+    let p = profile(StatusLineStatus::Connected);
+    let path = p.settings_path.clone();
+    m.profiles = vec![p];
+    let frame = Frame::build(&mut m);
+    assert!(frame.body_rect(&Target::Consent).is_none());
+    assert!(frame
+        .body_rect(&Target::StatusLine(path, StatusLineAction::Disconnect))
+        .is_some());
 }
 
 #[test]

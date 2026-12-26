@@ -124,6 +124,7 @@
           "groupLabel": "서비스별 남은 사용량",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "5h",
@@ -139,6 +140,7 @@
               "sentence": "Codex 5시간 제한은 68% 남았습니다. 2시간 15분 후 초기화. 초기화까지 충분합니다."
             },
             {
+              "weeklyRisk": true,
               "provider": "claude_code",
               "isStatus": false,
               "period": "5h",
@@ -150,10 +152,11 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Claude Code 5시간 41% 남음 · 추세 확인 중",
-              "sentence": "Claude Code 5시간 제한은 41% 남았습니다. 1시간 41분 후 초기화. 추세를 확인 중입니다. · 추가 사용량 활성"
+              "label": "Claude Code 5시간 41% 남음 · 추세 확인 중 · 주간 36% 남음 · 목 07:00 소진 · 1일 8시간 일찍",
+              "sentence": "Claude Code 5시간 제한은 41% 남았습니다. 1시간 41분 후 초기화. 추세를 확인 중입니다. · 추가 사용량 활성 · 주간 36% 남음 · 목 07:00 소진 · 1일 8시간 일찍"
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
@@ -1083,6 +1086,7 @@
           "groupLabel": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "7d",
@@ -1143,7 +1147,7 @@
             "weeklyChip": null
           },
           "strips": [],
-          "hiddenRiskLabel": "숨긴 서비스 소진 위험: Claude Code",
+          "hiddenRiskLabel": "숨긴 서비스 소진 위험: Claude Code · 눌러서 오버레이에 추가",
           "moreMenuLabel": "더보기 메뉴",
           "width": 300.0,
           "height": 72.0,
@@ -1336,6 +1340,7 @@
           "groupLabel": "서비스별 남은 사용량",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "R",
@@ -1351,6 +1356,7 @@
               "sentence": "Codex · Luna Reserve · 주간 제한 64% 남음 · 예측 준비 중"
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": false,
               "period": "5h",
@@ -1644,6 +1650,7 @@
           "groupLabel": "서비스별 남은 사용량",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -1665,6 +1672,7 @@
               "sentence": "Codex · Codex CLI가 필요합니다. Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -1674,18 +1682,19 @@
               "tone": "muted",
               "risk": false,
               "stale": false,
-              "statusWord": "동의",
+              "statusWord": "조회 설정",
               "action": {
-                "kind": "grantConsent",
-                "text": "동의",
-                "ariaLabel": "동의 · 동의 필요",
+                "kind": "openClaudeSettings",
+                "text": "설정",
+                "ariaLabel": "설정 · 조회 방식 선택",
                 "tooltip": "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
                 "pending": false
               },
-              "label": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
-              "sentence": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다."
+              "label": "Claude Code · 조회 방식 선택. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+              "sentence": "Claude Code · 조회 방식 선택. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다."
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
@@ -1732,18 +1741,18 @@
               "providerName": "Claude Code",
               "isStatus": true,
               "isStale": false,
-              "statusTitle": "동의 필요",
+              "statusTitle": "조회 방식 선택",
               "action": {
-                "label": "동의",
+                "label": "조회 설정",
                 "pending": false
               },
-              "actionKind": "grantConsent",
+              "actionKind": "openClaudeSettings",
               "period": null,
               "gauge": null,
               "value": null,
               "alert": false,
               "countdownText": null,
-              "ariaLabel": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+              "ariaLabel": "Claude Code · 조회 방식 선택. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
               "weeklyChip": null
             },
             {
@@ -1828,12 +1837,12 @@
                   "rowType": "status",
                   "provider": "codex",
                   "connection": "cli_missing",
-                  "title": "Codex CLI가 필요합니다",
-                  "detail": "Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
-                  "ariaLabel": "Codex · Codex CLI가 필요합니다",
+                  "title": "CLI를 찾지 못함",
+                  "detail": "자동 탐지로 복귀하거나 파일을 선택하세요.",
+                  "ariaLabel": "Codex · CLI를 찾지 못함",
                   "consentButton": null,
                   "cliChooseButton": {
-                    "label": "실행 파일 선택",
+                    "label": "파일 선택",
                     "pending": false
                   },
                   "cliAutoButton": "자동 탐지"
@@ -1857,11 +1866,11 @@
                   "rowType": "status",
                   "provider": "claude_code",
                   "connection": "consent_required",
-                  "title": "동의 필요",
+                  "title": "조회 방식 선택",
                   "detail": "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
-                  "ariaLabel": "Claude Code · 동의 필요",
+                  "ariaLabel": "Claude Code · 조회 방식 선택",
                   "consentButton": {
-                    "label": "동의",
+                    "label": "조회 설정",
                     "pending": false
                   },
                   "cliChooseButton": null,
@@ -1934,6 +1943,7 @@
           "groupLabel": "서비스별 남은 사용량",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -1949,6 +1959,7 @@
               "sentence": "Codex · 사용량 확인 중. Codex 계정 상태를 확인합니다."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -1964,6 +1975,7 @@
               "sentence": "Claude Code · 지출 한도 계정. 지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인"
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
@@ -2175,6 +2187,7 @@
           "groupLabel": "서비스별 남은 사용량",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -2190,6 +2203,7 @@
               "sentence": "Codex · ChatGPT 로그인이 필요합니다. ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -2205,6 +2219,7 @@
               "sentence": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요."
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
@@ -2398,7 +2413,7 @@
                   "ariaLabel": "Antigravity · Antigravity CLI를 업데이트해 주세요",
                   "consentButton": null,
                   "cliChooseButton": {
-                    "label": "실행 파일 선택",
+                    "label": "파일 선택",
                     "pending": false
                   },
                   "cliAutoButton": null
@@ -2420,6 +2435,7 @@
           "groupLabel": "Claude Code · Claude Code 사용량. 토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -2669,6 +2685,7 @@
           "groupLabel": "Remaining usage by service",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "5h",
@@ -2684,6 +2701,7 @@
               "sentence": "The Codex 5 hours limit has 68% remaining. Resets in 2h 15m. Usage should last until reset."
             },
             {
+              "weeklyRisk": true,
               "provider": "claude_code",
               "isStatus": false,
               "period": "5h",
@@ -2695,10 +2713,11 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Claude Code 5 hours 41% remaining · Checking trend",
-              "sentence": "The Claude Code 5 hours limit has 41% remaining. Resets in 1h 41m. The trend is being checked. · Extra usage active"
+              "label": "Claude Code 5 hours 41% remaining · Checking trend · Weekly 36% remaining · Out Thu 7:00 AM · 1d 8h early",
+              "sentence": "The Claude Code 5 hours limit has 41% remaining. Resets in 1h 41m. The trend is being checked. · Extra usage active · Weekly 36% remaining · Out Thu 7:00 AM · 1d 8h early"
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
@@ -3628,6 +3647,7 @@
           "groupLabel": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "7d",
@@ -3688,7 +3708,7 @@
             "weeklyChip": null
           },
           "strips": [],
-          "hiddenRiskLabel": "Exhaustion risk in a hidden service: Claude Code",
+          "hiddenRiskLabel": "Exhaustion risk: Claude Code · Click to add to overlay",
           "moreMenuLabel": "More menu",
           "width": 300.0,
           "height": 72.0,
@@ -3881,6 +3901,7 @@
           "groupLabel": "Remaining usage by service",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": false,
               "period": "R",
@@ -3896,6 +3917,7 @@
               "sentence": "Codex · Luna Reserve · Weekly limit, 64% remaining · Preparing forecast"
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": false,
               "period": "5h",
@@ -4189,6 +4211,7 @@
           "groupLabel": "Remaining usage by service",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -4210,6 +4233,7 @@
               "sentence": "Codex · Codex CLI required. Codex CLI was not found. Install it or choose the executable."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -4219,18 +4243,19 @@
               "tone": "muted",
               "risk": false,
               "stale": false,
-              "statusWord": "Agree",
+              "statusWord": "Set up",
               "action": {
-                "kind": "grantConsent",
-                "text": "Agree",
-                "ariaLabel": "Agree · Consent required",
+                "kind": "openClaudeSettings",
+                "text": "Set up",
+                "ariaLabel": "Set up · Choose access",
                 "tooltip": "Sends your local Claude login token only to the Anthropic usage API.",
                 "pending": false
               },
-              "label": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API.",
-              "sentence": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API."
+              "label": "Claude Code · Choose access. Sends your local Claude login token only to the Anthropic usage API.",
+              "sentence": "Claude Code · Choose access. Sends your local Claude login token only to the Anthropic usage API."
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
@@ -4277,18 +4302,18 @@
               "providerName": "Claude Code",
               "isStatus": true,
               "isStale": false,
-              "statusTitle": "Consent required",
+              "statusTitle": "Choose access",
               "action": {
-                "label": "Agree",
+                "label": "Set up",
                 "pending": false
               },
-              "actionKind": "grantConsent",
+              "actionKind": "openClaudeSettings",
               "period": null,
               "gauge": null,
               "value": null,
               "alert": false,
               "countdownText": null,
-              "ariaLabel": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API.",
+              "ariaLabel": "Claude Code · Choose access. Sends your local Claude login token only to the Anthropic usage API.",
               "weeklyChip": null
             },
             {
@@ -4373,12 +4398,12 @@
                   "rowType": "status",
                   "provider": "codex",
                   "connection": "cli_missing",
-                  "title": "Codex CLI required",
-                  "detail": "Codex CLI was not found. Install it or choose the executable.",
-                  "ariaLabel": "Codex · Codex CLI required",
+                  "title": "CLI not found",
+                  "detail": "Try auto-detect or pick a file.",
+                  "ariaLabel": "Codex · CLI not found",
                   "consentButton": null,
                   "cliChooseButton": {
-                    "label": "Choose executable",
+                    "label": "Pick file",
                     "pending": false
                   },
                   "cliAutoButton": "Auto-detect"
@@ -4402,11 +4427,11 @@
                   "rowType": "status",
                   "provider": "claude_code",
                   "connection": "consent_required",
-                  "title": "Consent required",
+                  "title": "Choose access",
                   "detail": "Sends your local Claude login token only to the Anthropic usage API.",
-                  "ariaLabel": "Claude Code · Consent required",
+                  "ariaLabel": "Claude Code · Choose access",
                   "consentButton": {
-                    "label": "Agree",
+                    "label": "Set up",
                     "pending": false
                   },
                   "cliChooseButton": null,
@@ -4479,6 +4504,7 @@
           "groupLabel": "Remaining usage by service",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -4494,6 +4520,7 @@
               "sentence": "Codex · Checking usage. Checking your Codex account status."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -4509,6 +4536,7 @@
               "sentence": "Claude Code · Spend-managed account. Account managed by spend limits · Check Claude settings for details"
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
@@ -4720,6 +4748,7 @@
           "groupLabel": "Remaining usage by service",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "codex",
               "isStatus": true,
               "period": "",
@@ -4735,6 +4764,7 @@
               "sentence": "Codex · ChatGPT login required. Codex CLI signed in with a ChatGPT account is required."
             },
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
@@ -4750,6 +4780,7 @@
               "sentence": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in."
             },
             {
+              "weeklyRisk": false,
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
@@ -4943,7 +4974,7 @@
                   "ariaLabel": "Antigravity · Update Antigravity CLI",
                   "consentButton": null,
                   "cliChooseButton": {
-                    "label": "Choose executable",
+                    "label": "Pick file",
                     "pending": false
                   },
                   "cliAutoButton": null
@@ -4965,6 +4996,7 @@
           "groupLabel": "Claude Code · Claude Code usage. Token expired. Refreshes on your next Claude run.",
           "cells": [
             {
+              "weeklyRisk": false,
               "provider": "claude_code",
               "isStatus": true,
               "period": "",

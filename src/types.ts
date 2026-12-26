@@ -249,7 +249,7 @@ export interface ProviderDiscoveryInfo {
 }
 
 /** Settings sections the overlay can deep-link to (`show_pace_settings`). */
-export type SettingsSection = "weekly-plan" | "services";
+export type SettingsSection = "weekly-plan" | "services" | "claude";
 
 export interface SettingsSession {
   sessionId: number;
@@ -257,7 +257,7 @@ export interface SettingsSession {
   launchAtLogin: boolean;
   providerDiscovery: ProviderDiscoveryInfo[];
   overlayVisible?: boolean;
-  weeklyResetAt?: number | null;
+  weeklyResets?: [ProviderId, number][];
 }
 
 export interface OverlayAppearance {

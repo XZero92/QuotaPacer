@@ -94,7 +94,7 @@ function previewActions(
         : undefined,
     consentForProvider: (providerState) =>
       providerState.connection === "consent_required"
-        ? { pending: false, error: null, grant: async () => undefined }
+        ? { pending: false, error: null, openSettings: async () => undefined }
         : undefined,
   };
 }

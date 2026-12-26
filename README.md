@@ -41,7 +41,7 @@ QuotaPacer는 AI 코딩 에이전트 **Codex, Claude Code, Antigravity**의 현�
 | 서비스      | 요구 사항                                                                                                                                                                                                                             |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Codex       | Codex CLI 0.144.6 이상 권장. 계정 사용량 조회를 지원하는 인증(ChatGPT 로그인 권장)으로 로그인. API Key와 Amazon Bedrock 인증은 지원하지 않습니다. 안내 버전보다 낮아도 app-server 초기화와 필수 메서드가 동작하면 사용할 수 있습니다. |
-| Claude Code | `claude` CLI로 Claude 구독 계정에 로그인. 설정의 **사용량 조회 동의**를 켜야 조회합니다. API 키 인증은 구독 사용량이 없어 지원하지 않습니다.                                                                                          |
+| Claude Code | `claude` CLI로 Claude 구독 계정에 로그인. 상시 조회는 설정의 **상시 조회 허용**을 켜고 저장합니다. API 키 인증은 구독 사용량이 없어 지원하지 않습니다.                                                                                          |
 | Antigravity | `agy` CLI **1.1.11 이상**으로 계정 로그인. 그보다 낮은 버전은 사용량 조회가 대화로 처리되어 quota를 쓰므로 조회하지 않습니다. `GEMINI_API_KEY` 연결은 계정 사용량이 없어 지원하지 않습니다.                                           |
 
 CLI는 설정 경로, 서비스별 환경변수(`CODEX_CLI_PATH`·`CLAUDE_CLI_PATH`·`AGY_CLI_PATH`), `PATH`, 운영체제 보조 탐지, 기본 설치 경로 순으로 찾습니다. 찾지 못하면 설정 창에서 실행 파일을 직접 고를 수 있습니다.
@@ -79,7 +79,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 
 - **Codex:** 인증 토큰과 계정 이메일을 읽지 않습니다. 사용자가 로그인한 Codex CLI의 app-server 인터페이스만 사용합니다.
 - **Antigravity:** 토큰을 읽지 않습니다. `agy -p "/usage" --output-format json`이 돌려주는 사용량만 사용합니다. 이 조회는 대화를 시작하거나 quota를 쓰지 않습니다. QuotaPacer는 조회 중 자동 업데이트 확인을 끄며, `agy`를 직접 실행하면 평소처럼 업데이트를 확인합니다.
-- **Claude Code:** 사용자가 **사용량 조회 동의**를 켠 경우에만 동작합니다. 로컬 Claude 로그인 토큰(`~/.claude/.credentials.json`, macOS는 Keychain)을 **조회할 때마다 읽어 Anthropic 사용량 API에만** 보냅니다.
+- **Claude Code:** 사용자가 **상시 조회 허용**을 켜고 저장한 경우에만 API를 조회합니다. 로컬 Claude 로그인 토큰(`~/.claude/.credentials.json`, macOS는 Keychain)을 **조회할 때마다 읽어 Anthropic 사용량 API에만** 보냅니다.
   - 토큰을 저장하거나 로그에 남기지 않습니다.
   - 토큰 갱신은 Claude CLI에 맡기고, 앱이 직접 갱신하지 않습니다.
   - 이 사용량 API는 Anthropic이 공개 문서로 제공하는 인터페이스가 아니라서 예고 없이 바뀔 수 있습니다.
@@ -91,7 +91,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 - 수정 전에 원본을 백업하고, statusLine 명령 문자열만 바꿉니다. 기존 statusLine 명령은 그대로 실행됩니다.
 - 브리지는 사용량 수치와 리셋 시각만 현재 사용자 전용 로컬 통로로 앱에 전달합니다.
 - 해제하거나 앱을 제거하면 원래 내용으로 되돌립니다.
-- 사용량 조회 동의 없이 statusLine만 연결해도 세션 중 값은 받을 수 있습니다.
+- 사용량 조회 동의 없이 statusLine만 연결해도 세션 중 값은 받을 수 있습니다. 서비스를 꺼도 연결은 유지되며 설정에서 별도로 해제할 수 있습니다.
 
 **저장하는 것**
 

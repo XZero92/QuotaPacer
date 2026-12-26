@@ -161,7 +161,7 @@ struct SettingsSession {
     launch_at_login: bool,
     provider_discovery: Vec<ProviderDiscoveryInfo>,
     overlay_visible: bool,
-    weekly_reset_at: Option<i64>,
+    weekly_resets: Vec<(ProviderId, i64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1046,19 +1046,6 @@ fn set_provider_enabled(
 }
 
 #[tauri::command]
-fn set_provider_oauth_consent(
-    provider: ProviderId,
-    consented: bool,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    state
-        .settings
-        .set_provider_oauth_consent(provider, consented)?;
-    state.usage.config_changed(provider);
-    Ok(())
-}
-
-#[tauri::command]
 fn get_claude_statusline_state(state: State<'_, AppState>) -> Vec<StatusLineProfileView> {
     settings_service::get_claude_statusline_state(state.inner())
 }
@@ -1418,7 +1405,6 @@ pub fn run() {
             get_provider_executable_preference,
             inspect_provider_cli,
             set_provider_enabled,
-            set_provider_oauth_consent,
             get_claude_statusline_state,
             connect_claude_statusline,
             disconnect_claude_statusline,

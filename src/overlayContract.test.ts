@@ -33,6 +33,7 @@ import {
   verdictPhrase,
   weekdayLabel,
   weeklyChipWindow,
+  otherWeeklyWarning,
   windowVerdict,
   type Verdict,
 } from "./pace";
@@ -231,7 +232,7 @@ function ringStatusWord(providerState: ProviderUsageState, language: Language) {
   if (isSpendManagedOnly(providerState)) return text(language, "지출", "Spend");
   switch (providerState.connection) {
     case "consent_required":
-      return text(language, "동의", "Agree");
+      return text(language, "조회 설정", "Set up");
     case "starting":
       return "…";
     case "no_limits":
@@ -402,9 +403,9 @@ function projectSmall(
           pending: false,
         };
       } else if (providerState.connection === "consent_required") {
-        const word = text(language, "동의", "Agree");
+        const word = text(language, "설정", "Set up");
         action = {
-          kind: "grantConsent",
+          kind: "openClaudeSettings",
           text: word,
           ariaLabel: `${word} · ${title}`,
           tooltip: detail,
@@ -420,6 +421,7 @@ function projectSmall(
         planned: null,
         tone: "muted",
         risk: false,
+        weeklyRisk: false,
         stale,
         statusWord: ringStatusWord(providerState, language),
         action,
@@ -428,6 +430,7 @@ function projectSmall(
       };
     }
 
+    const warning = otherWeeklyWarning(providerState, featured, pace, language);
     const featuredPace = pace.windows.find((w) => w.windowId === featured.id);
     const short = isShortWindow(featured) && featured.resetsAt !== null;
     const status = shortPaceStatus(featuredPace, featured.resetsAt);
@@ -506,17 +509,19 @@ function projectSmall(
       value: displayPercent(featured.remainingPercent),
       remaining: Math.max(0, Math.min(100, featured.remainingPercent ?? 0)),
       planned,
+      weeklyRisk: !!warning,
       tone: risk ? "danger" : usageTone(featured.remainingPercent),
       risk,
       stale,
       statusWord: null,
       action: null,
-      label: text(
-        language,
-        `${name} ${laneWindowLabel(featured, language)} ${remainingText} 남음 · ${verdictPhrase(verdict)}${staleTag}`,
-        `${name} ${laneWindowLabel(featured, language)} ${remainingText} remaining · ${verdictPhrase(verdict)}${staleTag}`,
-      ),
-      sentence,
+      label:
+        text(
+          language,
+          `${name} ${laneWindowLabel(featured, language)} ${remainingText} 남음 · ${verdictPhrase(verdict)}${staleTag}`,
+          `${name} ${laneWindowLabel(featured, language)} ${remainingText} remaining · ${verdictPhrase(verdict)}${staleTag}`,
+        ) + warning,
+      sentence: sentence + warning,
     };
   });
 
@@ -563,16 +568,16 @@ function projectMiddle(
       ? null
       : text(
           language,
-          `숨긴 서비스 소진 위험: ${hiddenRisk.map(providerDisplayName).join(", ")}`,
-          `Exhaustion risk in a hidden service: ${hiddenRisk.map(providerDisplayName).join(", ")}`,
+          `숨긴 서비스 소진 위험: ${hiddenRisk.map(providerDisplayName).join(", ")} · 눌러서 오버레이에 추가`,
+          `Exhaustion risk: ${hiddenRisk.map(providerDisplayName).join(", ")} · Click to add to overlay`,
         );
 
   const statusAction = (p: ProviderUsageState) => {
     if (p.connection === "consent_required") {
       return {
-        actionKind: "grantConsent" as const,
+        actionKind: "openClaudeSettings" as const,
         action: {
-          label: text(language, "동의", "Agree"),
+          label: text(language, "조회 설정", "Set up"),
           pending: false,
         },
       };
@@ -876,11 +881,26 @@ function projectLarge(
       const rows = section.rows
         .map((row: LargeLayoutRow) => {
           if (row.kind === "statusBanner") {
-            const title = statusTitle(providerState, language);
-            const detail = statusDetail(providerState, language);
             const hasConfigured = configuredCliProviders.includes(
               providerState.provider,
             );
+            const missing = providerState.connection === "cli_missing";
+            const title = missing
+              ? text(language, "CLI를 찾지 못함", "CLI not found")
+              : statusTitle(providerState, language);
+            const detail = missing
+              ? hasConfigured
+                ? text(
+                    language,
+                    "자동 탐지로 복귀하거나 파일을 선택하세요.",
+                    "Try auto-detect or pick a file.",
+                  )
+                : text(
+                    language,
+                    "설치 후 새로고침하세요.",
+                    "Install the CLI, then refresh.",
+                  )
+              : statusDetail(providerState, language);
             return {
               rowType: "status",
               provider: providerState.provider,
@@ -891,17 +911,13 @@ function projectLarge(
               consentButton:
                 providerState.connection === "consent_required"
                   ? {
-                      label: text(language, "동의", "Agree"),
+                      label: text(language, "조회 설정", "Set up"),
                       pending: false,
                     }
                   : null,
               cliChooseButton: canRecoverCli(providerState.connection)
                 ? {
-                    label: text(
-                      language,
-                      "실행 파일 선택",
-                      "Choose executable",
-                    ),
+                    label: text(language, "파일 선택", "Pick file"),
                     pending: false,
                   }
                 : null,

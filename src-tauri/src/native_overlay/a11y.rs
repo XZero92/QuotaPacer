@@ -390,7 +390,9 @@ pub fn build_small_a11y_tree(
             }
             if let Some(ref act) = cell.action {
                 let ctrl = match act.kind {
-                    SmallActionKind::GrantConsent => ControlId::ConsentGrant(cell.provider),
+                    SmallActionKind::OpenClaudeSettings => {
+                        ControlId::OpenClaudeSettings(cell.provider)
+                    }
                     SmallActionKind::ChooseCli => ControlId::CliChoose(cell.provider),
                 };
                 let btn_id = b.push_control_button(
@@ -471,10 +473,10 @@ pub fn build_middle_a11y_tree(
             lnode.set_live(Live::Polite);
             if let Some(ref act) = single.action {
                 let ctrl = if hit_map
-                    .control_rect(&ControlId::ConsentGrant(single.provider))
+                    .control_rect(&ControlId::OpenClaudeSettings(single.provider))
                     .is_some()
                 {
-                    ControlId::ConsentGrant(single.provider)
+                    ControlId::OpenClaudeSettings(single.provider)
                 } else {
                     ControlId::CliChoose(single.provider)
                 };
@@ -510,10 +512,10 @@ pub fn build_middle_a11y_tree(
                 snode.set_live(Live::Polite);
                 if let Some(ref act) = strip.action {
                     let ctrl = if hit_map
-                        .control_rect(&ControlId::ConsentGrant(strip.provider))
+                        .control_rect(&ControlId::OpenClaudeSettings(strip.provider))
                         .is_some()
                     {
-                        ControlId::ConsentGrant(strip.provider)
+                        ControlId::OpenClaudeSettings(strip.provider)
                     } else {
                         ControlId::CliChoose(strip.provider)
                     };
@@ -682,7 +684,7 @@ pub fn build_large_a11y_tree(
                         let mut btns = Vec::new();
                         if let Some(ref consent) = status.consent_button {
                             btns.push(b.push_control_button(
-                                ControlId::ConsentGrant(status.provider),
+                                ControlId::OpenClaudeSettings(status.provider),
                                 &consent.label,
                                 hit_map,
                                 LogicalRect::new(lw - 96.0, 50.0, 82.0, 26.0),

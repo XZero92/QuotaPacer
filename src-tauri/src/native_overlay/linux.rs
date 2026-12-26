@@ -643,7 +643,6 @@ impl NativeOverlayController {
                     entry.configured_cli_path = next_path;
                     entry.cli_error = None;
                 }
-                entry.consent_error = None;
             }
         }
         self.redraw();
@@ -1315,40 +1314,9 @@ impl NativeOverlayController {
             ControlId::PeekToggle(window_id) => {
                 self.set_peek_open(app, window_id, None);
             }
-            ControlId::ConsentGrant(provider) => {
-                let language = {
-                    let mut guard = self.state.lock().unwrap();
-                    let entry = guard.ui_ctx.entry(provider).or_default();
-                    entry.consent_pending = true;
-                    entry.consent_error = None;
-                    guard.language
-                };
-                self.redraw();
-
-                let result = if let Some(state) = app.try_state::<AppState>() {
-                    match state.settings.set_provider_oauth_consent(provider, true) {
-                        Ok(()) => {
-                            state.usage.config_changed(provider);
-                            Ok(())
-                        }
-                        Err(err) => Err(err),
-                    }
-                } else {
-                    Err("앱 상태를 찾을 수 없습니다.".to_string())
-                };
-
-                {
-                    let mut guard = self.state.lock().unwrap();
-                    let entry = guard.ui_ctx.entry(provider).or_default();
-                    entry.consent_pending = false;
-                    if let Err(err) = result {
-                        entry.consent_error = Some(match language {
-                            Language::Ko => err,
-                            Language::En => "Couldn't save consent.".to_string(),
-                        });
-                    }
-                }
-                self.redraw();
+            ControlId::OpenClaudeSettings(_) => {
+                self.close_popover(true);
+                crate::show_settings_window(app, Some("claude".into()));
             }
             ControlId::CliChoose(provider) => {
                 let language = self.state.lock().unwrap().language;

@@ -24,7 +24,19 @@ pub fn provider_badge(
     let badge = if !draft.enabled {
         (text("꺼짐", "Off"), TEXT_2)
     } else if draft.provider == ProviderId::ClaudeCode && !draft.oauth_consent {
-        (text("동의 필요", "Consent required"), WARN)
+        if let Some(profile) = model
+            .profiles
+            .iter()
+            .find(|p| p.status == StatusLineStatus::Connected)
+        {
+            if profile.last_received_at.is_some() {
+                (text("세션 연동 중", "Session linked"), SAFE)
+            } else {
+                (text("세션 수신 대기", "Waiting for session"), TEXT_2)
+            }
+        } else {
+            (text("조회 방식 선택", "Choose access"), TEXT_2)
+        }
     } else if let Some(info) = probe.filter(|_| {
         model.saved_provider(draft.provider).is_some_and(|saved| {
             saved.enabled

@@ -56,6 +56,7 @@ pub enum StatusLineAction {
 
 #[derive(Clone, Copy)]
 pub enum Section {
+    Claude,
     Plan,
     Services,
 }
@@ -64,6 +65,7 @@ impl Section {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "weekly-plan" => Some(Self::Plan),
+            "claude" => Some(Self::Claude),
             "services" => Some(Self::Services),
             _ => None,
         }
@@ -100,7 +102,7 @@ pub struct Model {
     saved: Option<SettingsSession>,
     pub discovery: Vec<ProviderDiscoveryInfo>,
     pub overlay_visible: bool,
-    pub weekly_reset_at: Option<i64>,
+    pub weekly_resets: Vec<(ProviderId, i64)>,
     pub launch: bool,
     pub saving: bool,
     pub inspecting: Option<ProviderId>,
@@ -138,7 +140,7 @@ impl Model {
             saved: None,
             discovery: Vec::new(),
             overlay_visible: true,
-            weekly_reset_at: None,
+            weekly_resets: Vec::new(),
             launch: false,
             saving: false,
             inspecting: None,
@@ -298,7 +300,7 @@ impl Model {
         self.launch = session.launch_at_login;
         self.discovery = session.provider_discovery.clone();
         self.overlay_visible = session.overlay_visible;
-        self.weekly_reset_at = session.weekly_reset_at;
+        self.weekly_resets = session.weekly_resets.clone();
         self.inspected_versions.clear();
         self.saved = Some(session);
         self.language_revision = 0;
@@ -910,7 +912,7 @@ mod tests {
             launch_at_login: false,
             provider_discovery: Vec::new(),
             overlay_visible: true,
-            weekly_reset_at: None,
+            weekly_resets: Vec::new(),
         });
         model
     }

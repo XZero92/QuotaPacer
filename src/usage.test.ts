@@ -347,10 +347,10 @@ describe("사용량 표시 규칙", () => {
   it("Claude 동의, 추가 사용량 배지, 토큰 만료 사유를 한/영으로 제공한다", () => {
     expect(
       localizedConnectionTitle("claude_code", "consent_required", "ko"),
-    ).toBe("동의 필요");
+    ).toBe("조회 방식 선택");
     expect(
       localizedConnectionTitle("claude_code", "consent_required", "en"),
-    ).toBe("Consent required");
+    ).toBe("Choose access");
     expect(extraUsageBadgeLabel("active", "ko")).toBe("추가 사용량 활성");
     expect(extraUsageBadgeLabel("limitReached", "ko")).toBe(
       "추가 사용량 한도 도달",

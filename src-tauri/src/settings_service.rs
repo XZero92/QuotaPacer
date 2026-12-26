@@ -116,22 +116,23 @@ fn is_overlay_visible(app: &tauri::AppHandle) -> bool {
         .unwrap_or(true)
 }
 
-fn current_weekly_reset_at(state: &AppState) -> Option<i64> {
-    let usage = state.usage.state();
-    for provider in &usage.providers {
-        if !provider.enabled {
-            continue;
-        }
-        if let Some(resets_at) = provider
-            .windows
-            .iter()
-            .find(|w| w.window_duration_mins == Some(10_080) && w.resets_at.is_some())
-            .and_then(|w| w.resets_at)
-        {
-            return Some(resets_at);
+fn current_weekly_resets(state: &AppState) -> Vec<(ProviderId, i64)> {
+    let mut resets = Vec::new();
+    for provider in state.usage.state().providers.iter().filter(|p| p.enabled) {
+        for window in &provider.windows {
+            if crate::overlay_model::is_weekly_window(window)
+                && !crate::overlay_model::is_luna_reserve(window)
+            {
+                if let Some(at) = window.resets_at {
+                    let item = (provider.provider, at);
+                    if !resets.contains(&item) {
+                        resets.push(item);
+                    }
+                }
+            }
         }
     }
-    None
+    resets
 }
 
 pub(super) fn start_session(
@@ -169,7 +170,7 @@ pub(super) fn start_session(
         launch_at_login,
         provider_discovery,
         overlay_visible: is_overlay_visible(app),
-        weekly_reset_at: current_weekly_reset_at(state),
+        weekly_resets: current_weekly_resets(state),
     })
 }
 
@@ -353,7 +354,7 @@ pub(super) fn save_editable_settings(
         launch_at_login: applied_launch_at_login,
         provider_discovery,
         overlay_visible: is_overlay_visible(app),
-        weekly_reset_at: current_weekly_reset_at(state),
+        weekly_resets: current_weekly_resets(state),
     })
 }
 

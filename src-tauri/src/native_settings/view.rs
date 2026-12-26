@@ -295,6 +295,9 @@ impl Frame {
             let top = match section {
                 Section::Plan => plan,
                 Section::Services => services,
+                Section::Claude => frame
+                    .element(&Target::Enabled(crate::usage::ProviderId::ClaudeCode))
+                    .map_or(services, |e| e.rect.y - 13.0),
             };
             model.scroll = (top - frame.viewport.y - 10.0).clamp(0.0, frame.max_scroll);
         }
@@ -509,8 +512,17 @@ impl Frame {
 
     fn weekly_plan(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("주간 사용 계획", "Weekly usage plan");
-        let has_reset_example = model.weekly_reset_at.is_some();
-        let card_height = if has_reset_example { 480.0 } else { 465.0 };
+        let clock = crate::overlay_model::ClockContext::local_now();
+        let mut reset_lines = Vec::new();
+        for &(provider, at) in &model.weekly_resets {
+            let name = crate::native_overlay::state::provider_display_name(provider);
+            let time = crate::overlay_model::format_clock_hour(at, clock, model.draft.language);
+            let line = format!("{name} · {time}");
+            if !reset_lines.contains(&line) {
+                reset_lines.push(line);
+            }
+        }
+        let card_height = 480.0 + 16.0 * reset_lines.len() as f32;
         self.panel(Area::Body, R::new(LEFT, y, CARD, card_height), title);
         self.heading(y + 15.0, title);
         let total_width = 100.0;
@@ -696,42 +708,18 @@ impl Frame {
         self.weight_help = Some(help_rect);
         self.text(Area::Body, help_rect, help, 11.0, TEXT_2, false);
         self.elements.last_mut().unwrap().live = true;
-        let boundary_help = match model.weekly_reset_at {
-            Some(ts) => {
-                let clock = crate::overlay_model::format_clock_hour(
-                    ts,
-                    crate::overlay_model::ClockContext::local_now(),
-                    model.draft.language,
-                );
-                match model.draft.language {
-                    Language::Ko => format!(
-                        "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다. (현재 기준: 매일 {clock} 시작)"
-                    ),
-                    Language::En => format!(
-                        "Each day is a 24-hour segment beginning at the weekly limit's reset time. (Currently starts at {clock} each day)"
-                    ),
-                }
-            }
-            None => model
-                .text(
-                    "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
-                    "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
-                )
-                .to_string(),
-        };
-        self.text(
-            Area::Body,
-            R::new(
-                INNER,
-                y + 442.0,
-                CONTENT,
-                if has_reset_example { 32.0 } else { 18.0 },
-            ),
-            boundary_help,
-            11.0,
-            TEXT_2,
-            false,
-        );
+        self.text(Area::Body, R::new(INNER, y + 439.0, CONTENT, 32.0),
+            model.text("요일별 비율은 모든 서비스에 공통으로 적용됩니다. 하루는 각 주간 한도의 초기화 시각부터 24시간입니다.", "Daily shares apply to all services. Each 24-hour day starts at the reset time of its weekly limit."), 11.0, TEXT_2, false);
+        for (i, line) in reset_lines.into_iter().enumerate() {
+            self.text(
+                Area::Body,
+                R::new(INNER, y + 471.0 + i as f32 * 16.0, CONTENT, 16.0),
+                line,
+                11.0,
+                TEXT_2,
+                false,
+            );
+        }
         y + card_height + 12.0
     }
 

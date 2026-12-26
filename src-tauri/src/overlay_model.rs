@@ -398,7 +398,9 @@ pub fn localized_connection_title(
 ) -> String {
     let name = provider.display_name();
     match connection {
-        ConnectionState::ConsentRequired => text(language, "동의 필요", "Consent required").into(),
+        ConnectionState::ConsentRequired => {
+            text(language, "조회 방식 선택", "Choose access").into()
+        }
         ConnectionState::Starting => text(language, "사용량 확인 중", "Checking usage").into(),
         ConnectionState::NoLimits => text(language, "사용량 한도 없음", "No usage limits").into(),
         ConnectionState::CliMissing => match language {
@@ -1780,8 +1782,6 @@ pub struct ProviderUiContext {
     pub configured_cli_path: Option<String>,
     pub cli_error: Option<String>,
     pub cli_pending: bool,
-    pub consent_pending: bool,
-    pub consent_error: Option<String>,
 }
 
 /* ------------------------------------------------------------------ */
@@ -1951,7 +1951,7 @@ pub enum SmallCellTone {
 #[serde(rename_all = "camelCase")]
 pub enum SmallActionKind {
     ChooseCli,
-    GrantConsent,
+    OpenClaudeSettings,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -1967,6 +1967,7 @@ pub struct SmallActionModel {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmallRingCellModel {
+    pub weekly_risk: bool,
     pub provider: ProviderId,
     pub is_status: bool,
     pub period: String,
@@ -2031,7 +2032,7 @@ fn ring_status_word(provider: &ProviderUsageState, language: Language) -> &'stat
         return text(language, "지출", "Spend");
     }
     match provider.connection {
-        ConnectionState::ConsentRequired => text(language, "동의", "Agree"),
+        ConnectionState::ConsentRequired => text(language, "조회 설정", "Set up"),
         ConnectionState::Starting => "…",
         ConnectionState::NoLimits => "∞",
         ConnectionState::CliMissing | ConnectionState::CliUnsupported => "CLI",
@@ -2101,23 +2102,19 @@ pub fn build_small_overlay(
                     pending,
                 })
             } else if provider.connection == ConnectionState::ConsentRequired {
-                let pending = ctx.map(|c| c.consent_pending).unwrap_or(false);
-                let word = text(language, "동의", "Agree");
+                let word = text(language, "설정", "Set up");
                 Some(SmallActionModel {
-                    kind: SmallActionKind::GrantConsent,
-                    text: if pending { "…" } else { word }.to_string(),
+                    kind: SmallActionKind::OpenClaudeSettings,
+                    text: word.to_string(),
                     aria_label: format!("{word} · {title}"),
-                    tooltip: status_detail(
-                        provider,
-                        language,
-                        ctx.and_then(|c| c.consent_error.as_deref()),
-                    ),
-                    pending,
+                    tooltip: status_detail(provider, language, None),
+                    pending: false,
                 })
             } else {
                 None
             };
             cells.push(SmallRingCellModel {
+                weekly_risk: false,
                 provider: provider.provider,
                 is_status: true,
                 period: String::new(),
@@ -2241,6 +2238,30 @@ pub fn build_small_overlay(
                 format!("{name} {lane_lbl} {remaining_text} remaining · {phrase}{stale_tag}")
             }
         };
+        let warning = provider.windows.iter().find_map(|w| {
+            if w.id == featured.id
+                || !is_weekly_window(w)
+                || is_luna_reserve(w)
+                || provider.fallback_active
+            {
+                return None;
+            }
+            let pw = pace_for(pace, &w.id);
+            if w.remaining_percent != Some(0.0) && !has_confirmed_early_exhaustion(pw, w.resets_at)
+            {
+                return None;
+            }
+            let value = percent_text(w.remaining_percent);
+            let action = long_window_action(w, pw, clock, language).phrase();
+            Some(match language {
+                Language::Ko => format!(" · 주간 {value} 남음 · {action}"),
+                Language::En => format!(" · Weekly {value} remaining · {action}"),
+            })
+        });
+        let weekly_risk = warning.is_some();
+        let extra = warning.unwrap_or_default();
+        let label = label + &extra;
+        let sentence = sentence + &extra;
         let tone = if risk {
             SmallCellTone::Danger
         } else {
@@ -2251,6 +2272,7 @@ pub fn build_small_overlay(
             }
         };
         cells.push(SmallRingCellModel {
+            weekly_risk,
             provider: provider.provider,
             is_status: false,
             period: if is_luna_reserve(featured) {
@@ -2300,7 +2322,7 @@ pub fn build_small_overlay(
 #[serde(rename_all = "camelCase")]
 pub enum MiddleActionKind {
     ChooseCli,
-    GrantConsent,
+    OpenClaudeSettings,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -2368,17 +2390,11 @@ fn middle_status_action(
     language: Language,
 ) -> Option<(MiddleActionKind, MiddleActionButton)> {
     if provider.connection == ConnectionState::ConsentRequired {
-        let pending = ctx.map(|c| c.consent_pending).unwrap_or(false);
-        let label = if pending {
-            text(language, "동의 중", "Saving")
-        } else {
-            text(language, "동의", "Agree")
-        };
         return Some((
-            MiddleActionKind::GrantConsent,
+            MiddleActionKind::OpenClaudeSettings,
             MiddleActionButton {
-                label: label.to_string(),
-                pending,
+                label: text(language, "조회 설정", "Set up").into(),
+                pending: false,
             },
         ));
     }
@@ -2439,8 +2455,8 @@ pub fn build_middle_overlay(
             .collect::<Vec<_>>()
             .join(", ");
         Some(match language {
-            Language::Ko => format!("숨긴 서비스 소진 위험: {names}"),
-            Language::En => format!("Exhaustion risk in a hidden service: {names}"),
+            Language::Ko => format!("숨긴 서비스 소진 위험: {names} · 눌러서 오버레이에 추가"),
+            Language::En => format!("Exhaustion risk: {names} · Click to add to overlay"),
         })
     };
 
@@ -2452,11 +2468,8 @@ pub fn build_middle_overlay(
         let single = match preferred_compact_window(provider) {
             None => {
                 let title = status_title(provider, language);
-                let detail = status_detail(
-                    provider,
-                    language,
-                    ctx.and_then(|c| c.consent_error.as_deref().or(c.cli_error.as_deref())),
-                );
+                let detail =
+                    status_detail(provider, language, ctx.and_then(|c| c.cli_error.as_deref()));
                 let aria_label = format!("{name} · {title}");
                 let (action_kind, action) = match middle_status_action(provider, ctx, language) {
                     Some((kind, button)) => (Some(kind), Some(button)),
@@ -2561,11 +2574,8 @@ pub fn build_middle_overlay(
         match preferred_compact_window(provider) {
             None => {
                 let title = status_title(provider, language);
-                let detail = status_detail(
-                    provider,
-                    language,
-                    ctx.and_then(|c| c.consent_error.as_deref().or(c.cli_error.as_deref())),
-                );
+                let detail =
+                    status_detail(provider, language, ctx.and_then(|c| c.cli_error.as_deref()));
                 let aria_label = format!("{name} · {title}. {detail}");
                 let (action_kind, action) = match middle_status_action(provider, ctx, language) {
                     Some((kind, button)) => (Some(kind), Some(button)),
@@ -3083,23 +3093,40 @@ fn build_large_status_lane(
     ctx: Option<&ProviderUiContext>,
     language: Language,
 ) -> LargeStatusLaneModel {
-    let title = status_title(provider, language);
-    let override_err = ctx
-        .and_then(|c| c.consent_error.as_deref())
-        .or_else(|| ctx.and_then(|c| c.cli_error.as_deref()));
-    let detail = status_detail(provider, language, override_err);
+    let missing = provider.connection == ConnectionState::CliMissing;
+    let custom = ctx
+        .and_then(|c| c.configured_cli_path.as_deref())
+        .is_some_and(|p| !p.is_empty());
+    let title = if missing {
+        text(language, "CLI를 찾지 못함", "CLI not found").into()
+    } else {
+        status_title(provider, language)
+    };
+    let override_err = ctx.and_then(|c| c.cli_error.as_deref());
+    let detail = if missing && override_err.is_none() {
+        if custom {
+            text(
+                language,
+                "자동 탐지로 복귀하거나 파일을 선택하세요.",
+                "Try auto-detect or pick a file.",
+            )
+        } else {
+            text(
+                language,
+                "설치 후 새로고침하세요.",
+                "Install the CLI, then refresh.",
+            )
+        }
+        .into()
+    } else {
+        status_detail(provider, language, override_err)
+    };
     let aria_label = format!("{} · {title}", provider.provider.display_name());
 
     let consent_button = if provider.connection == ConnectionState::ConsentRequired {
-        let pending = ctx.map(|c| c.consent_pending).unwrap_or(false);
         Some(MiddleActionButton {
-            label: if pending {
-                text(language, "동의 중", "Saving")
-            } else {
-                text(language, "동의", "Agree")
-            }
-            .to_string(),
-            pending,
+            label: text(language, "조회 설정", "Set up").into(),
+            pending: false,
         })
     } else {
         None
@@ -3111,7 +3138,7 @@ fn build_large_status_lane(
             label: if pending {
                 text(language, "확인 중", "Checking")
             } else {
-                text(language, "실행 파일 선택", "Choose executable")
+                text(language, "파일 선택", "Pick file")
             }
             .to_string(),
             pending,

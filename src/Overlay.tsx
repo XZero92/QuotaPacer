@@ -20,6 +20,7 @@ import {
   shortPaceStatus,
   shortWindowVerdict,
   weeklyChipWindow,
+  otherWeeklyWarning,
   windowVerdict,
   formatApproximateDuration,
   formatLeadDuration,
@@ -86,7 +87,7 @@ export interface CliRecoveryActions {
 export interface ConsentActions {
   pending: boolean;
   error: string | null;
-  grant: () => Promise<void>;
+  openSettings: () => Promise<void>;
 }
 
 /** Where the Large lane popover should open (see `show_lane_popover`). */
@@ -229,8 +230,8 @@ export function OtherProviderRiskDot({
   const names = providers.map(providerDisplayName).join(", ");
   const label = text(
     language,
-    `숨긴 서비스 소진 위험: ${names}`,
-    `Exhaustion risk in a hidden service: ${names}`,
+    `숨긴 서비스 소진 위험: ${names} · 눌러서 오버레이에 추가`,
+    `Exhaustion risk: ${names} · Click to add to overlay`,
   );
   return (
     <button
@@ -514,7 +515,7 @@ function ringStatusWord(
   if (isSpendManagedOnly(providerState)) return text(language, "지출", "Spend");
   switch (providerState.connection) {
     case "consent_required":
-      return text(language, "동의", "Agree");
+      return text(language, "조회 설정", "Set up");
     case "starting":
       return "…";
     case "no_limits":
@@ -542,6 +543,7 @@ interface SmallRingModel {
   planned: number | null;
   tone: string;
   risk: boolean;
+  weeklyRisk: boolean;
   stale: boolean;
   /** Compact sentence for N≥2 cells (name, window, %, verdict). */
   label: string;
@@ -574,12 +576,14 @@ function smallRingModel(
       planned: null,
       tone: "muted",
       risk: false,
+      weeklyRisk: false,
       stale,
       label: full,
       sentence: full,
     };
   }
 
+  const warning = otherWeeklyWarning(providerState, featured, pace, language);
   const featuredPace = paceFor(pace, featured.id);
   const short = isShortWindow(featured) && featured.resetsAt !== null;
   const status = shortPaceStatus(featuredPace, featured.resetsAt);
@@ -654,15 +658,17 @@ function smallRingModel(
     value: displayPercent(featured.remainingPercent),
     remaining: Math.max(0, Math.min(100, featured.remainingPercent ?? 0)),
     planned,
+    weeklyRisk: !!warning,
     tone: risk ? "danger" : usageTone(featured.remainingPercent),
     risk,
     stale,
-    label: text(
-      language,
-      `${name} ${laneWindowLabel(featured, language)} ${remainingText} 남음 · ${verdictPhrase(verdict)}${staleTag}`,
-      `${name} ${laneWindowLabel(featured, language)} ${remainingText} remaining · ${verdictPhrase(verdict)}${staleTag}`,
-    ),
-    sentence,
+    label:
+      text(
+        language,
+        `${name} ${laneWindowLabel(featured, language)} ${remainingText} 남음 · ${verdictPhrase(verdict)}${staleTag}`,
+        `${name} ${laneWindowLabel(featured, language)} ${remainingText} remaining · ${verdictPhrase(verdict)}${staleTag}`,
+      ) + warning,
+    sentence: sentence + warning,
   };
 }
 
@@ -714,7 +720,7 @@ function SmallRingCell({
       </button>
     );
   } else if (isStatus && consentAction) {
-    const word = text(language, "동의", "Agree");
+    const word = text(language, "설정", "Set up");
     center = (
       <button
         type="button"
@@ -724,7 +730,7 @@ function SmallRingCell({
         disabled={consentAction.pending}
         aria-busy={consentAction.pending || undefined}
         onPointerDown={stopPointer}
-        onClick={() => void consentAction.grant()}
+        onClick={() => void consentAction.openSettings()}
       >
         {consentAction.pending ? "…" : word}
       </button>
@@ -758,9 +764,13 @@ function SmallRingCell({
       className={`small-ring-cell tone-${model.tone} ${model.stale ? "is-stale" : ""} ${isStatus ? "is-status" : ""}`}
       {...a11y}
     >
-      <span className="ring-rail" aria-hidden="true">
+      <span
+        className={model.weeklyRisk ? "ring-rail weekly-danger" : "ring-rail"}
+        aria-hidden="true"
+      >
         <ProviderIcon provider={providerState.provider} size={13} />
         {model.period && <span className="ring-period">{model.period}</span>}
+        {model.weeklyRisk && <b>7d!</b>}
       </span>
       <span
         className="ring-gauge"
@@ -960,11 +970,11 @@ function MiddleLane({
             className="primary-button lane-action"
             disabled={consentAction.pending}
             onPointerDown={stopPointer}
-            onClick={() => void consentAction.grant()}
+            onClick={() => void consentAction.openSettings()}
           >
             {consentAction.pending
-              ? text(language, "동의 중", "Saving")
-              : text(language, "동의", "Agree")}
+              ? text(language, "여는 중", "Opening")
+              : text(language, "조회 설정", "Set up")}
           </button>
         ) : recovery ? (
           <button
@@ -1122,11 +1132,11 @@ function MiddleStrip({
             className="primary-button strip-action"
             disabled={consentAction.pending}
             onPointerDown={stopPointer}
-            onClick={() => void consentAction.grant()}
+            onClick={() => void consentAction.openSettings()}
           >
             {consentAction.pending
-              ? text(language, "동의 중", "Saving")
-              : text(language, "동의", "Agree")}
+              ? text(language, "여는 중", "Opening")
+              : text(language, "조회 설정", "Set up")}
           </button>
         ) : recovery ? (
           <button
@@ -1601,12 +1611,28 @@ function StatusLane({
   consent?: ConsentActions;
 }) {
   const language = useLanguage();
-  const title = statusTitle(providerState, language);
-  const detail = statusDetail(
-    providerState,
-    language,
-    consent?.error ?? recovery?.error,
-  );
+  const missing = providerState.connection === "cli_missing";
+  const title = missing
+    ? text(language, "CLI를 찾지 못함", "CLI not found")
+    : statusTitle(providerState, language);
+  const detail =
+    missing && !recovery?.error
+      ? recovery?.configuredPath
+        ? text(
+            language,
+            "자동 탐지로 복귀하거나 파일을 선택하세요.",
+            "Try auto-detect or pick a file.",
+          )
+        : text(
+            language,
+            "설치 후 새로고침하세요.",
+            "Install the CLI, then refresh.",
+          )
+      : statusDetail(
+          providerState,
+          language,
+          consent?.error ?? recovery?.error,
+        );
   const detailId = `status-detail-${providerState.provider}`;
   return (
     <article
@@ -1628,11 +1654,11 @@ function StatusLane({
             aria-describedby={detailId}
             disabled={consent.pending}
             onPointerDown={stopPointer}
-            onClick={() => void consent.grant()}
+            onClick={() => void consent.openSettings()}
           >
             {consent.pending
-              ? text(language, "동의 중", "Saving")
-              : text(language, "동의", "Agree")}
+              ? text(language, "여는 중", "Opening")
+              : text(language, "조회 설정", "Set up")}
           </button>
         </div>
       )}
@@ -1647,7 +1673,7 @@ function StatusLane({
           >
             {recovery.pending
               ? text(language, "확인 중", "Checking")
-              : text(language, "실행 파일 선택", "Choose executable")}
+              : text(language, "파일 선택", "Pick file")}
           </button>
           {recovery.configuredPath && (
             <button

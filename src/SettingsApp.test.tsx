@@ -240,10 +240,15 @@ describe("설정 창", () => {
     expect(scrollIntoView.mock.contexts[1]).toBe(
       document.getElementById("settings-section-services"),
     );
+    mocks.listeners.get("ui://settings-focus")?.({ payload: "claude" });
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(3));
+    expect(scrollIntoView.mock.contexts[2]).toBe(
+      document.getElementById("settings-section-claude"),
+    );
     // Unknown sections are ignored.
     mocks.listeners.get("ui://settings-focus")?.({ payload: "nope" });
     await new Promise((resolve) => window.setTimeout(resolve, 10));
-    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(scrollIntoView).toHaveBeenCalledTimes(3);
   });
 
   it("계획 모드와 숫자 입력 없이 요일별 강도 이퀄라이저를 표시한다", async () => {
@@ -430,7 +435,10 @@ describe("설정 창", () => {
           launchAtLogin: false,
           providerDiscovery: defaultDiscovery,
           overlayVisible: false,
-          weeklyResetAt: resetSample,
+          weeklyResets: [
+            ["codex", resetSample],
+            ["claude_code", resetSample + 3600],
+          ],
         });
       }
       return Promise.resolve();
@@ -440,7 +448,8 @@ describe("설정 창", () => {
     expect(
       screen.getByText("오버레이가 숨겨져 있어 미리보기가 보이지 않습니다."),
     ).toBeInTheDocument();
-    expect(screen.getByText(/현재 기준: 매일 21시 시작/)).toBeInTheDocument();
+    expect(screen.getByText(/Codex · 21시/)).toBeInTheDocument();
+    expect(screen.getByText(/Claude Code · 22시/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "평일 전용" }));
     expect(screen.getByLabelText("토요일 상대 사용 강도")).toHaveValue("0");
@@ -754,7 +763,7 @@ describe("설정 창", () => {
     );
     expect(getComputedStyle(weeklyPlanHelp).gridColumn).toBe("1 / -1");
     const weekdayBoundaryHelp = screen.getByText(
-      /Each day is a 24-hour segment/,
+      /Daily shares apply to all services/,
     );
     expect(getComputedStyle(weekdayBoundaryHelp).margin).toBe("0px");
     expect(getComputedStyle(weekdayBoundaryHelp).paddingTop).toBe("20px");
@@ -1096,7 +1105,7 @@ describe("설정 창", () => {
     const claudeCard = screen
       .getByRole("heading", { name: "Claude Code" })
       .closest(".provider-card") as HTMLElement;
-    expect(within(claudeCard).getByText("동의 필요")).toBeInTheDocument();
+    expect(within(claudeCard).getByText("조회 방식 선택")).toBeInTheDocument();
     expect(
       within(claudeCard).getByText(
         "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
@@ -1238,6 +1247,8 @@ describe("설정 창", () => {
     expect(await within(claudeCard).findByText("연결됨")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
 
+    fireEvent.click(within(claudeCard).getByLabelText("Claude Code 사용"));
+    expect(within(claudeCard).getByText(/서비스가 꺼져도/)).toBeInTheDocument();
     // Disconnect failure displays feedback inline.
     fireEvent.click(within(claudeCard).getByRole("button", { name: "해제" }));
     const disconnectDialog = screen.getByRole("alertdialog", {

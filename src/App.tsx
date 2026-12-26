@@ -199,15 +199,12 @@ function App() {
     [language],
   );
 
-  const grantOAuthConsent = useCallback(
+  const openClaudeSettings = useCallback(
     async (provider: ProviderId) => {
       setConsentPending((current) => ({ ...current, [provider]: true }));
       setConsentErrors((current) => ({ ...current, [provider]: null }));
       try {
-        await invoke("set_provider_oauth_consent", {
-          provider,
-          consented: true,
-        });
+        await invoke("show_pace_settings", { section: "claude" });
       } catch (error) {
         setConsentErrors((current) => ({
           ...current,
@@ -216,8 +213,8 @@ function App() {
               ? error
               : text(
                   language,
-                  "동의를 저장하지 못했습니다.",
-                  "Couldn't save consent.",
+                  "설정을 열지 못했습니다.",
+                  "Couldn't open settings.",
                 ),
         }));
       } finally {
@@ -271,10 +268,10 @@ function App() {
       return {
         pending: consentPending[provider] ?? false,
         error: consentErrors[provider] ?? null,
-        grant: () => grantOAuthConsent(provider),
+        openSettings: () => openClaudeSettings(provider),
       };
     },
-    [consentErrors, consentPending, grantOAuthConsent],
+    [consentErrors, consentPending, openClaudeSettings],
   );
 
   const actions = useMemo<OverlayActions>(
