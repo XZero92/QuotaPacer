@@ -5,8 +5,8 @@ use crate::native_overlay::state::provider_display_name;
 use crate::overlay_model::{format_reset_time, short_group_label, ClockContext};
 use crate::usage::ProviderId;
 
-const ROW_LEFT: f32 = INNER + 13.0;
-const ROW_RIGHT: f32 = INNER + CONTENT - 13.0;
+const ROW_LEFT: f32 = INNER;
+const ROW_RIGHT: f32 = INNER + CONTENT;
 const ROW_WIDTH: f32 = ROW_RIGHT - ROW_LEFT;
 const ROW_BORDER: [u8; 4] = [255, 255, 255, 15];
 const PATH_INK: [u8; 4] = [0xd5, 0xdb, 0xe2, 255];
@@ -30,20 +30,41 @@ impl Frame {
         let section = self.elements.len();
         self.panel(Area::Body, R::new(LEFT, y, CARD, 0.0), title);
         self.heading(y + 15.0, title);
-        self.describe(
-            Area::Body,
-            INNER,
-            y + 38.0,
-            CONTENT,
+        let empty = !model.draft.providers.iter().any(|p| p.enabled);
+        let help = if model.needs_setup() && !empty {
             model.text(
-                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
-                "Manage connected AI services, CLI paths, and per-service OS notifications.",
-            ),
-        );
-        let mut row = y + 69.0;
-        for provider in &model.draft.providers {
+                "실행 파일과 조회 방식을 확인한 뒤 저장하면 사용량 수집을 시작합니다.",
+                "Check the executable and access settings, then save to start tracking usage.",
+            )
+        } else if model.needs_setup() {
+            model.text("CLI를 찾지 못했습니다. 설치한 서비스의 실행 파일을 선택하거나 서비스를 켠 뒤 저장하세요.",
+                "No CLI found. Choose an installed CLI or turn on a service for automatic detection, then save.")
+        } else if empty && model.discovery.iter().any(|p| !p.initial_scan_completed) {
+            model.text("설치된 CLI를 찾고 있습니다.", "Looking for installed CLIs…")
+        } else {
+            model.text(
+                "서비스와 실행 파일, OS 알림 변경은 저장 후 적용됩니다.",
+                "Service, executable and OS notification changes apply on save.",
+            )
+        };
+        self.describe(Area::Body, INNER, y + 38.0, CONTENT, help);
+        let mut row = y + if model.needs_setup() && model.draft.language == Language::En {
+            78.0
+        } else {
+            60.0
+        };
+        for (i, provider) in model.draft.providers.iter().enumerate() {
+            if i > 0 {
+                self.box_at(
+                    Area::Body,
+                    R::new(INNER, row - 1.0, CONTENT, 1.0),
+                    CARD_BORDER,
+                    0.0,
+                );
+            }
             row = self.provider(model, provider, row);
         }
+        row += 6.0;
         let permission = match model.permission {
             None => model.text("확인 중", "Checking"),
             Some(true) => model.text("허용됨", "Granted"),
@@ -107,10 +128,19 @@ impl Frame {
 
     fn badge(&mut self, x: f32, y: f32, width: f32, text: &str, tone: [u8; 4]) {
         let fill = match tone {
-            SAFE => [95, 224, 166, 31],
             WARN => [244, 185, 95, 31],
             DANGER => [255, 107, 110, 31],
-            _ => HAIRLINE,
+            _ => {
+                self.text(
+                    Area::Body,
+                    R::new(x, y + 2.0, width, 16.0),
+                    text,
+                    11.0,
+                    tone,
+                    false,
+                );
+                return;
+            }
         };
         self.box_at(Area::Body, R::new(x, y, width, 18.0), fill, 9.0);
         self.text(
@@ -139,7 +169,7 @@ impl Frame {
         let (badge, tone) = details::provider_badge(model, draft, info);
         let group = self.elements.len();
         self.panel(Area::Body, R::new(INNER, top, CONTENT, 0.0), name);
-        self.elements[group].visual = Visual::BorderedBox([255, 255, 255, 8], CARD_BORDER, 10.0);
+        self.elements[group].visual = Visual::Box([0, 0, 0, 0], 0.0);
         self.elements.push(Element::new(
             Area::Body,
             R::new(ROW_LEFT, top + 17.0, 16.0, 16.0),
@@ -160,9 +190,41 @@ impl Frame {
             true,
         );
         let badge_x = name_x + name_width + 7.0;
-        let badge_width = (label_width(&badge, 11.0) + 14.0).min(ROW_RIGHT - 54.0 - badge_x);
+        let badge_width = label_width(&badge, 11.0) + 14.0;
+        let pending = model
+            .saved_provider(provider)
+            .is_some_and(|saved| saved != draft);
+        let badge_width = badge_width.min(ROW_RIGHT - badge_x - if pending { 126.0 } else { 54.0 });
         self.badge(badge_x, top + 16.0, badge_width, &badge, tone);
+        if pending {
+            self.text(
+                Area::Body,
+                R::new(ROW_RIGHT - 120.0, top + 18.0, 66.0, 16.0),
+                model.text("저장 전", "Unsaved"),
+                11.0,
+                WARN,
+                false,
+            );
+            self.elements.last_mut().unwrap().right_aligned = true;
+        }
+        if !draft.enabled && !pending && model.needs_setup() {
+            self.button(
+                Area::Body,
+                R::new(ROW_RIGHT - 180.0, top + 12.0, 124.0, 26.0),
+                Target::Choose(provider),
+                model.text("파일 선택 후 켜기", "Choose & enable"),
+                model.ready(),
+                Button::Compact,
+            );
+            self.elements.last_mut().unwrap().name = model
+                .text(
+                    &format!("{name} 실행 파일 선택 후 켜기"),
+                    &format!("Choose {name} CLI and enable"),
+                )
+                .into();
+        }
         if !draft.enabled
+            && !pending
             && info
                 .is_some_and(|info| info.initial_scan_completed && info.detected && info.compatible)
         {
@@ -202,10 +264,26 @@ impl Frame {
                 bottom = self.statusline(model, start, false) + 8.0;
             }
             self.elements[group].rect.h = bottom - top;
-            return bottom + 10.0;
+            return bottom;
         }
 
-        let mut y = self.row_separator(top + 47.0);
+        let mut y = top + 47.0;
+        if !pending
+            && info.is_some_and(|p| p.connection == crate::usage::ConnectionState::LoginRequired)
+        {
+            self.text(
+                Area::Body,
+                R::new(ROW_LEFT, y, ROW_WIDTH, 18.0),
+                model.text(
+                    "CLI에서 로그인한 뒤 오버레이 메뉴에서 새로고침하세요.",
+                    "Sign in via the CLI, then choose Refresh in the overlay menu.",
+                ),
+                11.0,
+                TEXT_2,
+                false,
+            );
+            y += 22.0;
+        }
         self.text(
             Area::Body,
             R::new(ROW_LEFT, y, 262.0, 17.0),
@@ -220,6 +298,12 @@ impl Frame {
                     .text(
                         &format!("자동 탐지 ({path})"),
                         &format!("Auto-detect ({path})"),
+                    )
+                    .into(),
+                None if info.is_some_and(|p| p.initial_scan_completed && !p.detected) => model
+                    .text(
+                        "자동 탐지 실패 · 실행 파일을 선택하세요",
+                        "Not found · Choose an executable",
                     )
                     .into(),
                 None => model.text("자동 탐지", "Auto-detect").into(),
@@ -404,7 +488,7 @@ impl Frame {
             model.ready(),
         );
         self.elements[group].rect.h = y + 37.0 - top;
-        y + 47.0
+        y + 37.0
     }
 
     fn full_value(&mut self, rect: R, text: &str) {
@@ -425,6 +509,9 @@ impl Frame {
                 y += 6.0;
             }
             let (badge, tone) = details::status_badge(model, profile.status);
+            let waiting = profile.status == crate::statusline::StatusLineStatus::Connected
+                && profile.last_received_at.is_none()
+                && profile.ipc_issue.is_none();
             self.text(
                 Area::Body,
                 R::new(ROW_LEFT, y + 4.0, 68.0, 18.0),
@@ -435,14 +522,6 @@ impl Frame {
             );
             let mut x = ROW_RIGHT;
             let badge_x = ROW_LEFT + 67.0;
-            let badge_index = self.elements.len();
-            self.badge(
-                badge_x,
-                y + 2.0,
-                label_width(badge, 11.0) + 14.0,
-                badge,
-                tone,
-            );
             for &action in details::status_actions(profile.status).iter().rev() {
                 if !enabled && action != StatusLineAction::Disconnect {
                     continue;
@@ -466,9 +545,8 @@ impl Frame {
                 );
                 x -= 6.0;
             }
-            let badge_width = self.elements[badge_index].rect.w.min(x - badge_x);
-            self.elements[badge_index].rect.w = badge_width;
-            self.elements[badge_index + 1].rect.w = badge_width - 12.0;
+            let badge_width = (label_width(badge, 11.0) + 14.0).min(x - badge_x);
+            self.badge(badge_x, y + 2.0, badge_width, badge, tone);
             self.text(
                 Area::Body,
                 R::new(ROW_LEFT, y + 28.0, ROW_WIDTH, 16.0),
@@ -477,12 +555,28 @@ impl Frame {
                         "서비스가 꺼져도 statusLine 연결은 유지됩니다.",
                         "Turning off the service keeps statusLine connected.",
                     )
+                } else if waiting {
+                    model.text(
+                        "첫 수신 대기 · Claude Code 세션에서 사용량이 도착하면 표시됩니다.",
+                        "Waiting for the first usage update from a Claude Code session.",
+                    )
                 } else {
                     model.text(
-                        "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
-                        "Updates live during sessions · works without usage API consent",
+                        "상시 조회 없이 세션 사용량을 받을 수 있습니다.",
+                        "Receive session usage without background checks.",
                     )
                 },
+                11.0,
+                TEXT_2,
+                false,
+            );
+            self.text(
+                Area::Body,
+                R::new(ROW_LEFT, y + 46.0, ROW_WIDTH, 16.0),
+                model.text(
+                    "연결·해제는 확인 즉시 적용되며 저장하지 않아도 유지됩니다.",
+                    "Link changes take effect immediately and are kept even if you discard edits.",
+                ),
                 11.0,
                 TEXT_2,
                 false,
@@ -498,7 +592,7 @@ impl Frame {
                 model.text("마지막 수신:", "Last received:")
             );
             let path = (model.profiles.len() > 1).then_some(profile.settings_path.as_str());
-            y = self.statusline_meta(y + 47.0, &received, path);
+            y = self.statusline_meta(y + 65.0, &received, path);
             if let Some(command) = profile
                 .decoded_original_command
                 .as_ref()

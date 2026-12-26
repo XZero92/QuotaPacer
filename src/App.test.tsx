@@ -768,6 +768,21 @@ describe("QuotaPacer 오버레이", () => {
     expect(screen.queryByText(/계속 사용 중/)).not.toBeInTheDocument();
   });
 
+  it("statusLine 연결 후 첫 세션을 기다릴 때 추가 동의를 요구하지 않는다", async () => {
+    mockStartup({
+      size: "large",
+      usage: makeUsageView(
+        [{ ...CONSENT_VIEW.providers[0], issueCode: "waitingForSession" }],
+        ["claude_code"],
+      ),
+    });
+    render(<App />);
+    expect(await screen.findByText("첫 세션 수신 대기")).toBeInTheDocument();
+    expect(screen.getByText(/statusLine 연결됨/)).toBeInTheDocument();
+    expect(screen.queryByText("조회 방식 선택")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "조회 설정" })).toBeEnabled();
+  });
+
   it("Claude 동의 필요 상태 레인은 동의 없이 조회 설정을 연다", async () => {
     mockStartup({ size: "large", usage: CONSENT_VIEW });
     render(<App />);

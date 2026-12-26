@@ -22,6 +22,7 @@ export type ConnectionState =
 
 export type UsageIssueCode =
   | "oauthConsentRequired"
+  | "waitingForSession"
   | "cliNotFound"
   | "cliExecutableNotFound"
   | "cliUnsupportedVersion"

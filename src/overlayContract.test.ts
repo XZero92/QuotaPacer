@@ -169,6 +169,8 @@ function isSpendManagedOnly(providerState: ProviderUsageState) {
 }
 
 function statusTitle(providerState: ProviderUsageState, language: Language) {
+  if (providerState.issueCode === "waitingForSession")
+    return text(language, "첫 세션 수신 대기", "Waiting for session");
   return isSpendManagedOnly(providerState)
     ? (extraUsageBadgeLabel("spendManaged", language) ??
         localizedConnectionTitle(

@@ -65,6 +65,7 @@ pub(super) fn connect_claude_statusline(
     }
     let path = PathBuf::from(trimmed);
     state.statusline.connect_profile(&path)?;
+    state.usage.statusline_changed();
     Ok(state.statusline.list_profiles())
 }
 
@@ -78,6 +79,7 @@ pub(super) fn disconnect_claude_statusline(
     }
     let path = PathBuf::from(trimmed);
     state.statusline.disconnect_profile(&path)?;
+    state.usage.statusline_changed();
     Ok(state.statusline.list_profiles())
 }
 

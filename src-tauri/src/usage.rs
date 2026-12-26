@@ -87,6 +87,7 @@ pub enum UsageIssueCode {
     CliUsageUnsupported,
     #[serde(rename = "oauthConsentRequired")]
     OAuthConsentRequired,
+    WaitingForSession,
     LoginRequired,
     ApiKeyAuthUnsupported,
     AuthUnsupported,
@@ -1436,6 +1437,7 @@ mod tests {
                 "cliAppServerUnsupported",
             ),
             (UsageIssueCode::CliUsageUnsupported, "cliUsageUnsupported"),
+            (UsageIssueCode::WaitingForSession, "waitingForSession"),
             (UsageIssueCode::OAuthConsentRequired, "oauthConsentRequired"),
             (UsageIssueCode::LoginRequired, "loginRequired"),
             (

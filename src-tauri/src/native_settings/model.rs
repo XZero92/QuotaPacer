@@ -25,6 +25,7 @@ pub(crate) enum Target {
     Language,
     Option(usize),
     Launch,
+    ExpandPlan,
     Preset(usize),
     Weight(usize),
     Opacity,
@@ -127,6 +128,7 @@ pub struct Model {
     pub opacity_tooltip_until: Option<std::time::Instant>,
     pub scroll: f32,
     pub section: Option<Section>,
+    pub plan_opened: bool,
     close_after_busy: bool,
     restore_focus: Option<Target>,
     language_revision: u64,
@@ -165,6 +167,7 @@ impl Model {
             opacity_tooltip_until: None,
             scroll: 0.0,
             section,
+            plan_opened: false,
             close_after_busy: false,
             restore_focus: None,
             language_revision: 0,
@@ -227,6 +230,7 @@ impl Model {
         match result {
             Some(Ok((path, cli))) => {
                 if let Some(entry) = self.provider_mut(provider) {
+                    entry.enabled = true;
                     entry.executable_path = Some(path.to_string_lossy().into_owned());
                     self.inspected_versions.insert(provider, cli.version);
                 }
@@ -266,6 +270,17 @@ impl Model {
         } else {
             None
         }
+    }
+
+    pub fn needs_setup(&self) -> bool {
+        ProviderId::REGISTERED.iter().all(|&id| {
+            self.saved_provider(id)
+                .is_some_and(|p| !p.enabled && p.executable_path.is_none())
+                && self
+                    .discovery
+                    .iter()
+                    .any(|p| p.provider == id && p.initial_scan_completed && !p.detected)
+        })
     }
 
     pub fn dirty(&self) -> bool {
@@ -441,6 +456,11 @@ impl Model {
             Target::Launch => {
                 self.launch = !self.launch;
                 self.message.clear();
+            }
+            Target::ExpandPlan => {
+                self.plan_opened = true;
+                self.focus = Some(Target::Preset(0));
+                self.section = Some(Section::Plan);
             }
             Target::Preset(index) => {
                 self.draft.pace_settings.weekday_weights = PRESETS[*index];

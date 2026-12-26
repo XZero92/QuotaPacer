@@ -286,6 +286,9 @@ impl Frame {
         frame.header(model);
         let services = frame.viewport.y + 2.0;
         let plan = frame.services(model, services);
+        if matches!(model.section, Some(Section::Plan)) {
+            model.plan_opened = true;
+        }
         let opacity = frame.weekly_plan(model, plan);
         let display = frame.opacity(model, opacity);
         let history = frame.display(model, display);
@@ -512,6 +515,19 @@ impl Frame {
 
     fn weekly_plan(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("주간 사용 계획", "Weekly usage plan");
+        if model.needs_setup() && !model.plan_opened {
+            self.panel(Area::Body, R::new(LEFT, y, CARD, 56.0), title);
+            self.heading(y + 17.0, title);
+            self.button(
+                Area::Body,
+                R::new(INNER + CONTENT - 100.0, y + 13.0, 100.0, 30.0),
+                Target::ExpandPlan,
+                model.text("계획 펼치기", "Show plan"),
+                true,
+                Button::Normal,
+            );
+            return y + 68.0;
+        }
         let clock = crate::overlay_model::ClockContext::local_now();
         let mut reset_lines = Vec::new();
         for &(provider, at) in &model.weekly_resets {

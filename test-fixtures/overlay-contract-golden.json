@@ -2215,8 +2215,8 @@
               "stale": false,
               "statusWord": "로그인",
               "action": null,
-              "label": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요.",
-              "sentence": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요."
+              "label": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요.",
+              "sentence": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요."
             },
             {
               "weeklyRisk": false,
@@ -2277,7 +2277,7 @@
               "value": null,
               "alert": false,
               "countdownText": null,
-              "ariaLabel": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요.",
+              "ariaLabel": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요.",
               "weeklyChip": null
             },
             {
@@ -2383,7 +2383,7 @@
                   "provider": "claude_code",
                   "connection": "login_required",
                   "title": "Claude Code 로그인이 필요합니다",
-                  "detail": "터미널에서 `claude`로 로그인해 주세요.",
+                  "detail": "터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요.",
                   "ariaLabel": "Claude Code · Claude Code 로그인이 필요합니다",
                   "consentButton": null,
                   "cliChooseButton": null,
@@ -4776,8 +4776,8 @@
               "stale": false,
               "statusWord": "Login",
               "action": null,
-              "label": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in.",
-              "sentence": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in."
+              "label": "Claude Code · Claude Code login required. Sign in with `claude`, then refresh from the overlay menu.",
+              "sentence": "Claude Code · Claude Code login required. Sign in with `claude`, then refresh from the overlay menu."
             },
             {
               "weeklyRisk": false,
@@ -4838,7 +4838,7 @@
               "value": null,
               "alert": false,
               "countdownText": null,
-              "ariaLabel": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in.",
+              "ariaLabel": "Claude Code · Claude Code login required. Sign in with `claude`, then refresh from the overlay menu.",
               "weeklyChip": null
             },
             {
@@ -4944,7 +4944,7 @@
                   "provider": "claude_code",
                   "connection": "login_required",
                   "title": "Claude Code login required",
-                  "detail": "Run `claude` in your terminal to sign in.",
+                  "detail": "Sign in with `claude`, then refresh from the overlay menu.",
                   "ariaLabel": "Claude Code · Claude Code login required",
                   "consentButton": null,
                   "cliChooseButton": null,

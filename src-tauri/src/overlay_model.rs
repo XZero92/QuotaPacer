@@ -458,6 +458,12 @@ pub fn localized_issue_detail(
 ) -> String {
     let name = provider.display_name();
     match issue_code {
+        Some(UsageIssueCode::WaitingForSession) => text(
+            language,
+            "statusLine 연결됨 · Claude Code 세션에서 사용량을 기다립니다.",
+            "statusLine linked. Waiting for usage from Claude Code.",
+        )
+        .into(),
         Some(UsageIssueCode::OAuthConsentRequired) => text(
             language,
             "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
@@ -506,19 +512,21 @@ pub fn localized_issue_detail(
         Some(UsageIssueCode::LoginRequired) => match provider {
             ProviderId::Codex => text(
                 language,
-                "터미널에서 `codex login`을 실행해 주세요.",
-                "Run `codex login` in your terminal.",
+                "터미널에서 `codex login` 후 오버레이 메뉴에서 새로고침하세요.",
+                "Run `codex login`, then refresh from the overlay menu.",
             )
             .into(),
             ProviderId::ClaudeCode => text(
                 language,
-                "터미널에서 `claude`로 로그인해 주세요.",
-                "Run `claude` in your terminal to sign in.",
+                "터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요.",
+                "Sign in with `claude`, then refresh from the overlay menu.",
             )
             .into(),
             ProviderId::Antigravity => match language {
-                Language::Ko => format!("{name} 계정에 로그인해 주세요."),
-                Language::En => format!("Sign in to your {name} account."),
+                Language::Ko => {
+                    format!("{name} 계정에 로그인 후 오버레이 메뉴에서 새로고침하세요.")
+                }
+                Language::En => format!("Sign in to {name}, then refresh from the overlay menu."),
             },
         },
         Some(UsageIssueCode::ApiKeyAuthUnsupported) => {
@@ -1831,6 +1839,9 @@ fn is_spend_managed_only(provider: &ProviderUsageState) -> bool {
 }
 
 fn status_title(provider: &ProviderUsageState, language: Language) -> String {
+    if provider.issue_code == Some(UsageIssueCode::WaitingForSession) {
+        return text(language, "첫 세션 수신 대기", "Waiting for session").into();
+    }
     if is_spend_managed_only(provider) {
         extra_usage_badge_label(Some(ExtraUsageStatus::SpendManaged), language)
             .map(ToString::to_string)

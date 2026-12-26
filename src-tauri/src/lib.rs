@@ -1306,11 +1306,6 @@ pub fn run() {
                         );
                     }
                 });
-            let statusline_startup = statusline.clone();
-            std::thread::Builder::new()
-                .name("statusline-startup-sync".to_string())
-                .spawn(move || statusline_startup.startup_sync_and_repair())
-                .ok();
             let usage = UsageService::start(
                 app.handle().clone(),
                 settings.clone(),
@@ -1318,6 +1313,15 @@ pub fn run() {
                 statusline.clone(),
                 config_dir,
             );
+            let statusline_startup = statusline.clone();
+            let startup_usage = usage.clone();
+            std::thread::Builder::new()
+                .name("statusline-startup-sync".to_string())
+                .spawn(move || {
+                    statusline_startup.startup_sync_and_repair();
+                    startup_usage.statusline_changed();
+                })
+                .ok();
             let initial_usage = usage.state();
             let initial_pace = pace.state();
             app.manage(AppState {

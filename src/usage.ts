@@ -515,6 +515,12 @@ export function localizedIssueDetail(
 ) {
   const name = providerDisplayName(provider);
   switch (issueCode) {
+    case "waitingForSession":
+      return text(
+        language,
+        "statusLine 연결됨 · Claude Code 세션에서 사용량을 기다립니다.",
+        "statusLine linked. Waiting for usage from Claude Code.",
+      );
     case "oauthConsentRequired":
       return text(
         language,
@@ -561,19 +567,19 @@ export function localizedIssueDetail(
       return provider === "codex"
         ? text(
             language,
-            "터미널에서 `codex login`을 실행해 주세요.",
-            "Run `codex login` in your terminal.",
+            "터미널에서 `codex login` 후 오버레이 메뉴에서 새로고침하세요.",
+            "Run `codex login`, then refresh from the overlay menu.",
           )
         : provider === "claude_code"
           ? text(
               language,
-              "터미널에서 `claude`로 로그인해 주세요.",
-              "Run `claude` in your terminal to sign in.",
+              "터미널에서 `claude`로 로그인 후 오버레이 메뉴에서 새로고침하세요.",
+              "Sign in with `claude`, then refresh from the overlay menu.",
             )
           : text(
               language,
-              `${name} 계정에 로그인해 주세요.`,
-              `Sign in to your ${name} account.`,
+              `${name} 계정에 로그인 후 오버레이 메뉴에서 새로고침하세요.`,
+              `Sign in to ${name}, then refresh from the overlay menu.`,
             );
     case "apiKeyAuthUnsupported":
       return provider === "codex"

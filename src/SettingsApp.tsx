@@ -137,6 +137,23 @@ function normalizeProviders(
   });
 }
 
+function providerEqual(
+  entry: EditableProviderSettings,
+  other: EditableProviderSettings,
+) {
+  const leftHidden = entry.hiddenScopes ?? [];
+  const rightHidden = other.hiddenScopes ?? [];
+  return (
+    entry.provider === other.provider &&
+    entry.enabled === other.enabled &&
+    entry.executablePath === other.executablePath &&
+    entry.notificationsEnabled === other.notificationsEnabled &&
+    (entry.oauthConsent ?? false) === (other.oauthConsent ?? false) &&
+    leftHidden.length === rightHidden.length &&
+    leftHidden.every((scope, scopeIndex) => scope === rightHidden[scopeIndex])
+  );
+}
+
 function settingsEqual(left: EditableSettings, right: EditableSettings) {
   const leftProviders = normalizeProviders(left.providers);
   const rightProviders = normalizeProviders(right.providers);
@@ -148,22 +165,9 @@ function settingsEqual(left: EditableSettings, right: EditableSettings) {
     left.paceSettings.weekdayWeights.every((value, index) =>
       Object.is(value, right.paceSettings.weekdayWeights[index]),
     ) &&
-    leftProviders.every((entry, index) => {
-      const other = rightProviders[index];
-      const leftHidden = entry.hiddenScopes ?? [];
-      const rightHidden = other.hiddenScopes ?? [];
-      return (
-        entry.provider === other.provider &&
-        entry.enabled === other.enabled &&
-        entry.executablePath === other.executablePath &&
-        entry.notificationsEnabled === other.notificationsEnabled &&
-        (entry.oauthConsent ?? false) === (other.oauthConsent ?? false) &&
-        leftHidden.length === rightHidden.length &&
-        leftHidden.every(
-          (scope, scopeIndex) => scope === rightHidden[scopeIndex],
-        )
-      );
-    })
+    leftProviders.every((entry, index) =>
+      providerEqual(entry, rightProviders[index]),
+    )
   );
 }
 
@@ -560,6 +564,23 @@ function SettingsApp() {
         (weight, index) => weight === paceSettings.weekdayWeights[index],
       ),
   )?.[0];
+  const [planOpened, setPlanOpened] = useState(false);
+  const savedProviders = normalizeProviders(persistedSettings.providers);
+  const draftProviders = normalizeProviders(draftSettings.providers);
+  const needsSetup = savedProviders.every(
+    (p) =>
+      !p.enabled &&
+      !p.executablePath &&
+      providerDiscovery.some(
+        (info) =>
+          info.provider === p.provider &&
+          info.initialScanCompleted &&
+          !info.detected,
+      ),
+  );
+  const scanning =
+    !draftProviders.some((p) => p.enabled) &&
+    providerDiscovery.some((info) => !info.initialScanCompleted);
   const dirty =
     !settingsEqual(persistedSettings, draftSettings) ||
     persistedLaunchAtLogin !== draftLaunchAtLogin;
@@ -858,6 +879,7 @@ function SettingsApp() {
   useEffect(() => {
     const reveal = (section: unknown) => {
       if (!isSettingsSection(section)) return;
+      if (section === "weekly-plan") setPlanOpened(true);
       setRequestedSection(section);
     };
     void invoke<string | null>("take_settings_section")
@@ -1096,6 +1118,7 @@ function SettingsApp() {
       });
       updateProviderDraft(provider, (entry) => ({
         ...entry,
+        enabled: true,
         executablePath: selected,
       }));
       setInspectedVersions((current) => ({
@@ -1295,20 +1318,37 @@ function SettingsApp() {
           <div className="services-heading">
             <h2>{text(language, "서비스 연결", "Connected services")}</h2>
             <p className="section-help">
-              {text(
-                language,
-                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
-                "Manage connected AI services, CLI paths, and per-service OS notifications.",
-              )}
+              {needsSetup && draftProviders.some((p) => p.enabled)
+                ? text(
+                    language,
+                    "실행 파일과 조회 방식을 확인한 뒤 저장하면 사용량 수집을 시작합니다.",
+                    "Check the executable and access settings, then save to start tracking usage.",
+                  )
+                : needsSetup
+                  ? text(
+                      language,
+                      "CLI를 찾지 못했습니다. 설치한 서비스의 실행 파일을 선택하거나 서비스를 켠 뒤 저장하세요.",
+                      "No CLI found. Choose an installed CLI or turn on a service for automatic detection, then save.",
+                    )
+                  : scanning
+                    ? text(
+                        language,
+                        "설치된 CLI를 찾고 있습니다.",
+                        "Looking for installed CLIs…",
+                      )
+                    : text(
+                        language,
+                        "서비스와 실행 파일, OS 알림 변경은 저장 후 적용됩니다.",
+                        "Service, executable and OS notification changes apply on save.",
+                      )}
             </p>
           </div>
           <div className="provider-card-list">
-            {normalizeProviders(draftSettings.providers).map((draftEntry) => {
+            {draftProviders.map((draftEntry, index) => {
               const provider = draftEntry.provider;
               const name = providerDisplayName(provider);
-              const persistedEntry = normalizeProviders(
-                persistedSettings.providers,
-              ).find((item) => item.provider === provider);
+              const persistedEntry = savedProviders[index];
+              const pending = !providerEqual(draftEntry, persistedEntry);
               const discovery = providerDiscovery.find(
                 (item) => item.provider === provider,
               );
@@ -1320,7 +1360,7 @@ function SettingsApp() {
                 language,
               );
               const linked = statusLineProfiles.find(
-                (p) => p.status === "connected",
+                (p) => p.status === "connected" && !p.ipcIssue,
               );
               if (
                 provider === "claude_code" &&
@@ -1390,7 +1430,33 @@ function SettingsApp() {
                       <span className={`provider-badge tone-${badge.tone}`}>
                         {badge.label}
                       </span>
-                      {showDetectedHint && (
+                      {pending && (
+                        <span className="provider-pending">
+                          {text(language, "저장 전", "Unsaved")}
+                        </span>
+                      )}
+                      {!draftEntry.enabled && !pending && needsSetup && (
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          aria-label={text(
+                            language,
+                            `${name} 실행 파일 선택 후 켜기`,
+                            `Choose ${name} CLI and enable`,
+                          )}
+                          disabled={formBusy || sessionId === null}
+                          onClick={() =>
+                            void chooseProviderExecutable(provider)
+                          }
+                        >
+                          {text(
+                            language,
+                            "파일 선택 후 켜기",
+                            "Choose & enable",
+                          )}
+                        </button>
+                      )}
+                      {!pending && showDetectedHint && (
                         <button
                           type="button"
                           className="provider-detected-hint"
@@ -1425,6 +1491,16 @@ function SettingsApp() {
 
                   {draftEntry.enabled && (
                     <>
+                      {!pending &&
+                        discovery?.connection === "login_required" && (
+                          <p className="provider-consent-help">
+                            {text(
+                              language,
+                              "CLI에서 로그인한 뒤 오버레이 메뉴에서 새로고침하세요.",
+                              "Sign in via the CLI, then choose Refresh in the overlay menu.",
+                            )}
+                          </p>
+                        )}
                       <div className="provider-card-row">
                         <div className="provider-path-copy">
                           <span className="provider-row-label">
@@ -1438,7 +1514,14 @@ function SettingsApp() {
                                     `자동 탐지 (${discovery.detectedPath})`,
                                     `Auto-detect (${discovery.detectedPath})`,
                                   )
-                                : text(language, "자동 탐지", "Auto-detect"))}
+                                : discovery?.initialScanCompleted &&
+                                    !discovery.detected
+                                  ? text(
+                                      language,
+                                      "자동 탐지 실패 · 실행 파일을 선택하세요",
+                                      "Not found · Choose an executable",
+                                    )
+                                  : text(language, "자동 탐지", "Auto-detect"))}
                           </span>
                         </div>
                         <div className="provider-path-actions">
@@ -1634,11 +1717,26 @@ function SettingsApp() {
                                       "서비스가 꺼져도 statusLine 연결은 유지됩니다.",
                                       "Turning off the service keeps statusLine connected.",
                                     )
-                                  : text(
-                                      language,
-                                      "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
-                                      "Updates live during sessions · works without usage API consent",
-                                    )}
+                                  : profile.status === "connected" &&
+                                      profile.lastReceivedAt == null &&
+                                      !ipcWarning
+                                    ? text(
+                                        language,
+                                        "첫 수신 대기 · Claude Code 세션에서 사용량이 도착하면 표시됩니다.",
+                                        "Waiting for the first usage update from a Claude Code session.",
+                                      )
+                                    : text(
+                                        language,
+                                        "상시 조회 없이 세션 사용량을 받을 수 있습니다.",
+                                        "Receive session usage without background checks.",
+                                      )}
+                              </p>
+                              <p className="provider-consent-help">
+                                {text(
+                                  language,
+                                  "연결·해제는 확인 즉시 적용되며 저장하지 않아도 유지됩니다.",
+                                  "Link changes take effect immediately and are kept even if you discard edits.",
+                                )}
                               </p>
 
                               <div className="statusline-meta">
@@ -1841,166 +1939,190 @@ function SettingsApp() {
           </p>
         </section>
 
-        <section id="settings-section-weekly-plan">
-          <div className="weekly-plan-heading">
+        {needsSetup && !planOpened ? (
+          <section id="settings-section-weekly-plan" className="plan-collapsed">
             <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
-            <strong>{text(language, "합계", "Total")} 100.0%</strong>
-            <p className="section-help">
-              {text(
-                language,
-                "요일별 상대 강도를 정하면 실제 배분을 100%로 계산합니다.",
-                "Set a relative intensity for each day; allocation is normalized to 100%.",
-              )}
-            </p>
-          </div>
-
-          <div
-            className="weekday-distribution"
-            role="img"
-            aria-label={`${text(language, "요일별 계산 배분", "Calculated daily allocation")}, ${fullDayLabels
-              .map(
-                (label, index) =>
-                  `${label} ${weekdayAllocations[index].toFixed(1)}%`,
-              )
-              .join(", ")}`}
-          >
-            {weekdayAllocations.map((allocation, index) => (
-              <span
-                key={fullDayLabels[index]}
-                style={{ width: `${allocation}%` }}
-              />
-            ))}
-          </div>
-
-          <div
-            className="weekday-presets"
-            role="group"
-            aria-label={text(
-              language,
-              "빠른 강도 선택",
-              "Quick intensity presets",
-            )}
-          >
-            {(
-              [
-                ["even", text(language, "균등 배분", "Even")],
-                ["weekday", text(language, "평일 중심", "Weekday focused")],
-                ["weekdayOnly", text(language, "평일 전용", "Weekdays only")],
-                ["weekend", text(language, "주말 중심", "Weekend focused")],
-              ] as const
-            ).map(([preset, label]) => (
-              <button
-                key={preset}
-                type="button"
-                aria-pressed={activeWeightPreset === preset}
-                disabled={formBusy}
-                onClick={() => applyWeightPreset(preset, label)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="weekday-editor">
-            <div className="weekday-editor-heading">
-              <h3>
-                {text(language, "요일별 사용 강도", "Daily usage intensity")}
-              </h3>
-              <span>
+            <button
+              type="button"
+              className="secondary-button compact-button"
+              onClick={() => {
+                setPlanOpened(true);
+                setRequestedSection("weekly-plan");
+                window.requestAnimationFrame(() =>
+                  document
+                    .querySelector<HTMLButtonElement>(
+                      "#settings-section-weekly-plan .weekday-presets button",
+                    )
+                    ?.focus({ preventScroll: true }),
+                );
+              }}
+            >
+              {text(language, "계획 펼치기", "Show plan")}
+            </button>
+          </section>
+        ) : (
+          <section id="settings-section-weekly-plan">
+            <div className="weekly-plan-heading">
+              <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
+              <strong>{text(language, "합계", "Total")} 100.0%</strong>
+              <p className="section-help">
                 {text(
                   language,
-                  "막대는 자동으로 움직이지 않습니다",
-                  "Bars do not move automatically",
+                  "요일별 상대 강도를 정하면 실제 배분을 100%로 계산합니다.",
+                  "Set a relative intensity for each day; allocation is normalized to 100%.",
                 )}
-              </span>
+              </p>
             </div>
+
             <div
-              className="weekday-equalizer"
+              className="weekday-distribution"
+              role="img"
+              aria-label={`${text(language, "요일별 계산 배분", "Calculated daily allocation")}, ${fullDayLabels
+                .map(
+                  (label, index) =>
+                    `${label} ${weekdayAllocations[index].toFixed(1)}%`,
+                )
+                .join(", ")}`}
+            >
+              {weekdayAllocations.map((allocation, index) => (
+                <span
+                  key={fullDayLabels[index]}
+                  style={{ width: `${allocation}%` }}
+                />
+              ))}
+            </div>
+
+            <div
+              className="weekday-presets"
+              role="group"
               aria-label={text(
                 language,
-                "요일별 상대 사용 강도",
-                "Relative daily usage intensity",
+                "빠른 강도 선택",
+                "Quick intensity presets",
               )}
             >
-              {dayLabels.map((label, index) => {
-                const inputId = `weekday-weight-${index}`;
-                const weight = paceSettings.weekdayWeights[index];
-                const allocation = weekdayAllocations[index];
-                return (
-                  <div className="weekday-weight" key={inputId}>
-                    <span className="weekday-weight-level">
-                      {weekdayWeightLabel(language, weight)}
-                    </span>
-                    <div className="weekday-weight-control">
-                      <span
-                        className="weekday-weight-guides"
-                        aria-hidden="true"
-                      >
-                        {Array.from({ length: 11 }, (_, guideIndex) => (
-                          <i key={guideIndex} />
-                        ))}
-                      </span>
-                      <input
-                        id={inputId}
-                        type="range"
-                        min="0"
-                        max="10"
-                        step="1"
-                        aria-label={text(
-                          language,
-                          `${fullDayLabels[index]} 상대 사용 강도`,
-                          `${fullDayLabels[index]} relative usage intensity`,
-                        )}
-                        aria-valuetext={text(
-                          language,
-                          `${weekdayWeightLabel(language, weight)}, 실제 배분 ${allocation.toFixed(1)}%`,
-                          `${weekdayWeightLabel(language, weight)}, actual allocation ${allocation.toFixed(1)}%`,
-                        )}
-                        disabled={formBusy}
-                        value={weight}
-                        style={
-                          {
-                            "--range-progress": `${weight * 10}%`,
-                          } as CSSProperties
-                        }
-                        onChange={(event) =>
-                          setWeekdayWeight(index, Number(event.target.value))
-                        }
-                      />
-                    </div>
-                    <label htmlFor={inputId}>{label}</label>
-                    <output htmlFor={inputId}>{allocation.toFixed(1)}%</output>
-                  </div>
-                );
-              })}
+              {(
+                [
+                  ["even", text(language, "균등 배분", "Even")],
+                  ["weekday", text(language, "평일 중심", "Weekday focused")],
+                  ["weekdayOnly", text(language, "평일 전용", "Weekdays only")],
+                  ["weekend", text(language, "주말 중심", "Weekend focused")],
+                ] as const
+              ).map(([preset, label]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  aria-pressed={activeWeightPreset === preset}
+                  disabled={formBusy}
+                  onClick={() => applyWeightPreset(preset, label)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <p className="weekday-weight-status" role="status">
-              {weightMessage}
-            </p>
-          </div>
 
-          <p className="weekday-boundary-help">
-            {text(
-              language,
-              "요일별 비율은 모든 서비스에 공통으로 적용됩니다. 하루는 각 주간 한도의 초기화 시각부터 24시간입니다.",
-              "Daily shares apply to all services. Each 24-hour day starts at the reset time of its weekly limit.",
-            )}
-            {Array.from(
-              new Set(
-                weeklyResets.map(
-                  ([provider, at]) =>
-                    `${providerDisplayName(provider)} · ${formatClockHour(at, language)}`,
+            <div className="weekday-editor">
+              <div className="weekday-editor-heading">
+                <h3>
+                  {text(language, "요일별 사용 강도", "Daily usage intensity")}
+                </h3>
+                <span>
+                  {text(
+                    language,
+                    "막대는 자동으로 움직이지 않습니다",
+                    "Bars do not move automatically",
+                  )}
+                </span>
+              </div>
+              <div
+                className="weekday-equalizer"
+                aria-label={text(
+                  language,
+                  "요일별 상대 사용 강도",
+                  "Relative daily usage intensity",
+                )}
+              >
+                {dayLabels.map((label, index) => {
+                  const inputId = `weekday-weight-${index}`;
+                  const weight = paceSettings.weekdayWeights[index];
+                  const allocation = weekdayAllocations[index];
+                  return (
+                    <div className="weekday-weight" key={inputId}>
+                      <span className="weekday-weight-level">
+                        {weekdayWeightLabel(language, weight)}
+                      </span>
+                      <div className="weekday-weight-control">
+                        <span
+                          className="weekday-weight-guides"
+                          aria-hidden="true"
+                        >
+                          {Array.from({ length: 11 }, (_, guideIndex) => (
+                            <i key={guideIndex} />
+                          ))}
+                        </span>
+                        <input
+                          id={inputId}
+                          type="range"
+                          min="0"
+                          max="10"
+                          step="1"
+                          aria-label={text(
+                            language,
+                            `${fullDayLabels[index]} 상대 사용 강도`,
+                            `${fullDayLabels[index]} relative usage intensity`,
+                          )}
+                          aria-valuetext={text(
+                            language,
+                            `${weekdayWeightLabel(language, weight)}, 실제 배분 ${allocation.toFixed(1)}%`,
+                            `${weekdayWeightLabel(language, weight)}, actual allocation ${allocation.toFixed(1)}%`,
+                          )}
+                          disabled={formBusy}
+                          value={weight}
+                          style={
+                            {
+                              "--range-progress": `${weight * 10}%`,
+                            } as CSSProperties
+                          }
+                          onChange={(event) =>
+                            setWeekdayWeight(index, Number(event.target.value))
+                          }
+                        />
+                      </div>
+                      <label htmlFor={inputId}>{label}</label>
+                      <output htmlFor={inputId}>
+                        {allocation.toFixed(1)}%
+                      </output>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="weekday-weight-status" role="status">
+                {weightMessage}
+              </p>
+            </div>
+
+            <p className="weekday-boundary-help">
+              {text(
+                language,
+                "요일별 비율은 모든 서비스에 공통으로 적용됩니다. 하루는 각 주간 한도의 초기화 시각부터 24시간입니다.",
+                "Daily shares apply to all services. Each 24-hour day starts at the reset time of its weekly limit.",
+              )}
+              {Array.from(
+                new Set(
+                  weeklyResets.map(
+                    ([provider, at]) =>
+                      `${providerDisplayName(provider)} · ${formatClockHour(at, language)}`,
+                  ),
                 ),
-              ),
-            ).map((line) => (
-              <span key={line}>
-                <br />
-                {line}
-              </span>
-            ))}
-          </p>
-        </section>
-
+              ).map((line) => (
+                <span key={line}>
+                  <br />
+                  {line}
+                </span>
+              ))}
+            </p>
+          </section>
+        )}
         <section>
           <div className="opacity-heading">
             <h2>{text(language, "오버레이 투명도", "Overlay opacity")}</h2>

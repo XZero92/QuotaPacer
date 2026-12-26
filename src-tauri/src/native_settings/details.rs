@@ -27,7 +27,7 @@ pub fn provider_badge(
         if let Some(profile) = model
             .profiles
             .iter()
-            .find(|p| p.status == StatusLineStatus::Connected)
+            .find(|p| p.status == StatusLineStatus::Connected && p.ipc_issue.is_none())
         {
             if profile.last_received_at.is_some() {
                 (text("세션 연동 중", "Session linked"), SAFE)

@@ -856,6 +856,58 @@ describe("설정 창", () => {
     expect(englishCombobox).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("탐지된 CLI가 없으면 선택한 실행 파일 검증 후 서비스만 초안에서 켠다", async () => {
+    const settings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((p) => ({
+        ...p,
+        enabled: false,
+        executablePath: null,
+      })),
+    };
+    const discovery = defaultDiscovery.map((p) => ({
+      ...p,
+      detected: false,
+      compatible: false,
+      detectedPath: null,
+      version: null,
+    }));
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session")
+        return Promise.resolve({
+          sessionId: 1,
+          settings,
+          providerDiscovery: discovery,
+        });
+      if (command === "inspect_provider_cli")
+        return Promise.resolve({ version: "2.0" });
+      return Promise.resolve();
+    });
+    await renderLoadedSettings();
+    expect(screen.getByText(/CLI를 찾지 못했습니다/)).toBeInTheDocument();
+    const choose = screen.getByRole("button", {
+      name: "Codex 실행 파일 선택 후 켜기",
+    });
+    mocks.open.mockResolvedValueOnce(null);
+    fireEvent.click(choose);
+    expect(screen.getByLabelText("Codex 사용")).not.toBeChecked();
+    mocks.open.mockResolvedValueOnce("C:/local/codex.exe");
+    fireEvent.click(choose);
+    expect(await screen.findByText("C:/local/codex.exe")).toBeInTheDocument();
+    expect(screen.getByText("저장 전")).toBeInTheDocument();
+    expect(screen.getByLabelText("Codex 사용")).toBeChecked();
+    expect(screen.getByLabelText("Claude Code 사용")).not.toBeChecked();
+    expect(
+      mocks.invoke.mock.calls.some(
+        ([command]) => command === "save_editable_settings",
+      ),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "계획 펼치기" }));
+    expect(
+      screen.getByRole("button", { name: "평일 전용" }),
+    ).toBeInTheDocument();
+  });
+
   it("서비스 연결 섹션은 QuotaPacer 브랜드와 등록된 서비스만 표시하고 발견됨·켜기 힌트를 자동 활성화하지 않는다", async () => {
     const discoveryWithAgyDetected: ProviderDiscoveryInfo[] = [
       defaultDiscovery[0],
@@ -1375,6 +1427,8 @@ describe("설정 창", () => {
       within(claudeCard).getByText("마지막 수신: 수신 기록 없음"),
     ).toBeInTheDocument();
 
+    expect(within(claudeCard).getByText(/첫 수신 대기/)).toBeInTheDocument();
+    expect(within(claudeCard).getByText(/확인 즉시 적용/)).toBeInTheDocument();
     mocks.listeners.get("statusline://updated")?.({
       payload: [updatedProfile],
     });
@@ -1389,6 +1443,9 @@ describe("설정 창", () => {
     expect(
       await within(claudeCard).findByText(`마지막 수신: ${expectedTimestamp}`),
     ).toBeInTheDocument();
+    expect(
+      within(claudeCard).queryByText(/첫 수신 대기/),
+    ).not.toBeInTheDocument();
     expect(
       within(claudeCard).queryByText("마지막 수신: 수신 기록 없음"),
     ).not.toBeInTheDocument();

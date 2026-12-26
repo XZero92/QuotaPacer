@@ -44,6 +44,7 @@ pub enum ProviderCommand {
 pub enum ProviderUpdateKind {
     Connecting,
     ConsentRequired,
+    WaitingForSession,
     Snapshot {
         windows: Vec<UsageWindow>,
         fallback_active: bool,

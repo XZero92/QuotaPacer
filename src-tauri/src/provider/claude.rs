@@ -272,7 +272,23 @@ impl ProviderAdapter for ClaudeAdapter {
         // NEVER invoke `claude auth status`, and NEVER call the OAuth API. Only listen for live
         // statusLine IPC messages (statusLine-only privacy mode).
         if !ctx.oauth_consent {
-            if !ctx.emit(ProviderUpdateKind::ConsentRequired) {
+            // Check the active profile only. A linked default profile cannot
+            // supply usage for a different CLAUDE_CONFIG_DIR.
+            let session_status = |expected: &str| {
+                let linked = self.statusline.as_ref().is_some_and(|manager| {
+                    manager.list_profiles().iter().any(|profile| {
+                        profile.status == crate::statusline::StatusLineStatus::Connected
+                            && profile.ipc_issue.is_none()
+                            && normalize_config_dir(&profile.config_dir) == expected
+                    })
+                });
+                if linked {
+                    ProviderUpdateKind::WaitingForSession
+                } else {
+                    ProviderUpdateKind::ConsentRequired
+                }
+            };
+            if !ctx.emit(session_status(&merge_state.expected_config_dir)) {
                 return;
             }
             loop {
@@ -287,6 +303,11 @@ impl ProviderAdapter for ClaudeAdapter {
                 }
                 match ctx.commands.recv_timeout(Duration::from_millis(100)) {
                     Ok(ProviderCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(ProviderCommand::Refresh) if merge_state.last_live_at.is_none() => {
+                        if !ctx.emit(session_status(&merge_state.expected_config_dir)) {
+                            return;
+                        }
+                    }
                     Ok(ProviderCommand::Refresh) | Err(RecvTimeoutError::Timeout) => {}
                 }
             }
@@ -1999,7 +2020,7 @@ process.exit(1);
         let dir = unique_test_dir("statusline-only");
         let endpoint = unique_test_ipc_endpoint("statusline-only");
         let (reader, reads) = CountingCredentialReader::new(Some("sk-ant-oat01-NEVER-READ"));
-        let adapter = ClaudeAdapter::with_test_config(
+        let mut adapter = ClaudeAdapter::with_test_config(
             dir.clone(),
             "http://127.0.0.1:1/unreachable".to_string(),
             Duration::from_secs(1),
@@ -2007,6 +2028,24 @@ process.exit(1);
             Some(endpoint.clone()),
             Some(dir.to_string_lossy().into_owned()),
         );
+        let path = dir.join("settings.json");
+        let source = dir.join("test-bridge");
+        fs::write(&source, b"test-bridge").unwrap();
+        let manager = StatusLineManager::for_test(
+            dir.join("app"),
+            dir.join("stable").join(if cfg!(windows) {
+                "quotapacer-bridge.exe"
+            } else {
+                "quotapacer-bridge"
+            }),
+            source,
+            crate::statusline::managed::ManagedSettingsLocations {
+                file_path: dir.join("managed.json"),
+                drop_in_dir: dir.join("managed.d"),
+            },
+            vec![path.clone()],
+        );
+        adapter.statusline = Some(manager.clone());
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel::<ProviderUpdate>();
         let ctx = ProviderRunContext::new(
@@ -2021,6 +2060,27 @@ process.exit(1);
 
         let first = update_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(first.kind, ProviderUpdateKind::ConsentRequired));
+
+        assert_eq!(
+            manager.connect_profile(&path).unwrap().status,
+            crate::statusline::StatusLineStatus::Connected
+        );
+        cmd_tx.send(ProviderCommand::Refresh).unwrap();
+        let linked = update_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(linked.kind, ProviderUpdateKind::WaitingForSession));
+        manager.disconnect_profile(&path).unwrap();
+        cmd_tx.send(ProviderCommand::Refresh).unwrap();
+        let unlinked = update_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(unlinked.kind, ProviderUpdateKind::ConsentRequired));
+        assert_eq!(
+            manager.connect_profile(&path).unwrap().status,
+            crate::statusline::StatusLineStatus::Connected
+        );
+        cmd_tx.send(ProviderCommand::Refresh).unwrap();
+        assert!(matches!(
+            update_rx.recv_timeout(Duration::from_secs(2)).unwrap().kind,
+            ProviderUpdateKind::WaitingForSession
+        ));
 
         let live_msg = BridgeStatusLineMessage {
             schema_version: 1,

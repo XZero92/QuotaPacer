@@ -145,6 +145,10 @@ impl UsageAggregator {
                 slot.state.issue_code = None;
                 slot.state.error_message = None;
             }
+            ProviderUpdateKind::WaitingForSession => {
+                slot.state = ProviderUsageState::consent_required(update.provider);
+                slot.state.issue_code = Some(UsageIssueCode::WaitingForSession);
+            }
             ProviderUpdateKind::ConsentRequired => {
                 slot.state = ProviderUsageState::consent_required(update.provider);
             }
@@ -209,6 +213,7 @@ pub struct UsageService {
 }
 
 enum ServiceCommand {
+    StatusLineChanged,
     Refresh,
     ConfigChanged(ProviderId),
     DisplayProvidersChanged(Vec<ProviderId>),
@@ -295,6 +300,12 @@ impl UsageService {
                     layout,
                 }
             })
+    }
+
+    pub fn statusline_changed(&self) {
+        let _ = self
+            .events
+            .send(AggregatorEvent::Command(ServiceCommand::StatusLineChanged));
     }
 
     pub fn refresh(&self) {
@@ -500,6 +511,16 @@ impl AggregatorRuntime {
 
         while let Ok(event) = receiver.recv() {
             match event {
+                AggregatorEvent::Command(ServiceCommand::StatusLineChanged) => {
+                    let id = ProviderId::ClaudeCode;
+                    if self.core.aggregator.slots.get(&id).is_some_and(|slot| {
+                        slot.state.connection == ConnectionState::ConsentRequired
+                    }) {
+                        if let Some(worker) = self.core.workers.get(&id) {
+                            let _ = worker.send(ProviderCommand::Refresh);
+                        }
+                    }
+                }
                 AggregatorEvent::Command(ServiceCommand::Refresh) => {
                     self.core.handle_refresh();
                 }
@@ -704,6 +725,34 @@ mod tests {
                 warning: None,
             },
         }
+    }
+
+    #[test]
+    fn linked_session_waits_with_settings_access_until_usage_arrives() {
+        let provider = ProviderId::ClaudeCode;
+        let mut aggregator = UsageAggregator::new(vec![(provider, true)], vec![provider]);
+        let generation = aggregator.activate_consent_required(provider);
+        let view = aggregator
+            .apply_update(ProviderUpdate {
+                provider,
+                config_generation: generation,
+                revision: 1,
+                kind: ProviderUpdateKind::WaitingForSession,
+            })
+            .unwrap();
+        let state = view.provider(provider).unwrap();
+        assert_eq!(state.connection, ConnectionState::ConsentRequired);
+        assert_eq!(state.issue_code, Some(UsageIssueCode::WaitingForSession));
+        let model = crate::overlay_model::build_middle_overlay(
+            &view,
+            &Default::default(),
+            &HashMap::new(),
+            crate::overlay_model::ClockContext::fixed(0, 0),
+            crate::settings::Language::Ko,
+        );
+        let lane = model.single.unwrap();
+        assert_eq!(lane.status_title.as_deref(), Some("첫 세션 수신 대기"));
+        assert!(lane.action.is_some());
     }
 
     #[test]

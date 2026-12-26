@@ -134,6 +134,59 @@ fn enable_all_providers(language: Language) -> Model {
 }
 
 #[test]
+fn setup_requires_a_completed_empty_scan_and_a_valid_choice() {
+    let mut m = model(Language::Ko);
+    for probe in &mut m.discovery {
+        probe.detected = false;
+        probe.detected_path = None;
+        probe.compatible = false;
+        probe.connection = ConnectionState::Disabled;
+    }
+    m.discovery[0].initial_scan_completed = false;
+    assert!(!m.needs_setup());
+    m.discovery[0].initial_scan_completed = true;
+    let frame = Frame::build(&mut m);
+    assert!(frame.body_rect(&Target::ExpandPlan).is_some());
+    assert!(frame.body_rect(&Target::Preset(0)).is_none());
+    let id = ProviderId::Codex;
+    let target = Target::Choose(id);
+    assert!(frame.body_rect(&target).is_some());
+    click(&mut m, target.clone());
+    m.finish_inspection(id, Some(Err("invalid".into())));
+    assert!(!m.dirty());
+    click(&mut m, target);
+    m.finish_inspection(
+        id,
+        Some(Ok((
+            PathBuf::from("test-cli"),
+            CliInfo {
+                path: "test-cli".into(),
+                version: "1".into(),
+                meets_recommended_version: true,
+                app_server_supported: true,
+            },
+        ))),
+    );
+    assert!(m.draft.providers[0].enabled);
+    assert!(!m.saved_provider(id).unwrap().enabled);
+    assert!(tree_has_text(&Frame::build(&mut m), &m, "저장 전"));
+    click(&mut m, Target::ExpandPlan);
+    assert!(Frame::build(&mut m).body_rect(&Target::Preset(0)).is_some());
+}
+
+#[test]
+fn session_waiting_copy_disappears_after_first_report() {
+    let mut m = enable_all_providers(Language::Ko);
+    m.profiles = vec![profile(StatusLineStatus::Connected)];
+    m.section = Some(Section::Claude);
+    let frame = Frame::build(&mut m);
+    assert!(tree_has_text(&frame, &m, "첫 수신 대기"));
+    assert!(tree_has_text(&frame, &m, "확인 즉시 적용"));
+    m.profiles[0].last_received_at = Some(1_764_385_200);
+    assert!(!tree_has_text(&Frame::build(&mut m), &m, "첫 수신 대기"));
+}
+
+#[test]
 fn cli_picker_validates_before_replacing_and_reset_is_a_draft() {
     let mut model = enable_all_providers(Language::En);
     let target = Target::Choose(ProviderId::Codex);
