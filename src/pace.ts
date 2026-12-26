@@ -8,7 +8,7 @@ import type {
   ProviderUsageState,
   UsageWindow,
 } from "./types";
-import { isLunaReserve, usageTone, percentText, isExhausted } from "./usage";
+import { isLunaReserve, percentText, isExhausted } from "./usage";
 
 /* ------------------------------------------------------------------ */
 /* Duration and time formatting                                        */
@@ -231,6 +231,39 @@ export function paceDisplayStatus(
 export type PlanColorStage =
   "reserve" | "near" | "borrow1" | "borrow2" | "borrow3";
 
+export const PLAN_GRACE_PERCENT_POINTS = 1;
+
+export function planPoints(value: number, language: Language) {
+  const amount = Math.round(value * 10) / 10;
+  return text(language, `${amount}%p`, `${amount} pp`);
+}
+
+function overPlan(pace: PaceWindowView | undefined) {
+  const delta = pace?.planDeltaPercentPoints;
+  return delta != null && delta > PLAN_GRACE_PERCENT_POINTS ? delta : null;
+}
+
+export function paceTone(
+  window: UsageWindow,
+  pace: PaceWindowView | undefined,
+): PaceGaugeModel["tone"] {
+  if (window.freshness === "stale") return "muted";
+  if (isExhausted(window)) return "danger";
+  if (isLunaReserve(window)) return "normal";
+  if (window.freshness === "sessionReported") return "muted";
+  if (hasConfirmedEarlyExhaustion(pace, window.resetsAt)) return "danger";
+  if (
+    !isShortWindow(window) &&
+    (paceDisplayStatus(pace, window.resetsAt) === "earlyRisk" ||
+      overPlan(pace) !== null)
+  )
+    return "warning";
+  return pace?.forecastConfidence === "confirmed" &&
+    pace.projectedEndPercent != null
+    ? "normal"
+    : "muted";
+}
+
 export type HatchTone = "provisional" | "confirmed" | "risk";
 
 export interface PaceGaugeModel {
@@ -240,7 +273,7 @@ export interface PaceGaugeModel {
   safe: number;
   /** Hatched projected-consumption span `[safe .. remaining]`. */
   hatch: { from: number; to: number; tone: HatchTone } | null;
-  /** Confirmed or early exhaustion before reset: whole remainder is at risk. */
+  /** Confirmed exhaustion before reset: whole remainder is at risk. */
   risk: boolean;
   /** Plan marker position on the remaining axis (≥24h windows only). */
   plannedRemaining: number | null;
@@ -248,7 +281,7 @@ export interface PaceGaugeModel {
   borrow: { from: number; to: number; stage: PlanColorStage } | null;
   /** Session-reported values render as an outlined bar without forecasts. */
   hollow: boolean;
-  tone: "normal" | "warning" | "danger";
+  tone: "normal" | "warning" | "danger" | "muted";
 }
 
 export function paceGaugeModel(
@@ -262,7 +295,7 @@ export function paceGaugeModel(
       ? null
       : clampPercent(window.remainingPercent);
   const hollow = window.freshness === "sessionReported";
-  const tone = usageTone(window.remainingPercent);
+  const tone = paceTone(window, pace);
   const showPlan = options.showPlan ?? true;
   const planned =
     showPlan && !isShortWindow(window) && !isLunaReserve(window)
@@ -285,12 +318,20 @@ export function paceGaugeModel(
   const confidence = pace?.forecastConfidence ?? "unavailable";
   const forecasting =
     !hollow && (confidence === "provisional" || confidence === "confirmed");
-  const risk = forecasting && hasEarlyExhaustion(pace, window.resetsAt);
+  const risk =
+    forecasting && hasConfirmedEarlyExhaustion(pace, window.resetsAt);
+  const early =
+    forecasting &&
+    !isShortWindow(window) &&
+    paceDisplayStatus(pace, window.resetsAt) === "earlyRisk";
   let safe = remaining;
   let hatch: PaceGaugeModel["hatch"] = null;
-  if (risk) {
+  if (risk || early) {
     safe = 0;
-    hatch = remaining > 0 ? { from: 0, to: remaining, tone: "risk" } : null;
+    hatch =
+      remaining > 0
+        ? { from: 0, to: remaining, tone: early ? "provisional" : "risk" }
+        : null;
   } else if (
     forecasting &&
     pace?.projectedRemainingAtReset !== null &&
@@ -329,7 +370,7 @@ export function paceGaugeModel(
     plannedRemaining: planned,
     borrow,
     hollow,
-    tone: risk ? "danger" : tone,
+    tone,
   };
 }
 
@@ -360,8 +401,8 @@ export function planColorStage(
   plannedPercent: number,
   breakdown: PacePlanBreakdownView | null | undefined,
 ): PlanColorStage {
-  if (delta < -1) return "reserve";
-  if (delta <= 1) return "near";
+  if (delta < -PLAN_GRACE_PERCENT_POINTS) return "reserve";
+  if (delta <= PLAN_GRACE_PERCENT_POINTS) return "near";
   if (!breakdown) return "borrow1";
   let remaining = delta;
   let borrowedSegments = 0;
@@ -379,7 +420,7 @@ export function planColorStage(
 export function planColorStageLabel(stage: PlanColorStage, language: Language) {
   switch (stage) {
     case "reserve":
-      return text(language, "계획상 여유", "Ahead of plan");
+      return text(language, "계획상 여유", "Under plan");
     case "near":
       return text(language, "계획 범위", "On plan");
     case "borrow1":
@@ -435,13 +476,13 @@ export function allocationOverrunPieces(
 
 export function formatPlanDifference(delta: number, language: Language) {
   const rounded = Math.round(Math.abs(delta));
-  if (delta > 1)
+  if (delta > PLAN_GRACE_PERCENT_POINTS)
     return text(
       language,
       `계획보다 ${rounded}%p 많이 씀`,
       `${rounded} pp over plan`,
     );
-  if (delta < -1)
+  if (delta < -PLAN_GRACE_PERCENT_POINTS)
     return text(
       language,
       `계획보다 ${rounded}%p 여유`,
@@ -566,7 +607,7 @@ export function shortWindowVerdict(
 
 /**
  * Primary action phrase for windows of a day or longer:
- * `21시까지 9%` (headroom in the current segment), `3%p 당겨씀` (borrowed from
+ * `21시까지 9%p 여유` (headroom in the current segment), `3%p 당겨씀` (borrowed from
  * later segments), or the exhaustion time when a confirmed early run-out is forecast.
  */
 export function longWindowAction(
@@ -602,38 +643,52 @@ export function longWindowAction(
       alert: true,
     };
   }
-  const segmentRemaining = pace?.currentSegmentRemainingPercent;
-  const segmentEndsAt = pace?.currentSegmentEndsAt;
-  if (
-    segmentRemaining !== null &&
-    segmentRemaining !== undefined &&
-    Number.isFinite(segmentRemaining) &&
-    segmentEndsAt !== null &&
-    segmentEndsAt !== undefined
-  ) {
-    const earlyRisk = paceDisplayStatus(pace, window.resetsAt) === "earlyRisk";
-    if (segmentRemaining > -0.5) {
-      const amount = Math.max(0, Math.round(segmentRemaining));
-      const clock = formatClockHour(segmentEndsAt, language);
-      return {
-        text: text(
-          language,
-          `${clock}까지 ${amount}%`,
-          `${amount}% till ${clock}`,
-        ),
-        tone: earlyRisk ? "warn" : "ok",
-        alert: false,
-      };
-    }
-    const borrowed = Math.round(Math.abs(segmentRemaining));
+  const status = paceDisplayStatus(pace, window.resetsAt);
+  const delta = overPlan(pace);
+  const amount = delta === null ? null : planPoints(delta, language);
+  const detail = amount
+    ? text(language, `현재 계획 +${amount}`, `+${amount} vs plan now`)
+    : undefined;
+  if (status === "earlyRisk")
     return {
-      text: text(language, `${borrowed}%p 당겨씀`, `${borrowed} pp borrowed`),
+      text: text(
+        language,
+        "초기 추정 · 조기 소진 가능",
+        "May run out early (estimate)",
+      ),
       tone: "warn",
-      alert: earlyRisk,
-      glyph: earlyRisk ? "alert" : "borrow",
+      alert: false,
+      detail,
+    };
+  const left = pace?.currentSegmentRemainingPercent;
+  const end = pace?.currentSegmentEndsAt;
+  if (left != null && Number.isFinite(left) && end != null) {
+    const points = planPoints(Math.abs(left), language);
+    if (left < 0)
+      return {
+        text: text(language, `${points} 당겨씀`, `${points} borrowed`),
+        tone: "warn",
+        alert: false,
+        detail,
+        glyph: "borrow",
+      };
+    const clock = formatClockHour(end, language);
+    return {
+      text: text(
+        language,
+        `${clock}까지 ${points} 여유`,
+        `${points} left till ${clock}`,
+      ),
+      tone: detail
+        ? "warn"
+        : paceTone(window, pace) === "normal" && status === "safe"
+          ? "ok"
+          : "muted",
+      alert: false,
+      detail,
     };
   }
-  const status = paceDisplayStatus(pace, window.resetsAt);
+  if (detail) return { text: detail, tone: "warn", alert: false };
   switch (status) {
     case "collecting":
       return {
@@ -641,24 +696,21 @@ export function longWindowAction(
         tone: "muted",
         alert: false,
       };
-    case "earlyRisk":
-      return {
-        text: text(language, "조기 소진 가능", "May run out early"),
-        tone: "warn",
-        alert: false,
-      };
     case "planExceeded":
       return {
         text: text(language, "계획 초과", "Over plan"),
         tone: "warn",
-        alert: true,
-      };
-    case "safe":
-      return {
-        text: text(language, "충분", "Enough"),
-        tone: "ok",
         alert: false,
       };
+    case "safe":
+      return paceTone(window, pace) === "normal"
+        ? { text: text(language, "충분", "Enough"), tone: "ok", alert: false }
+        : {
+            text: text(language, "초기 추정", "Early estimate"),
+            tone: "muted",
+            alert: false,
+            glyph: "none",
+          };
     default:
       return {
         text: text(language, "예측 준비 중", "Preparing forecast"),

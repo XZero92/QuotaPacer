@@ -562,7 +562,9 @@ describe("QuotaPacer 오버레이", () => {
         (node) => node.textContent,
       ),
     ).toEqual(["Codex", "Claude Code", "Antigravity"]);
-    expect(screen.getAllByText("21시까지 13%").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("21시까지 12.5%p 여유").length).toBeGreaterThan(
+      0,
+    );
     // The run-out time stays in the verdict; how early moves to the right aside.
     expect(screen.getByText("금 11:00 소진")).toBeInTheDocument();
     const early = screen.getByText("1일 10시간 일찍");
@@ -597,7 +599,7 @@ describe("QuotaPacer 오버레이", () => {
     };
     mockStartup({ size: "large", pace: borrowedPace });
     const { container } = render(<App />);
-    expect(await screen.findByText("3%p 당겨씀")).toBeInTheDocument();
+    expect(await screen.findByText("3.4%p 당겨씀")).toBeInTheDocument();
     const borrow = container.querySelector(".gauge-borrow") as HTMLElement;
     expect(borrow).toHaveClass("stage-borrow1");
     expect(borrow).toHaveStyle({ left: "74%", width: "6%" });
@@ -1024,7 +1026,7 @@ describe("QuotaPacer 오버레이", () => {
   it("선형 게이지의 I자 계획 눈금은 위치 변수만 덮어쓰고 --plan 색 토큰은 건드리지 않는다", async () => {
     mockStartup({ size: "large", usage: mainView(), pace: MAIN_PACE });
     const { container } = render(<App />);
-    await screen.findAllByText("21시까지 13%");
+    await screen.findAllByText("21시까지 12.5%p 여유");
     const ticks = container.querySelectorAll<HTMLElement>(".gauge-plan");
     expect(ticks.length).toBeGreaterThan(0);
     for (const tick of ticks) {
@@ -1037,12 +1039,14 @@ describe("QuotaPacer 오버레이", () => {
   it("언어 변경 이벤트로 Large 보드 문구를 영어로 전환한다", async () => {
     mockStartup({ size: "large", usage: mainView(), pace: MAIN_PACE });
     render(<App />);
-    await screen.findAllByText("21시까지 13%");
+    await screen.findAllByText("21시까지 12.5%p 여유");
     emit("ui://language-changed", "en");
     expect(
       await screen.findByRole("region", { name: "QuotaPacer pace board" }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("13% till 9 PM").length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText("12.5 pp left till 9 PM").length,
+    ).toBeGreaterThan(0);
     expect(
       screen.getByText("Claude & GPT models · unused"),
     ).toBeInTheDocument();

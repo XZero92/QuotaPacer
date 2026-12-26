@@ -29,7 +29,6 @@ import {
   staleAgeLabel,
   staleLabel,
   staleReasonLabel,
-  usageTone,
 } from "./usage";
 
 function window(overrides: Partial<UsageWindow>): UsageWindow {
@@ -404,14 +403,6 @@ describe("사용량 표시 규칙", () => {
     expect(formatCompactWindowDuration(45)).toBe("45분");
     expect(formatCompactWindowDuration(300, "en")).toBe("5h");
     expect(formatCompactWindowDuration(45, "en")).toBe("45m");
-  });
-
-  it("색상 임계치를 경계값까지 적용한다", () => {
-    expect(usageTone(51)).toBe("normal");
-    expect(usageTone(50)).toBe("warning");
-    expect(usageTone(20)).toBe("warning");
-    expect(usageTone(19)).toBe("danger");
-    expect(usageTone(null)).toBe("normal");
   });
 
   it("stale 경과 시간의 전체 라벨과 축약 라벨을 같은 기준으로 만든다", () => {

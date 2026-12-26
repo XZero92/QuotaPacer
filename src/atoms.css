@@ -26,6 +26,7 @@
   flex: 0 0 auto;
 }
 
+.tone-text-muted,
 .tone-text-normal {
   color: var(--text-1);
 }
@@ -200,6 +201,10 @@
 
 .pace-gauge.gauge-large {
   --gauge-h: 12px;
+}
+
+.pace-gauge.tone-muted {
+  --gauge-fill: var(--text-3);
 }
 
 .pace-gauge.tone-warning {

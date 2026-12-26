@@ -29,7 +29,15 @@ const SHORT_CONFIRMED_MIN_SECONDS: i64 = 10 * 60;
 const SHORT_CONFIRMED_MAX_SECONDS: i64 = 30 * 60;
 const SHORT_MIN_USED_DELTA_PERCENT: f64 = 2.0;
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
-const PLAN_GRACE_PERCENT_POINTS: f64 = 1.0;
+pub(crate) const PLAN_GRACE_PERCENT_POINTS: f64 = 1.0;
+
+pub(crate) fn plan_points(value: f64, language: Language) -> String {
+    let amount = (value * 10.0).round() / 10.0;
+    match language {
+        Language::Ko => format!("{amount}%p"),
+        Language::En => format!("{amount} pp"),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(Deserialize))]
@@ -306,13 +314,16 @@ impl PaceService {
         crate::notify_native_pace_changed(&self.app);
         let _ = self.app.emit("pace://state-changed", view);
         for notification in notifications {
-            let _ = self
+            if let Err(error) = self
                 .app
                 .notification()
                 .builder()
                 .title(notification.title)
                 .body(notification.body)
-                .show();
+                .show()
+            {
+                eprintln!("[QuotaPacer] Notification request failed: {error}");
+            }
         }
     }
 
@@ -1143,9 +1154,10 @@ fn advance_alerts_with_language(
         let mut parts = Vec::new();
         if notify_plan {
             if let Some(delta) = pace.plan_delta_percent_points {
+                let amount = plan_points(delta, language);
                 parts.push(match language {
-                    Language::Ko => format!("현재 계획보다 {:.0}%p 초과", delta.max(0.0)),
-                    Language::En => format!("{:.0} pp ahead of the current plan", delta.max(0.0)),
+                    Language::Ko => format!("현재 계획보다 {amount} 빠름"),
+                    Language::En => format!("{amount} ahead of the current plan"),
                 });
             }
             alert.plan_notified = true;
@@ -2389,6 +2401,43 @@ mod tests {
             planned_used_percent(&one_day, DAY_SECONDS / 2, &PaceSettings::default(), None)
                 .unwrap();
         assert_eq!(planned, 50.0);
+    }
+
+    #[test]
+    fn weekly_plan_warning_matches_the_notification_threshold_and_precision() {
+        use crate::overlay_model::{long_window_action, ClockContext, VerdictTone};
+        let now = DAY_SECONDS / 2;
+        let mut usage = usage(weekly_window(8, 7 * DAY_SECONDS), now);
+        let mut view = calculate_state(&usage, &PaceSettings::default(), &[]);
+        let mut runtime = PaceRuntime::default();
+        let clock = ClockContext::fixed(now * 1000, 0);
+        let window = &usage.providers[0].windows[0];
+        let p = &mut view.windows[0];
+        p.forecast_confidence = ForecastConfidence::Confirmed;
+        p.projected_exhaustion_at = None;
+        p.projected_end_percent = Some(34.4);
+        p.status = PaceStatus::Safe;
+        p.plan_delta_percent_points = Some(1.0);
+        p.current_segment_remaining_percent = Some(5.9);
+        assert!(long_window_action(window, Some(p), clock, Language::Ko)
+            .detail
+            .is_none());
+        assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
+        view.windows[0].plan_delta_percent_points = Some(1.25);
+        view.windows[0].status = PaceStatus::PlanExceeded;
+        let action = long_window_action(window, Some(&view.windows[0]), clock, Language::Ko);
+        assert_eq!(action.tone, VerdictTone::Warn);
+        assert_eq!(action.detail.as_deref(), Some("현재 계획 +1.3%p"));
+        assert!(action.text.contains("5.9%p 여유"));
+        set_observed_at(&mut usage, now + 60);
+        assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
+        set_observed_at(&mut usage, now + 119);
+        assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
+        set_observed_at(&mut usage, now + 120);
+        let alerts = advance_alerts(&mut runtime, &usage, &view, true);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].body, "현재 계획보다 1.3%p 빠름");
+        assert!(advance_alerts(&mut runtime, &usage, &view, true).is_empty());
     }
 
     #[test]

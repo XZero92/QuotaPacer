@@ -22,6 +22,7 @@ import {
   longWindowAction,
   paceDisplayStatus,
   paceGaugeModel,
+  paceTone,
   planColorStage,
   planColorStageLabel,
   plannedRemainingPercent,
@@ -80,7 +81,6 @@ import {
   staleAgeLabel,
   staleLabel,
   staleReasonLabel,
-  usageTone,
 } from "./usage";
 
 interface ContractScenario {
@@ -327,11 +327,7 @@ function buildWeeklyChip(
   const risk =
     (weekly.freshness !== "stale" && isExhausted(weekly)) ||
     hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
-  const overPlan =
-    !risk &&
-    weeklyPace?.planDeltaPercentPoints !== null &&
-    weeklyPace?.planDeltaPercentPoints !== undefined &&
-    weeklyPace.planDeltaPercentPoints > 1;
+  const overPlan = paceTone(weekly, weeklyPace) === "warning";
   const state = risk ? "risk" : overPlan ? "over" : "ok";
   const value = percentText(weekly.remainingPercent);
   const action = longWindowAction(weekly, weeklyPace, language);
@@ -519,7 +515,7 @@ function projectSmall(
       remaining: Math.max(0, Math.min(100, featured.remainingPercent ?? 0)),
       planned,
       weeklyRisk: !!warning,
-      tone: risk ? "danger" : usageTone(featured.remainingPercent),
+      tone: paceTone(featured, featuredPace),
       risk,
       stale,
       statusWord: null,
@@ -1014,21 +1010,9 @@ function projectLarge(
                   );
           } else if (row.kind === "detail") {
             verdict = longWindowAction(w, pw, language);
-            const delta = pw?.planDeltaPercentPoints ?? null;
             if (verdict.detail) {
               meta = verdict.detail;
-              metaTone = "danger";
-            } else if (
-              delta !== null &&
-              delta >= 1.5 &&
-              !w.freshness.startsWith("session")
-            ) {
-              meta = text(
-                language,
-                `계획 +${Math.round(delta)}%p`,
-                `+${Math.round(delta)} pp vs plan`,
-              );
-              metaTone = "warn";
+              metaTone = verdict.tone === "danger" ? "danger" : "warn";
             } else {
               meta = resetAt;
             }

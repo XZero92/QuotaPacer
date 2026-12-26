@@ -9,8 +9,8 @@
 #![allow(dead_code)]
 
 use crate::pace::{
-    ForecastBasis, ForecastConfidence, PacePlanBreakdownKind, PacePlanBreakdownView, PaceStatus,
-    PaceViewState, PaceWindowView,
+    plan_points, ForecastBasis, ForecastConfidence, PacePlanBreakdownKind, PacePlanBreakdownView,
+    PaceStatus, PaceViewState, PaceWindowView, PLAN_GRACE_PERCENT_POINTS,
 };
 use crate::settings::{effective_display_providers, Language};
 use crate::usage::{
@@ -899,22 +899,46 @@ pub fn format_reset_time(
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UsageTone {
+    Muted,
     Normal,
     Warning,
     Danger,
 }
 
-pub fn usage_tone(remaining_percent: Option<f64>) -> UsageTone {
-    let Some(v) = remaining_percent.filter(|v| v.is_finite()) else {
-        return UsageTone::Normal;
-    };
-    if v < 20.0 {
-        UsageTone::Danger
-    } else if v <= 50.0 {
-        UsageTone::Warning
-    } else {
-        UsageTone::Normal
+fn pace_tone(window: &UsageWindow, pace: Option<&PaceWindowView>) -> UsageTone {
+    if window.freshness == Freshness::Stale {
+        return UsageTone::Muted;
     }
+    if is_exhausted(window) {
+        return UsageTone::Danger;
+    }
+    if is_luna_reserve(window) {
+        return UsageTone::Normal;
+    }
+    if window.freshness == Freshness::SessionReported {
+        return UsageTone::Muted;
+    }
+    if has_confirmed_early_exhaustion(pace, window.resets_at) {
+        return UsageTone::Danger;
+    }
+    if !is_short_window(window)
+        && (pace_display_status(pace, window.resets_at) == PaceDisplayStatus::EarlyRisk
+            || over_plan(pace).is_some())
+    {
+        return UsageTone::Warning;
+    }
+    if pace.is_some_and(|p| {
+        p.forecast_confidence == ForecastConfidence::Confirmed && p.projected_end_percent.is_some()
+    }) {
+        UsageTone::Normal
+    } else {
+        UsageTone::Muted
+    }
+}
+
+fn over_plan(pace: Option<&PaceWindowView>) -> Option<f64> {
+    pace.and_then(|p| p.plan_delta_percent_points)
+        .filter(|d| *d > PLAN_GRACE_PERCENT_POINTS)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -1083,10 +1107,10 @@ pub fn plan_color_stage(
     planned_percent: f64,
     breakdown: Option<&PacePlanBreakdownView>,
 ) -> PlanColorStage {
-    if delta < -1.0 {
+    if delta < -PLAN_GRACE_PERCENT_POINTS {
         return PlanColorStage::Reserve;
     }
-    if delta <= 1.0 {
+    if delta <= PLAN_GRACE_PERCENT_POINTS {
         return PlanColorStage::Near;
     }
     let Some(breakdown) = breakdown else {
@@ -1115,7 +1139,7 @@ pub fn plan_color_stage(
 
 pub fn plan_color_stage_label(stage: PlanColorStage, language: Language) -> &'static str {
     match stage {
-        PlanColorStage::Reserve => text(language, "계획상 여유", "Ahead of plan"),
+        PlanColorStage::Reserve => text(language, "계획상 여유", "Under plan"),
         PlanColorStage::Near => text(language, "계획 범위", "On plan"),
         PlanColorStage::Borrow1 => text(language, "다음 구간 몫 사용", "Using the next segment"),
         PlanColorStage::Borrow2 => {
@@ -1177,7 +1201,7 @@ pub fn pace_gauge_model(
         .filter(|v| v.is_finite())
         .map(clamp_percent);
     let hollow = window.freshness == Freshness::SessionReported;
-    let tone = usage_tone(window.remaining_percent);
+    let tone = pace_tone(window, pace);
     let planned = if show_plan && !is_short_window(window) && !is_luna_reserve(window) {
         planned_remaining_percent(pace)
     } else {
@@ -1205,16 +1229,23 @@ pub fn pace_gauge_model(
             confidence,
             ForecastConfidence::Provisional | ForecastConfidence::Confirmed
         );
-    let risk = forecasting && has_early_exhaustion(pace, window.resets_at);
+    let risk = forecasting && has_confirmed_early_exhaustion(pace, window.resets_at);
+    let early = forecasting
+        && !is_short_window(window)
+        && pace_display_status(pace, window.resets_at) == PaceDisplayStatus::EarlyRisk;
     let mut safe = remaining;
     let mut hatch = None;
-    if risk {
+    if risk || early {
         safe = 0.0;
         if remaining > 0.0 {
             hatch = Some(GaugeHatch {
                 from: 0.0,
                 to: remaining,
-                tone: HatchTone::Risk,
+                tone: if early {
+                    HatchTone::Provisional
+                } else {
+                    HatchTone::Risk
+                },
             });
         }
     } else if forecasting {
@@ -1267,7 +1298,7 @@ pub fn pace_gauge_model(
         planned_remaining: planned,
         borrow,
         hollow,
-        tone: if risk { UsageTone::Danger } else { tone },
+        tone,
     }
 }
 
@@ -1295,6 +1326,11 @@ pub fn gauge_description(model: &PaceGaugeModel, language: Language) -> String {
             )
             .to_string(),
         );
+    } else if model
+        .hatch
+        .is_some_and(|h| h.tone == HatchTone::Provisional)
+    {
+        parts.push(text(language, "초기 추정", "Early estimate").to_string());
     } else if model.hatch.is_some() {
         parts.push(match language {
             Language::Ko => format!("현재 속도면 초기화 때 {}% 남음", js_round(model.safe)),
@@ -1552,51 +1588,76 @@ pub fn long_window_action(
             };
         }
     }
-    if let (Some(segment_remaining), Some(segment_ends_at)) = (
+    let status = pace_display_status(pace, window.resets_at);
+    let detail = over_plan(pace).map(|delta| {
+        let amount = plan_points(delta, language);
+        match language {
+            Language::Ko => format!("현재 계획 +{amount}"),
+            Language::En => format!("+{amount} vs plan now"),
+        }
+    });
+    if status == PaceDisplayStatus::EarlyRisk {
+        return Verdict {
+            text: text(
+                language,
+                "초기 추정 · 조기 소진 가능",
+                "May run out early (estimate)",
+            )
+            .into(),
+            tone: VerdictTone::Warn,
+            alert: false,
+            detail,
+            glyph: VerdictGlyph::None,
+        };
+    }
+    if let (Some(left), Some(end)) = (
         pace.and_then(|p| p.current_segment_remaining_percent)
             .filter(|v| v.is_finite()),
         pace.and_then(|p| p.current_segment_ends_at),
     ) {
-        let early_risk =
-            pace_display_status(pace, window.resets_at) == PaceDisplayStatus::EarlyRisk;
-        if segment_remaining > -0.5 {
-            let amount = js_round(segment_remaining).max(0);
-            let clk = format_clock_hour(segment_ends_at, clock, language);
-            let tone = if early_risk {
-                VerdictTone::Warn
-            } else {
-                VerdictTone::Ok
-            };
+        let amount = plan_points(left.abs(), language);
+        if left < 0.0 {
             return Verdict {
                 text: match language {
-                    Language::Ko => format!("{clk}까지 {amount}%"),
-                    Language::En => format!("{amount}% till {clk}"),
+                    Language::Ko => format!("{amount} 당겨씀"),
+                    Language::En => format!("{amount} borrowed"),
                 },
-                tone,
+                tone: VerdictTone::Warn,
                 alert: false,
-                detail: None,
-                glyph: Verdict::resolved_glyph(tone, false, None),
+                detail,
+                glyph: VerdictGlyph::Borrow,
             };
         }
-        let borrowed = js_round(segment_remaining.abs());
-        let glyph = if early_risk {
-            VerdictGlyph::Alert
+        let clk = format_clock_hour(end, clock, language);
+        let tone = if detail.is_some() {
+            VerdictTone::Warn
+        } else if pace_tone(window, pace) == UsageTone::Normal && status == PaceDisplayStatus::Safe
+        {
+            VerdictTone::Ok
         } else {
-            VerdictGlyph::Borrow
+            VerdictTone::Muted
         };
         return Verdict {
             text: match language {
-                Language::Ko => format!("{borrowed}%p 당겨씀"),
-                Language::En => format!("{borrowed} pp borrowed"),
+                Language::Ko => format!("{clk}까지 {amount} 여유"),
+                Language::En => format!("{amount} left till {clk}"),
             },
-            tone: VerdictTone::Warn,
-            alert: early_risk,
-            detail: None,
-            glyph,
+            tone,
+            alert: false,
+            detail,
+            glyph: Verdict::resolved_glyph(tone, false, None),
         };
     }
-
-    match pace_display_status(pace, window.resets_at) {
+    if let Some(label) = detail {
+        return Verdict {
+            text: label,
+            tone: VerdictTone::Warn,
+            alert: false,
+            detail: None,
+            glyph: VerdictGlyph::None,
+        };
+    }
+    match status {
         PaceDisplayStatus::Collecting => Verdict {
             text: text(language, "관측 중", "Observing").to_string(),
             tone: VerdictTone::Muted,
@@ -1604,19 +1665,20 @@ pub fn long_window_action(
             detail: None,
             glyph: VerdictGlyph::Observe,
         },
-        PaceDisplayStatus::EarlyRisk => Verdict {
-            text: text(language, "조기 소진 가능", "May run out early").to_string(),
+        PaceDisplayStatus::EarlyRisk => unreachable!("early risk handled before segment advice"),
+        PaceDisplayStatus::PlanExceeded => Verdict {
+            text: text(language, "계획 초과", "Over plan").into(),
             tone: VerdictTone::Warn,
             alert: false,
             detail: None,
             glyph: VerdictGlyph::None,
         },
-        PaceDisplayStatus::PlanExceeded => Verdict {
-            text: text(language, "계획 초과", "Over plan").to_string(),
-            tone: VerdictTone::Warn,
-            alert: true,
+        PaceDisplayStatus::Safe if pace_tone(window, pace) != UsageTone::Normal => Verdict {
+            text: text(language, "초기 추정", "Early estimate").into(),
+            tone: VerdictTone::Muted,
+            alert: false,
             detail: None,
-            glyph: VerdictGlyph::Alert,
+            glyph: VerdictGlyph::None,
         },
         PaceDisplayStatus::Safe => Verdict {
             text: text(language, "충분", "Enough").to_string(),
@@ -2010,10 +2072,7 @@ pub fn build_weekly_chip(
     let weekly_pace = pace_for(pace, &weekly.id).filter(|_| can_show_forecast(weekly));
     let risk = (weekly.freshness != Freshness::Stale && is_exhausted(weekly))
         || has_confirmed_early_exhaustion(weekly_pace, weekly.resets_at);
-    let over_plan = !risk
-        && weekly_pace
-            .and_then(|p| p.plan_delta_percent_points)
-            .is_some_and(|d| d > 1.0);
+    let over_plan = pace_tone(weekly, weekly_pace) == UsageTone::Warning;
     let state = if risk {
         WeeklyChipState::Risk
     } else if over_plan {
@@ -2359,14 +2418,11 @@ pub fn build_small_overlay(
         let extra = warning.unwrap_or_default();
         let label = label + &extra;
         let sentence = sentence + &extra;
-        let tone = if risk {
-            SmallCellTone::Danger
-        } else {
-            match usage_tone(featured.remaining_percent) {
-                UsageTone::Normal => SmallCellTone::Normal,
-                UsageTone::Warning => SmallCellTone::Warning,
-                UsageTone::Danger => SmallCellTone::Danger,
-            }
+        let tone = match pace_tone(featured, featured_pace) {
+            UsageTone::Normal => SmallCellTone::Normal,
+            UsageTone::Muted => SmallCellTone::Muted,
+            UsageTone::Warning => SmallCellTone::Warning,
+            UsageTone::Danger => SmallCellTone::Danger,
         };
         cells.push(SmallRingCellModel {
             weekly_risk,
@@ -3091,18 +3147,13 @@ fn build_large_window_lane(
         }
         LargeRowKind::Detail => {
             let v = long_window_action(window, pace, clock, language);
-            let delta = pace.and_then(|p| p.plan_delta_percent_points);
             let m = if let Some(detail) = &v.detail {
-                meta_tone = MetaTone::Danger;
+                meta_tone = if v.tone == VerdictTone::Danger {
+                    MetaTone::Danger
+                } else {
+                    MetaTone::Warn
+                };
                 Some(detail.clone())
-            } else if let Some(d) =
-                delta.filter(|&d| d >= 1.5 && window.freshness != Freshness::SessionReported)
-            {
-                meta_tone = MetaTone::Warn;
-                Some(match language {
-                    Language::Ko => format!("계획 +{}%p", js_round(d)),
-                    Language::En => format!("+{} pp vs plan", js_round(d)),
-                })
             } else {
                 reset_at
             };
@@ -3439,10 +3490,17 @@ pub fn card_stats(
                 Language::Ko => format!("사용률 {}%", js_round(used)),
                 Language::En => format!("{}% used", js_round(used)),
             }),
-            tone: if projected_remaining <= 0.0 {
+            tone: if pace.is_some_and(|p| p.forecast_confidence == ForecastConfidence::Provisional)
+            {
+                if projected_remaining <= 0.0 {
+                    StatTone::Warn
+                } else {
+                    StatTone::Muted
+                }
+            } else if projected_remaining <= 0.0
+                && pace.is_some_and(|p| p.status == PaceStatus::ExhaustionRisk)
+            {
                 StatTone::Danger
-            } else if projected_remaining < 15.0 {
-                StatTone::Warn
             } else {
                 StatTone::Ok
             },
@@ -3505,7 +3563,7 @@ pub fn card_stats(
         return [basis, at_reset, conf];
     }
 
-    let delta_label = text(language, "계획 편차", "Plan variance");
+    let delta_label = text(language, "현재 계획 편차", "Plan variance now");
     let variance = if let (false, Some(delta)) = (
         session_reported,
         pace.and_then(|p| p.plan_delta_percent_points),
@@ -3513,16 +3571,16 @@ pub fn card_stats(
         StatTileModel {
             label: delta_label.to_string(),
             value: signed_points(delta, language),
-            detail: Some(if delta > 1.0 {
+            detail: Some(if delta > PLAN_GRACE_PERCENT_POINTS {
                 text(language, "계획 초과", "Over plan").to_string()
-            } else if delta < -1.0 {
+            } else if delta < -PLAN_GRACE_PERCENT_POINTS {
                 text(language, "계획보다 여유", "Under plan").to_string()
             } else {
                 text(language, "계획대로", "On plan").to_string()
             }),
-            tone: if delta > 1.0 {
+            tone: if delta > PLAN_GRACE_PERCENT_POINTS {
                 StatTone::Warn
-            } else if delta < -1.0 {
+            } else if delta < -PLAN_GRACE_PERCENT_POINTS {
                 StatTone::Ok
             } else {
                 StatTone::Neutral
@@ -3538,10 +3596,10 @@ pub fn card_stats(
         pace.and_then(|p| p.current_segment_ends_at),
     ) {
         let clk = format_clock_hour(ends_at, clock, language);
-        if segment > -0.5 {
+        if segment >= 0.0 {
             StatTileModel {
                 label: text(language, "현재 구간 여유", "Segment left").to_string(),
-                value: format!("{}%", js_round(segment).max(0)),
+                value: plan_points(segment, language),
                 detail: Some(match language {
                     Language::Ko => format!("{clk}까지 여유"),
                     Language::En => format!("Until {clk}"),
@@ -3549,13 +3607,9 @@ pub fn card_stats(
                 tone: StatTone::Ok,
             }
         } else {
-            let abs_r = js_round(segment.abs());
             StatTileModel {
                 label: text(language, "현재 구간 초과", "Segment over").to_string(),
-                value: match language {
-                    Language::Ko => format!("{abs_r}%p"),
-                    Language::En => format!("{abs_r} pp"),
-                },
+                value: plan_points(segment.abs(), language),
                 detail: Some(text(language, "다음 구간 몫 사용", "From later days").to_string()),
                 tone: StatTone::Warn,
             }

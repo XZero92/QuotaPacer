@@ -147,7 +147,7 @@
               "value": 41,
               "remaining": 41.0,
               "planned": null,
-              "tone": "warning",
+              "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": null,
@@ -209,7 +209,7 @@
               "weeklyChip": {
                 "state": "ok",
                 "value": "62%",
-                "label": "주간 62% 남음 · 5시까지 10%"
+                "label": "주간 62% 남음 · 5시까지 10%p 여유"
               }
             },
             {
@@ -233,7 +233,7 @@
                 "plannedRemaining": null,
                 "borrow": null,
                 "hollow": false,
-                "tone": "warning"
+                "tone": "muted"
               },
               "value": "41%",
               "alert": false,
@@ -377,7 +377,7 @@
                   "label": "주간",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "5시까지 10%",
+                    "text": "5시까지 10%p 여유",
                     "tone": "ok",
                     "alert": false,
                     "glyph": "check"
@@ -401,7 +401,7 @@
                     "tone": "normal"
                   },
                   "gaugeDescription": "62% 남음, 현재 속도면 초기화 때 44% 남음, 계획 기준 55%",
-                  "ariaLabel": "주간, 62% 남음. 5시까지 10%. 목 09:00",
+                  "ariaLabel": "주간, 62% 남음. 5시까지 10%p 여유. 목 09:00",
                   "peekable": true,
                   "peekAriaLabel": "주간 자세히 보기"
                 },
@@ -449,7 +449,7 @@
                   "meta": "1시간 41분 후",
                   "metaTone": "muted",
                   "value": "41%",
-                  "valueTone": "warning",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 41.0,
                     "safe": 18.0,
@@ -462,9 +462,9 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "warning"
+                    "tone": "muted"
                   },
-                  "gaugeDescription": "41% 남음, 현재 속도면 초기화 때 18% 남음",
+                  "gaugeDescription": "41% 남음, 초기 추정",
                   "ariaLabel": "5시간, 41% 남음. 추세 확인 중. 1시간 41분 후",
                   "peekable": true,
                   "peekAriaLabel": "5시간 자세히 보기"
@@ -578,7 +578,7 @@
                   "meta": "예측 없음",
                   "metaTone": "muted",
                   "value": "80%",
-                  "valueTone": "normal",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 80.0,
                     "safe": 80.0,
@@ -587,7 +587,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "normal"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "80% 남음",
                   "ariaLabel": "Gemini · 주간, 80% 남음. 리셋 시각 미정. 예측 없음",
@@ -679,14 +679,14 @@
             "ariaLabel": "Codex 주간 자세히",
             "stats": [
               {
-                "label": "계획 편차",
+                "label": "현재 계획 편차",
                 "value": "−7%p",
                 "detail": "계획보다 여유",
                 "tone": "ok"
               },
               {
                 "label": "현재 구간 여유",
-                "value": "10%",
+                "value": "10%p",
                 "detail": "5시까지 여유",
                 "tone": "ok"
               },
@@ -816,7 +816,7 @@
                 "label": "리셋 때 예상",
                 "value": "18% 남음",
                 "detail": "사용률 82%",
-                "tone": "ok"
+                "tone": "muted"
               },
               {
                 "label": "신뢰도",
@@ -869,7 +869,7 @@
             "ariaLabel": "Claude Code 주간 자세히",
             "stats": [
               {
-                "label": "계획 편차",
+                "label": "현재 계획 편차",
                 "value": "+29%p",
                 "detail": "계획 초과",
                 "tone": "warn"
@@ -1083,7 +1083,7 @@
         "small": {
           "emptyGuide": null,
           "single": true,
-          "groupLabel": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달",
+          "groupLabel": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 초기 추정 · 조기 소진 가능 · 현재 계획 +14%p · 추가 사용량 한도 도달",
           "cells": [
             {
               "weeklyRisk": false,
@@ -1098,8 +1098,8 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Codex 주간 42% 남음 · 6%p 당겨씀",
-              "sentence": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달"
+              "label": "Codex 주간 42% 남음 · 초기 추정 · 조기 소진 가능 · 현재 계획 +14%p",
+              "sentence": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 초기 추정 · 조기 소진 가능 · 현재 계획 +14%p · 추가 사용량 한도 도달"
             }
           ],
           "width": 98.0,
@@ -1123,9 +1123,9 @@
               "hatch": {
                 "from": 0.0,
                 "to": 42.0,
-                "tone": "risk"
+                "tone": "provisional"
               },
-              "risk": true,
+              "risk": false,
               "plannedRemaining": 56.0,
               "borrow": {
                 "from": 42.0,
@@ -1133,17 +1133,18 @@
                 "stage": "borrow1"
               },
               "hollow": false,
-              "tone": "danger"
+              "tone": "warning"
             },
             "value": "42%",
             "verdict": {
-              "text": "6%p 당겨씀",
+              "text": "초기 추정 · 조기 소진 가능",
               "tone": "warn",
-              "alert": true,
-              "glyph": "alert"
+              "alert": false,
+              "detail": "현재 계획 +14%p",
+              "glyph": "none"
             },
             "timing": "목 09:00 리셋",
-            "ariaLabel": "Codex 주간 42% 남음 · 6%p 당겨씀 · 목 09:00 리셋 · 추가 사용량 한도 도달",
+            "ariaLabel": "Codex 주간 42% 남음 · 초기 추정 · 조기 소진 가능 · 현재 계획 +14%p · 목 09:00 리셋 · 추가 사용량 한도 도달",
             "weeklyChip": null
           },
           "strips": [],
@@ -1220,24 +1221,25 @@
                   "label": "주간",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "6%p 당겨씀",
+                    "text": "초기 추정 · 조기 소진 가능",
                     "tone": "warn",
-                    "alert": true,
-                    "glyph": "alert"
+                    "alert": false,
+                    "detail": "현재 계획 +14%p",
+                    "glyph": "none"
                   },
-                  "meta": "계획 +14%p",
+                  "meta": "현재 계획 +14%p",
                   "metaTone": "warn",
                   "value": "42%",
-                  "valueTone": "danger",
+                  "valueTone": "warning",
                   "gauge": {
                     "remaining": 42.0,
                     "safe": 0.0,
                     "hatch": {
                       "from": 0.0,
                       "to": 42.0,
-                      "tone": "risk"
+                      "tone": "provisional"
                     },
-                    "risk": true,
+                    "risk": false,
                     "plannedRemaining": 56.0,
                     "borrow": {
                       "from": 42.0,
@@ -1245,10 +1247,10 @@
                       "stage": "borrow1"
                     },
                     "hollow": false,
-                    "tone": "danger"
+                    "tone": "warning"
                   },
-                  "gaugeDescription": "42% 남음, 초기화 전 소진 예상, 계획 기준 56%, 다음 구간 몫 사용",
-                  "ariaLabel": "주간, 42% 남음. 6%p 당겨씀. 계획 +14%p",
+                  "gaugeDescription": "42% 남음, 초기 추정, 계획 기준 56%, 다음 구간 몫 사용",
+                  "ariaLabel": "주간, 42% 남음. 초기 추정 · 조기 소진 가능 · 현재 계획 +14%p",
                   "peekable": true,
                   "peekAriaLabel": "주간 자세히 보기"
                 }
@@ -1269,14 +1271,14 @@
             "ariaLabel": "Codex 주간 자세히",
             "stats": [
               {
-                "label": "계획 편차",
+                "label": "현재 계획 편차",
                 "value": "+14%p",
                 "detail": "계획 초과",
                 "tone": "warn"
               },
               {
                 "label": "현재 구간 초과",
-                "value": "6%p",
+                "value": "6.4%p",
                 "detail": "다음 구간 몫 사용",
                 "tone": "warn"
               },
@@ -1284,7 +1286,7 @@
                 "label": "리셋 때 예상",
                 "value": "0% 남음",
                 "detail": "사용률 100%",
-                "tone": "danger"
+                "tone": "warn"
               }
             ],
             "allocation": null,
@@ -1701,7 +1703,7 @@
               "value": 55,
               "remaining": 55.0,
               "planned": null,
-              "tone": "normal",
+              "tone": "muted",
               "risk": false,
               "stale": true,
               "statusWord": null,
@@ -1772,7 +1774,7 @@
                 "plannedRemaining": null,
                 "borrow": null,
                 "hollow": false,
-                "tone": "normal"
+                "tone": "muted"
               },
               "value": "55%",
               "alert": false,
@@ -1910,7 +1912,7 @@
                   "meta": "업데이트 지연 · 30분 전",
                   "metaTone": "muted",
                   "value": "55%",
-                  "valueTone": "normal",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 55.0,
                     "safe": 55.0,
@@ -1919,7 +1921,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "normal"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "55% 남음",
                   "ariaLabel": "Gemini · 5시간, 55% 남음. 새 값 대기. 업데이트 지연 · 30분 전",
@@ -2532,7 +2534,7 @@
                   "meta": "업데이트 지연 · 10분 전",
                   "metaTone": "muted",
                   "value": "0%",
-                  "valueTone": "danger",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 0.0,
                     "safe": 0.0,
@@ -2541,7 +2543,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "danger"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "0% 남음",
                   "ariaLabel": "Luna Reserve, 0% 남음. 새 값 대기. 업데이트 지연 · 10분 전",
@@ -2708,7 +2710,7 @@
               "value": 41,
               "remaining": 41.0,
               "planned": null,
-              "tone": "warning",
+              "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": null,
@@ -2770,7 +2772,7 @@
               "weeklyChip": {
                 "state": "ok",
                 "value": "62%",
-                "label": "Weekly 62% remaining · 10% till 5 AM"
+                "label": "Weekly 62% remaining · 10 pp left till 5 AM"
               }
             },
             {
@@ -2794,7 +2796,7 @@
                 "plannedRemaining": null,
                 "borrow": null,
                 "hollow": false,
-                "tone": "warning"
+                "tone": "muted"
               },
               "value": "41%",
               "alert": false,
@@ -2938,7 +2940,7 @@
                   "label": "Weekly",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "10% till 5 AM",
+                    "text": "10 pp left till 5 AM",
                     "tone": "ok",
                     "alert": false,
                     "glyph": "check"
@@ -2962,7 +2964,7 @@
                     "tone": "normal"
                   },
                   "gaugeDescription": "62% remaining, 44% left at reset at this pace, plan 55%",
-                  "ariaLabel": "Weekly, 62% remaining. 10% till 5 AM. Thu 9:00 AM",
+                  "ariaLabel": "Weekly, 62% remaining. 10 pp left till 5 AM. Thu 9:00 AM",
                   "peekable": true,
                   "peekAriaLabel": "Weekly Show details"
                 },
@@ -3010,7 +3012,7 @@
                   "meta": "in 1h 41m",
                   "metaTone": "muted",
                   "value": "41%",
-                  "valueTone": "warning",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 41.0,
                     "safe": 18.0,
@@ -3023,9 +3025,9 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "warning"
+                    "tone": "muted"
                   },
-                  "gaugeDescription": "41% remaining, 18% left at reset at this pace",
+                  "gaugeDescription": "41% remaining, Early estimate",
                   "ariaLabel": "5 hours, 41% remaining. Checking trend. in 1h 41m",
                   "peekable": true,
                   "peekAriaLabel": "5 hours Show details"
@@ -3139,7 +3141,7 @@
                   "meta": "No forecast",
                   "metaTone": "muted",
                   "value": "80%",
-                  "valueTone": "normal",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 80.0,
                     "safe": 80.0,
@@ -3148,7 +3150,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "normal"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "80% remaining",
                   "ariaLabel": "Gemini · Weekly, 80% remaining. Reset time unknown. No forecast",
@@ -3240,14 +3242,14 @@
             "ariaLabel": "Codex Weekly details",
             "stats": [
               {
-                "label": "Plan variance",
+                "label": "Plan variance now",
                 "value": "−7 pp",
                 "detail": "Under plan",
                 "tone": "ok"
               },
               {
                 "label": "Segment left",
-                "value": "10%",
+                "value": "10 pp",
                 "detail": "Until 5 AM",
                 "tone": "ok"
               },
@@ -3260,7 +3262,7 @@
             ],
             "allocation": {
               "stage": "reserve",
-              "summary": "Used · Ahead of plan",
+              "summary": "Used · Under plan",
               "currentRange": "Sat 9:00 AM – Sun 9:00 AM",
               "usedPercent": 38.0,
               "plannedPercent": 45.0,
@@ -3323,7 +3325,7 @@
                 }
               ],
               "overrunPieces": [],
-              "ariaLabel": "Cumulative daily usage allocation. 38% used, plan line 45%, Ahead of plan"
+              "ariaLabel": "Cumulative daily usage allocation. 38% used, plan line 45%, Under plan"
             },
             "allocationPending": null,
             "basis": {
@@ -3377,7 +3379,7 @@
                 "label": "At reset",
                 "value": "18% left",
                 "detail": "82% used",
-                "tone": "ok"
+                "tone": "muted"
               },
               {
                 "label": "Confidence",
@@ -3430,7 +3432,7 @@
             "ariaLabel": "Claude Code Weekly details",
             "stats": [
               {
-                "label": "Plan variance",
+                "label": "Plan variance now",
                 "value": "+29 pp",
                 "detail": "Over plan",
                 "tone": "warn"
@@ -3644,7 +3646,7 @@
         "small": {
           "emptyGuide": null,
           "single": true,
-          "groupLabel": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached",
+          "groupLabel": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · May run out early (estimate) · +14 pp vs plan now · Extra usage limit reached",
           "cells": [
             {
               "weeklyRisk": false,
@@ -3659,8 +3661,8 @@
               "stale": false,
               "statusWord": null,
               "action": null,
-              "label": "Codex Weekly 42% remaining · 6 pp borrowed",
-              "sentence": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached"
+              "label": "Codex Weekly 42% remaining · May run out early (estimate) · +14 pp vs plan now",
+              "sentence": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · May run out early (estimate) · +14 pp vs plan now · Extra usage limit reached"
             }
           ],
           "width": 98.0,
@@ -3684,9 +3686,9 @@
               "hatch": {
                 "from": 0.0,
                 "to": 42.0,
-                "tone": "risk"
+                "tone": "provisional"
               },
-              "risk": true,
+              "risk": false,
               "plannedRemaining": 56.0,
               "borrow": {
                 "from": 42.0,
@@ -3694,17 +3696,18 @@
                 "stage": "borrow1"
               },
               "hollow": false,
-              "tone": "danger"
+              "tone": "warning"
             },
             "value": "42%",
             "verdict": {
-              "text": "6 pp borrowed",
+              "text": "May run out early (estimate)",
               "tone": "warn",
-              "alert": true,
-              "glyph": "alert"
+              "alert": false,
+              "detail": "+14 pp vs plan now",
+              "glyph": "none"
             },
             "timing": "Resets Thu 9:00 AM",
-            "ariaLabel": "Codex Weekly 42% remaining · 6 pp borrowed · Resets Thu 9:00 AM · Extra usage limit reached",
+            "ariaLabel": "Codex Weekly 42% remaining · May run out early (estimate) · +14 pp vs plan now · Resets Thu 9:00 AM · Extra usage limit reached",
             "weeklyChip": null
           },
           "strips": [],
@@ -3781,24 +3784,25 @@
                   "label": "Weekly",
                   "isReserveAvailable": false,
                   "verdict": {
-                    "text": "6 pp borrowed",
+                    "text": "May run out early (estimate)",
                     "tone": "warn",
-                    "alert": true,
-                    "glyph": "alert"
+                    "alert": false,
+                    "detail": "+14 pp vs plan now",
+                    "glyph": "none"
                   },
-                  "meta": "+14 pp vs plan",
+                  "meta": "+14 pp vs plan now",
                   "metaTone": "warn",
                   "value": "42%",
-                  "valueTone": "danger",
+                  "valueTone": "warning",
                   "gauge": {
                     "remaining": 42.0,
                     "safe": 0.0,
                     "hatch": {
                       "from": 0.0,
                       "to": 42.0,
-                      "tone": "risk"
+                      "tone": "provisional"
                     },
-                    "risk": true,
+                    "risk": false,
                     "plannedRemaining": 56.0,
                     "borrow": {
                       "from": 42.0,
@@ -3806,10 +3810,10 @@
                       "stage": "borrow1"
                     },
                     "hollow": false,
-                    "tone": "danger"
+                    "tone": "warning"
                   },
-                  "gaugeDescription": "42% remaining, expected to run out before reset, plan 56%, Using the next segment",
-                  "ariaLabel": "Weekly, 42% remaining. 6 pp borrowed. +14 pp vs plan",
+                  "gaugeDescription": "42% remaining, Early estimate, plan 56%, Using the next segment",
+                  "ariaLabel": "Weekly, 42% remaining. May run out early (estimate) · +14 pp vs plan now",
                   "peekable": true,
                   "peekAriaLabel": "Weekly Show details"
                 }
@@ -3830,14 +3834,14 @@
             "ariaLabel": "Codex Weekly details",
             "stats": [
               {
-                "label": "Plan variance",
+                "label": "Plan variance now",
                 "value": "+14 pp",
                 "detail": "Over plan",
                 "tone": "warn"
               },
               {
                 "label": "Segment over",
-                "value": "6 pp",
+                "value": "6.4 pp",
                 "detail": "From later days",
                 "tone": "warn"
               },
@@ -3845,7 +3849,7 @@
                 "label": "At reset",
                 "value": "0% left",
                 "detail": "100% used",
-                "tone": "danger"
+                "tone": "warn"
               }
             ],
             "allocation": null,
@@ -4262,7 +4266,7 @@
               "value": 55,
               "remaining": 55.0,
               "planned": null,
-              "tone": "normal",
+              "tone": "muted",
               "risk": false,
               "stale": true,
               "statusWord": null,
@@ -4333,7 +4337,7 @@
                 "plannedRemaining": null,
                 "borrow": null,
                 "hollow": false,
-                "tone": "normal"
+                "tone": "muted"
               },
               "value": "55%",
               "alert": false,
@@ -4471,7 +4475,7 @@
                   "meta": "Update delayed · 30 min ago",
                   "metaTone": "muted",
                   "value": "55%",
-                  "valueTone": "normal",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 55.0,
                     "safe": 55.0,
@@ -4480,7 +4484,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "normal"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "55% remaining",
                   "ariaLabel": "Gemini · 5 hours, 55% remaining. Awaiting update. Update delayed · 30 min ago",
@@ -5093,7 +5097,7 @@
                   "meta": "Update delayed · 10 min ago",
                   "metaTone": "muted",
                   "value": "0%",
-                  "valueTone": "danger",
+                  "valueTone": "muted",
                   "gauge": {
                     "remaining": 0.0,
                     "safe": 0.0,
@@ -5102,7 +5106,7 @@
                     "plannedRemaining": null,
                     "borrow": null,
                     "hollow": false,
-                    "tone": "danger"
+                    "tone": "muted"
                   },
                   "gaugeDescription": "0% remaining",
                   "ariaLabel": "Luna Reserve, 0% remaining. Awaiting update. Update delayed · 10 min ago",

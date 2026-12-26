@@ -393,19 +393,6 @@ export function formatResetTime(
   return formatDateAndTime(new Date(timestamp * 1_000), language);
 }
 
-export function usageTone(remainingPercent: number | null | undefined) {
-  if (
-    remainingPercent === null ||
-    remainingPercent === undefined ||
-    !Number.isFinite(remainingPercent)
-  ) {
-    return "normal";
-  }
-  if (remainingPercent < 20) return "danger";
-  if (remainingPercent <= 50) return "warning";
-  return "normal";
-}
-
 export function staleAgeLabel(
   lastSuccessfulAt: number | null,
   now = Date.now(),

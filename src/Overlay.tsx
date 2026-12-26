@@ -14,6 +14,7 @@ import {
   isShortWindow,
   longWindowAction,
   paceGaugeModel,
+  paceTone,
   plannedRemainingPercent,
   providerUpdatedAt,
   resetCountdown,
@@ -72,7 +73,6 @@ import {
   staleAgeLabel,
   staleLabel,
   staleReasonLabel,
-  usageTone,
 } from "./usage";
 
 export type OverlaySize = "small" | "middle" | "large";
@@ -666,7 +666,7 @@ function smallRingModel(
     remaining: Math.max(0, Math.min(100, featured.remainingPercent ?? 0)),
     planned,
     weeklyRisk: !!warning,
-    tone: risk ? "danger" : usageTone(featured.remainingPercent),
+    tone: paceTone(featured, featuredPace),
     risk,
     stale,
     label:
@@ -883,11 +883,7 @@ function WeeklyChip({
   const risk =
     (weekly.freshness !== "stale" && isExhausted(weekly)) ||
     hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
-  const overPlan =
-    !risk &&
-    weeklyPace?.planDeltaPercentPoints !== null &&
-    weeklyPace?.planDeltaPercentPoints !== undefined &&
-    weeklyPace.planDeltaPercentPoints > 1;
+  const overPlan = paceTone(weekly, weeklyPace) === "warning";
   const state = risk ? "risk" : overPlan ? "over" : "ok";
   const value = percentText(weekly.remainingPercent);
   const action = longWindowAction(weekly, weeklyPace, language);
@@ -905,7 +901,7 @@ function WeeklyChip({
     >
       <span className="weekly-chip-key">7d</span>
       <span className="weekly-chip-value">{value}</span>
-      {state !== "ok" && (
+      {state === "risk" && (
         <i className="weekly-chip-alert" aria-hidden="true">
           !
         </i>
@@ -1061,12 +1057,16 @@ function MiddleLane({
             {value}
           </strong>
         </div>
-        <small className="lane-meta">
+        <small className="lane-meta" title={gaugeLabel}>
           <VerdictText verdict={verdict} withDetail />
-          <span className="sep" aria-hidden="true">
-            ·
-          </span>
-          <span className={isStale ? "is-stale-text" : ""}>{timing}</span>
+          {!(verdict.tone === "warn" && verdict.detail) && (
+            <>
+              <span className="sep" aria-hidden="true">
+                ·
+              </span>
+              <span className={isStale ? "is-stale-text" : ""}>{timing}</span>
+            </>
+          )}
         </small>
       </div>
       <WeeklyChip
@@ -1532,21 +1532,9 @@ function WindowLane({
       break;
     case "detail": {
       verdict = longWindowAction(window, pace, language);
-      const delta = pace?.planDeltaPercentPoints ?? null;
       if (verdict.detail) {
         meta = verdict.detail;
-        metaTone = "danger";
-      } else if (
-        delta !== null &&
-        delta >= 1.5 &&
-        !window.freshness.startsWith("session")
-      ) {
-        meta = text(
-          language,
-          `계획 +${Math.round(delta)}%p`,
-          `+${Math.round(delta)} pp vs plan`,
-        );
-        metaTone = "warn";
+        metaTone = verdict.tone === "danger" ? "danger" : "warn";
       } else {
         meta = resetAt;
       }

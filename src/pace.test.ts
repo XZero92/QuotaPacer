@@ -52,6 +52,65 @@ function pace(overrides: Partial<PaceWindowView> = {}): PaceWindowView {
 }
 
 describe("통합 Pace 게이지 모델", () => {
+  it("낮은 잔량을 독립적인 위험 신호로 쓰지 않는다", () => {
+    for (const remainingPercent of [1, 12, 19, 20, 50, 51]) {
+      const w = window({ remainingPercent });
+      expect(
+        paceGaugeModel(w, pace({ projectedRemainingAtReset: 1 })).tone,
+      ).toBe("normal");
+      expect(paceGaugeModel(w, undefined).tone).toBe("muted");
+    }
+    expect(
+      paceGaugeModel(window({ remainingPercent: 0 }), undefined).tone,
+    ).toBe("danger");
+  });
+
+  it("주간 초기 추정은 구간 여유가 있어도 황색으로 표시하고 소진 시각은 감춘다", () => {
+    const w = window({ remainingPercent: 90, usedPercent: 10 });
+    const p = pace({
+      forecastConfidence: "provisional",
+      status: "exhaustionRisk",
+      projectedExhaustionAt: at(27, 11),
+      projectedRemainingAtReset: 0,
+      currentSegmentRemainingPercent: 4.3,
+      planDeltaPercentPoints: 8.2,
+    });
+    expect(paceGaugeModel(w, p)).toMatchObject({
+      tone: "warning",
+      risk: false,
+      hatch: { tone: "provisional" },
+    });
+    expect(longWindowAction(w, p, "ko")).toEqual({
+      tone: "warn",
+      alert: false,
+      text: "초기 추정 · 조기 소진 가능",
+      detail: "현재 계획 +8.2%p",
+    });
+    expect(paceGaugeModel({ ...w, windowDurationMins: 300 }, p).tone).toBe(
+      "muted",
+    );
+  });
+
+  it("주간 편차는 1%p 초과부터 구간 여유와 분리한다", () => {
+    const w = window();
+    const p = pace({
+      planDeltaPercentPoints: 1,
+      currentSegmentRemainingPercent: 5.9,
+    });
+    expect(longWindowAction(w, p, "ko").detail).toBeUndefined();
+    const ahead = longWindowAction(
+      w,
+      { ...p, planDeltaPercentPoints: 1.25, status: "planExceeded" },
+      "ko",
+    );
+    expect(ahead).toMatchObject({
+      tone: "warn",
+      alert: false,
+      detail: "현재 계획 +1.3%p",
+      text: "21시까지 5.9%p 여유",
+    });
+  });
+
   it("실선과 빗금의 합은 항상 현재 잔량과 같고 계획 마커는 잔량 극성이다", () => {
     const model = paceGaugeModel(window(), pace());
     expect(model.remaining).toBe(41);
@@ -114,15 +173,19 @@ describe("통합 Pace 게이지 모델", () => {
 
 describe("7일 창 1차 행동 문구", () => {
   it("구간 여유는 종료 시각까지의 몫, 초과는 당겨쓴 %p로 표시한다", () => {
-    expect(longWindowAction(window(), pace(), "ko").text).toBe("21시까지 13%");
-    expect(longWindowAction(window(), pace(), "en").text).toBe("13% till 9 PM");
+    expect(longWindowAction(window(), pace(), "ko").text).toBe(
+      "21시까지 12.5%p 여유",
+    );
+    expect(longWindowAction(window(), pace(), "en").text).toBe(
+      "12.5 pp left till 9 PM",
+    );
     const borrowed = pace({ currentSegmentRemainingPercent: -3.2 });
     expect(longWindowAction(window(), borrowed, "ko")).toMatchObject({
-      text: "3%p 당겨씀",
+      text: "3.2%p 당겨씀",
       tone: "warn",
     });
     expect(longWindowAction(window(), borrowed, "en").text).toBe(
-      "3 pp borrowed",
+      "3.2 pp borrowed",
     );
   });
 

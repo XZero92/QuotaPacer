@@ -3685,6 +3685,14 @@ impl OverlayPainter {
                         scale,
                         ts,
                     );
+                }
+                // The full reset time remains in the tooltip and accessible name.
+                if let Some(timing) = single.timing.as_ref().filter(|_| {
+                    !single
+                        .verdict
+                        .as_ref()
+                        .is_some_and(|v| v.tone == VerdictTone::Warn && v.detail.is_some())
+                }) {
                     mx += 5.0;
                     mx += self.draw_text(
                         &mut pixmap,
@@ -3697,8 +3705,6 @@ impl OverlayPainter {
                         scale,
                     );
                     mx += 5.0;
-                }
-                if let Some(ref timing) = single.timing {
                     let col = if single.is_stale { WARN } else { TEXT_3 };
                     self.draw_text_clipped(
                         &mut pixmap,
@@ -4254,7 +4260,7 @@ impl OverlayPainter {
 
         let key_w = self.measure_text_width("7d", 10.0, Weight::BOLD, scale);
         let val_w = self.measure_text_width(&chip.value, 11.0, Weight::SEMIBOLD, scale);
-        let alert_w = if chip.state != WeeklyChipState::Ok {
+        let alert_w = if chip.state == WeeklyChipState::Risk {
             self.measure_text_width("!", 11.0, Weight::BOLD, scale) + 2.0
         } else {
             0.0
@@ -4282,7 +4288,7 @@ impl OverlayPainter {
             val_col,
             scale,
         );
-        if chip.state != WeeklyChipState::Ok {
+        if chip.state == WeeklyChipState::Risk {
             self.draw_text(
                 pixmap,
                 "!",
@@ -4536,6 +4542,7 @@ impl OverlayPainter {
         clip_mask.fill_path(&track_path, FillRule::Winding, true, ts);
 
         let fill_rgb = match model.tone {
+            UsageTone::Muted => TEXT_3,
             UsageTone::Normal => SAFE,
             UsageTone::Warning => WARN,
             UsageTone::Danger => DANGER,
@@ -5071,7 +5078,7 @@ pub enum ButtonStyle {
 
 pub fn usage_tone_color(tone: UsageTone) -> [u8; 4] {
     match tone {
-        UsageTone::Normal => TEXT_1,
+        UsageTone::Muted | UsageTone::Normal => TEXT_1,
         UsageTone::Warning => WARN,
         UsageTone::Danger => DANGER,
     }

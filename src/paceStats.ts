@@ -1,6 +1,8 @@
 import { text } from "./i18n";
 import {
   confidenceLabel,
+  planPoints,
+  PLAN_GRACE_PERCENT_POINTS,
   formatClockHour,
   formatObservedDuration,
 } from "./pace";
@@ -79,10 +81,12 @@ export function cardStats(
             )
           : null,
       tone:
-        projectedRemaining <= 0
-          ? "danger"
-          : projectedRemaining < 15
+        pace?.forecastConfidence === "provisional"
+          ? projectedRemaining <= 0
             ? "warn"
+            : "muted"
+          : projectedRemaining <= 0 && pace?.status === "exhaustionRisk"
+            ? "danger"
             : "ok",
     };
   }
@@ -133,7 +137,7 @@ export function cardStats(
     ];
   }
 
-  const deltaLabel = text(language, "계획 편차", "Plan variance");
+  const deltaLabel = text(language, "현재 계획 편차", "Plan variance now");
   const delta = pace?.planDeltaPercentPoints;
   const variance: StatProps =
     delta !== null && delta !== undefined && !sessionReported
@@ -141,12 +145,17 @@ export function cardStats(
           label: deltaLabel,
           value: signedPoints(delta, language),
           detail:
-            delta > 1
+            delta > PLAN_GRACE_PERCENT_POINTS
               ? text(language, "계획 초과", "Over plan")
-              : delta < -1
+              : delta < -PLAN_GRACE_PERCENT_POINTS
                 ? text(language, "계획보다 여유", "Under plan")
                 : text(language, "계획대로", "On plan"),
-          tone: delta > 1 ? "warn" : delta < -1 ? "ok" : "neutral",
+          tone:
+            delta > PLAN_GRACE_PERCENT_POINTS
+              ? "warn"
+              : delta < -PLAN_GRACE_PERCENT_POINTS
+                ? "ok"
+                : "neutral",
         }
       : pending(deltaLabel);
 
@@ -164,20 +173,16 @@ export function cardStats(
   ) {
     const clock = formatClockHour(segmentEndsAt, language);
     segmentStat =
-      segment > -0.5
+      segment >= 0
         ? {
             label: text(language, "현재 구간 여유", "Segment left"),
-            value: `${Math.max(0, Math.round(segment))}%`,
+            value: planPoints(segment, language),
             detail: text(language, `${clock}까지 여유`, `Until ${clock}`),
             tone: "ok",
           }
         : {
             label: text(language, "현재 구간 초과", "Segment over"),
-            value: text(
-              language,
-              `${Math.round(Math.abs(segment))}%p`,
-              `${Math.round(Math.abs(segment))} pp`,
-            ),
+            value: planPoints(Math.abs(segment), language),
             detail: text(language, "다음 구간 몫 사용", "From later days"),
             tone: "warn",
           };

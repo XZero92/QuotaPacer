@@ -108,6 +108,8 @@ export function gaugeDescription(
     parts.push(
       text(language, "초기화 전 소진 예상", "expected to run out before reset"),
     );
+  } else if (model.hatch?.tone === "provisional") {
+    parts.push(text(language, "초기 추정", "Early estimate"));
   } else if (model.hatch) {
     parts.push(
       text(

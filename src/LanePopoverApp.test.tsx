@@ -139,7 +139,7 @@ describe("Large 레인 팝오버 창", () => {
       [...weekly.querySelectorAll(".drawer-stat dt")].map(
         (node) => node.textContent,
       ),
-    ).toEqual(["계획 편차", "현재 구간 여유", "리셋 때 예상"]);
+    ).toEqual(["현재 계획 편차", "현재 구간 여유", "리셋 때 예상"]);
 
     emit("ui://lane-popover-show", {
       requestId: 2,
