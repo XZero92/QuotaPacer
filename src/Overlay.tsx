@@ -25,6 +25,7 @@ import {
   windowVerdict,
   formatApproximateDuration,
   formatLeadDuration,
+  compactWeekdayTime,
   hasConfirmedEarlyExhaustion,
   verdictGlyph,
   observedVerdict,
@@ -863,20 +864,71 @@ function SmallOverlay({
 /* Middle                                                              */
 /* ================================================================== */
 
-function WeeklyChip({
-  providerState,
-  representative,
-  pace,
-}: {
-  providerState: ProviderUsageState;
-  representative: UsageWindow | null;
-  pace: PaceViewState;
-}) {
-  const language = useLanguage();
-  const weekly = weeklyChipWindow(providerState, representative);
-  if (!weekly || weekly.id === representative?.id) {
-    return <span className="weekly-chip is-placeholder" aria-hidden="true" />;
+export function stripTime(
+  provider: ProviderUsageState,
+  window: UsageWindow,
+  pace: PaceWindowView | undefined,
+  updated: number | null,
+  language: "ko" | "en",
+  now = Date.now(),
+) {
+  if (provider.connection === "stale") {
+    if (provider.lastSuccessfulAt === null)
+      return text(language, "지연", "Late");
+    const duration = formatLeadDuration(
+      Math.max(0, Math.floor((now / 1000 - provider.lastSuccessfulAt) / 60)) *
+        60,
+      language,
+    );
+    return text(language, "지연 ", "Late ") + duration;
   }
+  if (
+    !isExhausted(window) &&
+    hasConfirmedEarlyExhaustion(pace, window.resetsAt) &&
+    pace?.projectedExhaustionAt != null &&
+    updated !== null
+  ) {
+    const duration = formatLeadDuration(
+      Math.max(
+        60,
+        Math.round((pace.projectedExhaustionAt - updated) / 300) * 300,
+      ),
+      language,
+    );
+    return text(language, "소진 약 ", "Out ~") + duration;
+  }
+  return (
+    text(language, "리셋 ", "Reset ") +
+    compactCountdown(window.resetsAt, updated, language)
+  );
+}
+
+export function singleTiming(
+  provider: ProviderUsageState,
+  window: UsageWindow,
+  updated: number | null,
+  language: "ko" | "en",
+  full: string,
+  now = Date.now(),
+) {
+  const stale = provider.connection === "stale";
+  if (
+    stale
+      ? window.resetsAt === null || window.resetsAt * 1000 > now
+      : isShortWindow(window) && window.resetsAt !== null && updated !== null
+  )
+    return stripTime(provider, window, undefined, updated, language, now);
+  return full;
+}
+
+export function buildWeeklyChip(
+  providerState: ProviderUsageState,
+  representative: UsageWindow | null,
+  pace: PaceViewState,
+  language: "ko" | "en",
+) {
+  const weekly = weeklyChipWindow(providerState, representative);
+  if (!weekly || weekly.id === representative?.id) return null;
   const weeklyPace = canShowForecast(weekly)
     ? paceFor(pace, weekly.id)
     : undefined;
@@ -892,21 +944,44 @@ function WeeklyChip({
     `주간 ${value} 남음 · ${verdictPhrase(action)}`,
     `Weekly ${value} remaining · ${verdictPhrase(action)}`,
   );
+  const at =
+    risk && !isExhausted(weekly) ? weeklyPace?.projectedExhaustionAt : null;
+  const outAt = at == null ? null : compactWeekdayTime(at, language);
+  const name = providerDisplayName(providerState.provider);
+  const announcement = risk
+    ? text(
+        language,
+        name + " 주간 한도 소진 경고",
+        name + " weekly limit warning",
+      )
+    : null;
+  return { state, value, label, outAt, announcement };
+}
+
+function WeeklyChip({ chip }: { chip: ReturnType<typeof buildWeeklyChip> }) {
+  if (!chip)
+    return <span className="weekly-chip is-placeholder" aria-hidden="true" />;
+  const { state, value, label, outAt, announcement } = chip;
   return (
-    <span
-      className={`weekly-chip state-${state}`}
-      role="img"
-      aria-label={label}
-      title={label}
-    >
-      <span className="weekly-chip-key">7d</span>
-      <span className="weekly-chip-value">{value}</span>
-      {state === "risk" && (
-        <i className="weekly-chip-alert" aria-hidden="true">
-          !
-        </i>
-      )}
-    </span>
+    <>
+      <span className="visually-hidden" aria-live="polite">
+        {announcement}
+      </span>
+      <span
+        className={"weekly-chip state-" + state + (outAt ? " has-time" : "")}
+        aria-hidden="true"
+        title={label}
+      >
+        <span className="weekly-chip-key">7d</span>
+        <span className="weekly-chip-value">{value}</span>
+        {state === "risk" && (
+          <i className="weekly-chip-alert" aria-hidden="true">
+            !
+          </i>
+        )}
+        {outAt && <span className="weekly-chip-time">{outAt}</span>}
+      </span>
+    </>
   );
 }
 
@@ -927,6 +1002,9 @@ function MiddleLane({
   const name = providerDisplayName(providerState.provider);
   const isStale = providerState.connection === "stale";
 
+  const weeklyChip = featured
+    ? buildWeeklyChip(providerState, featured, pace, language)
+    : null;
   const identity = (
     <span className="lane-title">
       <ProviderIcon provider={providerState.provider} size={14} />
@@ -936,7 +1014,11 @@ function MiddleLane({
           <span className="sep" aria-hidden="true">
             ·
           </span>
-          <span>{laneWindowLabel(featured, language)}</span>
+          <span>
+            {weeklyChip?.outAt
+              ? periodTag(featured.windowDurationMins)
+              : laneWindowLabel(featured, language)}
+          </span>
         </>
       )}
     </span>
@@ -1033,6 +1115,7 @@ function MiddleLane({
             `Resets ${formatWeekdayTime(featured.resetsAt, language)}`,
           );
   const value = percentText(featured.remainingPercent);
+
   const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
   const gaugeLabel = [
     text(
@@ -1043,6 +1126,7 @@ function MiddleLane({
     verdictPhrase(verdict),
     timing,
     extraLabel,
+    weeklyChip?.label,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -1064,16 +1148,20 @@ function MiddleLane({
               <span className="sep" aria-hidden="true">
                 ·
               </span>
-              <span className={isStale ? "is-stale-text" : ""}>{timing}</span>
+              <span className={isStale ? "is-stale-text" : ""}>
+                {singleTiming(
+                  providerState,
+                  featured,
+                  updatedAt,
+                  language,
+                  timing,
+                )}
+              </span>
             </>
           )}
         </small>
       </div>
-      <WeeklyChip
-        providerState={providerState}
-        representative={featured}
-        pace={pace}
-      />
+      <WeeklyChip chip={weeklyChip} />
     </div>
   );
 }
@@ -1100,7 +1188,7 @@ function representativeVerdict(
 
 /**
  * One 36px row per provider when two or more are shown:
- * `[icon] 5h ▬▬▬▬ 62% 1h 42m [7d 33%]`. The full sentence lives in the row's
+ * `[icon] 5h ▬▬▬▬ 62% Reset 1h 42m [7d 33%]`. The full sentence lives in the row's
  * accessible name and tooltip.
  */
 function MiddleStrip({
@@ -1191,16 +1279,13 @@ function MiddleStrip({
   );
   const value = percentText(featured.remainingPercent);
   const windowName = laneWindowLabel(featured, language);
-  const staleText = isStale
-    ? (staleAgeLabel(providerState.lastSuccessfulAt, undefined, language) ??
-      text(language, "지연", "Delayed"))
-    : null;
   const countdown = compactCountdown(featured.resetsAt, updatedAt, language);
   const resetSentence = isStale
     ? staleLabel(providerState.lastSuccessfulAt, undefined, language)
     : featured.resetsAt === null
       ? text(language, "리셋 시각 미정", "Reset time unknown")
       : text(language, `${countdown} 후 리셋`, `Resets in ${countdown}`);
+  const weeklyChip = buildWeeklyChip(providerState, featured, pace, language);
   const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
   const label = [
     text(
@@ -1211,6 +1296,7 @@ function MiddleStrip({
     verdictPhrase(verdict),
     resetSentence,
     extraLabel,
+    weeklyChip?.label,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -1226,7 +1312,9 @@ function MiddleStrip({
       <span className="strip-period" aria-hidden="true">
         {isLunaReserve(featured) ? "R" : periodTag(featured.windowDurationMins)}
       </span>
-      <PaceGauge model={model} size="thin" label={label} />
+      <div aria-hidden="true">
+        <PaceGauge model={model} size="thin" />
+      </div>
       <strong
         className={`strip-value tone-text-${model.tone}`}
         aria-hidden="true"
@@ -1238,13 +1326,9 @@ function MiddleStrip({
         className={`strip-countdown ${isStale ? "is-stale-text" : ""}`}
         aria-hidden="true"
       >
-        {staleText ?? countdown}
+        {stripTime(providerState, featured, featuredPace, updatedAt, language)}
       </span>
-      <WeeklyChip
-        providerState={providerState}
-        representative={featured}
-        pace={pace}
-      />
+      <WeeklyChip chip={weeklyChip} />
     </div>
   );
 }

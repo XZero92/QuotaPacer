@@ -592,7 +592,9 @@ body,
   height: var(--lane-height, 36px);
   align-items: center;
   column-gap: 6px;
-  grid-template-columns: 14px 16px minmax(0, 1fr) 40px 50px 54px;
+  grid-template-columns:
+    14px 16px minmax(0, 1fr) minmax(40px, max-content)
+    minmax(50px, max-content) auto;
 }
 
 .middle-strip + .middle-strip {
@@ -631,7 +633,6 @@ body,
 }
 
 .strip-countdown {
-  overflow: hidden;
   color: var(--text-3);
   font-size: 10.5px;
   font-weight: 600;
@@ -817,6 +818,26 @@ body,
   background: rgb(255 255 255 / 4%);
   border: 1px solid var(--hairline);
   border-radius: 7px;
+}
+
+.weekly-chip.has-time {
+  width: 116px;
+}
+.weekly-chip-time {
+  font-size: 10px;
+  color: var(--danger);
+}
+.middle-strip .weekly-chip.has-time {
+  width: 62px;
+  height: 32px;
+  display: grid;
+  grid-template-columns: auto auto auto;
+  gap: 0 3px;
+  line-height: 13px;
+}
+.middle-strip .weekly-chip-time {
+  grid-column: 1/-1;
+  text-align: center;
 }
 
 .weekly-chip.is-placeholder {

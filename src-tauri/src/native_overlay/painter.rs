@@ -3586,7 +3586,16 @@ impl OverlayPainter {
                 }
             } else {
                 // Row 1 (y=9..27): [icon 14] [name] · [windowLabel] ... [weeklyChip 54px]
-                let chip_x = content_right - 54.0;
+                let chip_w = if single
+                    .weekly_chip
+                    .as_ref()
+                    .is_some_and(|c| c.out_at.is_some())
+                {
+                    116.0
+                } else {
+                    54.0
+                };
+                let chip_x = content_right - chip_w;
                 let title_max_x = if single.weekly_chip.is_some() {
                     chip_x - 8.0
                 } else {
@@ -3641,7 +3650,7 @@ impl OverlayPainter {
                 }
 
                 if let Some(ref chip) = single.weekly_chip {
-                    let chip_rect = LogicalRect::new(chip_x, 7.0, 54.0, 22.0);
+                    let chip_rect = LogicalRect::new(chip_x, 7.0, chip_w, 22.0);
                     self.draw_weekly_chip(&mut pixmap, chip_rect, chip, scale, ts);
                     hit_map.push_tooltip(
                         format!("middle:weekly:{}", single.provider.as_str()),
@@ -3818,13 +3827,24 @@ impl OverlayPainter {
                 continue;
             }
 
-            // Grid: 14px icon | 6 | 16px period | 6 | gauge(flex) | 6 | 40px val | 6 | 50px cd | 6 | 54px chip
-            let period_x = left_x + 14.0 + 6.0;
-            let gauge_x = period_x + 16.0 + 6.0;
-            let chip_x = right_x - 54.0;
+            // Reserve the whole timestamp and chip before sizing the gauge.
+            let period_x = left_x + 20.0;
+            let gauge_x = period_x + 22.0;
+            let stacked = strip
+                .weekly_chip
+                .as_ref()
+                .is_some_and(|c| c.out_at.is_some());
+            let chip_w = if stacked { 62.0 } else { 54.0 };
+            let chip_x = right_x - chip_w;
             let cd_right = chip_x - 6.0;
-            let val_right = cd_right - 50.0 - 6.0;
-            let gauge_w = (val_right - 40.0 - 6.0 - gauge_x).max(20.0);
+            let cw = strip.countdown_text.as_ref().map_or(0.0, |cd| {
+                self.measure_text_width(cd, 10.5, Weight::SEMIBOLD, scale)
+            });
+            let val_right = cd_right - cw.max(50.0) - 6.0;
+            let val_w = strip.value.as_ref().map_or(0.0, |v| {
+                self.measure_text_width(v, 13.0, Weight::BOLD, scale)
+            }) + if strip.alert { 14.0 } else { 0.0 };
+            let gauge_w = (val_right - val_w.max(40.0) - 6.0 - gauge_x).max(0.0);
 
             if let Some(ref period) = strip.period {
                 self.draw_text_clipped(
@@ -3872,23 +3892,21 @@ impl OverlayPainter {
 
             if let Some(ref cd) = strip.countdown_text {
                 let col = if strip.is_stale { WARN } else { TEXT_3 };
-                let cw = self.measure_text_width(cd, 10.5, Weight::SEMIBOLD, scale);
-                let cx = (cd_right - cw).max(val_right + 4.0);
-                self.draw_text_clipped(
+                self.draw_text(
                     &mut pixmap,
                     cd,
-                    cx,
+                    cd_right - cw,
                     cy - 6.0,
                     10.5,
                     Weight::SEMIBOLD,
                     col,
-                    50.0,
                     scale,
                 );
             }
 
             if let Some(ref chip) = strip.weekly_chip {
-                let chip_rect = LogicalRect::new(chip_x, cy - 11.0, 54.0, 22.0);
+                let h = if stacked { 32.0 } else { 22.0 };
+                let chip_rect = LogicalRect::new(chip_x, cy - h / 2.0, chip_w, h);
                 self.draw_weekly_chip(&mut pixmap, chip_rect, chip, scale, ts);
                 hit_map.push_tooltip(
                     format!("middle:weekly:{}", strip.provider.as_str()),
@@ -3899,7 +3917,7 @@ impl OverlayPainter {
 
             hit_map.push_tooltip(
                 format!("middle:strip:{}", strip.provider.as_str()),
-                LogicalRect::new(left_x, y, chip_x - left_x, lane_h),
+                LogicalRect::new(left_x, y, cd_right - left_x, lane_h),
                 strip.aria_label.clone(),
             );
         }
@@ -4258,6 +4276,22 @@ impl OverlayPainter {
             None,
         );
 
+        let mut rect = rect;
+        if let Some(at) = &chip.out_at {
+            let w = self.measure_text_width(at, 10.0, Weight::SEMIBOLD, scale);
+            let stacked = rect.h > 22.0;
+            let (x, y) = if stacked {
+                (rect.x + (rect.w - w) / 2.0, rect.y + 16.0)
+            } else {
+                (rect.x + rect.w - w - 6.0, rect.y + 5.5)
+            };
+            self.draw_text(pixmap, at, x, y, 10.0, Weight::SEMIBOLD, val_col, scale);
+            if stacked {
+                rect.y -= 2.5;
+            } else {
+                rect.w = 54.0;
+            }
+        }
         let key_w = self.measure_text_width("7d", 10.0, Weight::BOLD, scale);
         let val_w = self.measure_text_width(&chip.value, 11.0, Weight::SEMIBOLD, scale);
         let alert_w = if chip.state == WeeklyChipState::Risk {

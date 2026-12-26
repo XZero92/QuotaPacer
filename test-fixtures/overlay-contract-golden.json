@@ -204,9 +204,11 @@
               },
               "value": "68%",
               "alert": false,
-              "countdownText": "2시간 15분",
-              "ariaLabel": "Codex 5시간 68% 남음 · 충분 · 2시간 15분 후 리셋",
+              "countdownText": "리셋 2시간 15분",
+              "ariaLabel": "Codex 5시간 68% 남음 · 충분 · 2시간 15분 후 리셋 · 주간 62% 남음 · 5시까지 10%p 여유",
               "weeklyChip": {
+                "outAt": null,
+                "announcement": null,
                 "state": "ok",
                 "value": "62%",
                 "label": "주간 62% 남음 · 5시까지 10%p 여유"
@@ -237,9 +239,11 @@
               },
               "value": "41%",
               "alert": false,
-              "countdownText": "1시간 41분",
-              "ariaLabel": "Claude Code 5시간 41% 남음 · 추세 확인 중 · 1시간 41분 후 리셋 · 추가 사용량 활성",
+              "countdownText": "리셋 1시간 41분",
+              "ariaLabel": "Claude Code 5시간 41% 남음 · 추세 확인 중 · 1시간 41분 후 리셋 · 추가 사용량 활성 · 주간 36% 남음 · 목 07:00 소진 · 1일 8시간 일찍",
               "weeklyChip": {
+                "outAt": "목 07:00",
+                "announcement": "Claude Code 주간 한도 소진 경고",
                 "state": "risk",
                 "value": "36%",
                 "label": "주간 36% 남음 · 목 07:00 소진 · 1일 8시간 일찍"
@@ -270,9 +274,11 @@
               },
               "value": "18%",
               "alert": true,
-              "countdownText": "2시간 51분",
-              "ariaLabel": "Antigravity Gemini · 5시간 18% 남음 · 약 40분 후 소진 · 2시간 51분 후 리셋",
+              "countdownText": "소진 약 40분",
+              "ariaLabel": "Antigravity Gemini · 5시간 18% 남음 · 약 40분 후 소진 · 2시간 51분 후 리셋 · 주간 80% 남음 · 예측 준비 중",
               "weeklyChip": {
+                "outAt": null,
+                "announcement": null,
                 "state": "ok",
                 "value": "80%",
                 "label": "주간 80% 남음 · 예측 준비 중"
@@ -1402,7 +1408,7 @@
               },
               "value": "64%",
               "alert": false,
-              "countdownText": "2일 18시간",
+              "countdownText": "리셋 2일 18시간",
               "ariaLabel": "Codex Luna Reserve 64% 남음 · Reserve 사용 중 · 2일 18시간 후 리셋",
               "weeklyChip": null
             },
@@ -1427,7 +1433,7 @@
               },
               "value": "0%",
               "alert": true,
-              "countdownText": "2시간 15분",
+              "countdownText": "리셋 2시간 15분",
               "ariaLabel": "Claude Code 5시간 0% 남음 · 소진 · 세션 보고값 · 2시간 15분 후 리셋 · 추가 사용량 활성",
               "weeklyChip": null
             }
@@ -1778,7 +1784,7 @@
               },
               "value": "55%",
               "alert": false,
-              "countdownText": "30분 전",
+              "countdownText": "지연 30분",
               "ariaLabel": "Antigravity Gemini · 5시간 55% 남음 · 새 값 대기 · 업데이트 지연 · 30분 전",
               "weeklyChip": null
             }
@@ -2767,9 +2773,11 @@
               },
               "value": "68%",
               "alert": false,
-              "countdownText": "2h 15m",
-              "ariaLabel": "Codex 5 hours 68% remaining · Enough · Resets in 2h 15m",
+              "countdownText": "Reset 2h 15m",
+              "ariaLabel": "Codex 5 hours 68% remaining · Enough · Resets in 2h 15m · Weekly 62% remaining · 10 pp left till 5 AM",
               "weeklyChip": {
+                "outAt": null,
+                "announcement": null,
                 "state": "ok",
                 "value": "62%",
                 "label": "Weekly 62% remaining · 10 pp left till 5 AM"
@@ -2800,9 +2808,11 @@
               },
               "value": "41%",
               "alert": false,
-              "countdownText": "1h 41m",
-              "ariaLabel": "Claude Code 5 hours 41% remaining · Checking trend · Resets in 1h 41m · Extra usage active",
+              "countdownText": "Reset 1h 41m",
+              "ariaLabel": "Claude Code 5 hours 41% remaining · Checking trend · Resets in 1h 41m · Extra usage active · Weekly 36% remaining · Out Thu 7:00 AM · 1d 8h early",
               "weeklyChip": {
+                "outAt": "Thu 07:00",
+                "announcement": "Claude Code weekly limit warning",
                 "state": "risk",
                 "value": "36%",
                 "label": "Weekly 36% remaining · Out Thu 7:00 AM · 1d 8h early"
@@ -2833,9 +2843,11 @@
               },
               "value": "18%",
               "alert": true,
-              "countdownText": "2h 51m",
-              "ariaLabel": "Antigravity Gemini · 5 hours 18% remaining · Runs out in about 40m · Resets in 2h 51m",
+              "countdownText": "Out ~40m",
+              "ariaLabel": "Antigravity Gemini · 5 hours 18% remaining · Runs out in about 40m · Resets in 2h 51m · Weekly 80% remaining · Preparing forecast",
               "weeklyChip": {
+                "outAt": null,
+                "announcement": null,
                 "state": "ok",
                 "value": "80%",
                 "label": "Weekly 80% remaining · Preparing forecast"
@@ -3965,7 +3977,7 @@
               },
               "value": "64%",
               "alert": false,
-              "countdownText": "2d 18h",
+              "countdownText": "Reset 2d 18h",
               "ariaLabel": "Codex Luna Reserve 64% remaining · Reserve in use · Resets in 2d 18h",
               "weeklyChip": null
             },
@@ -3990,7 +4002,7 @@
               },
               "value": "0%",
               "alert": true,
-              "countdownText": "2h 15m",
+              "countdownText": "Reset 2h 15m",
               "ariaLabel": "Claude Code 5 hours 0% remaining · Exhausted · Session reported · Resets in 2h 15m · Extra usage active",
               "weeklyChip": null
             }
@@ -4341,7 +4353,7 @@
               },
               "value": "55%",
               "alert": false,
-              "countdownText": "30 min ago",
+              "countdownText": "Late 30m",
               "ariaLabel": "Antigravity Gemini · 5 hours 55% remaining · Awaiting update · Update delayed · 30 min ago",
               "weeklyChip": null
             }

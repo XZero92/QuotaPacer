@@ -4,7 +4,13 @@ import rawGolden from "../test-fixtures/overlay-contract-golden.json";
 import { text } from "./i18n";
 import { projectOverlayLayout } from "./layoutProjection";
 import { laneDrawerHeight, drawerShape } from "./LaneDrawer";
-import { compactCountdown, periodTag } from "./Overlay";
+import {
+  compactCountdown,
+  periodTag,
+  buildWeeklyChip,
+  stripTime,
+  singleTiming,
+} from "./Overlay";
 import { gaugeDescription } from "./PaceGauge";
 import {
   allocationOverrunPieces,
@@ -34,7 +40,6 @@ import {
   observedVerdict,
   verdictPhrase,
   weekdayLabel,
-  weeklyChipWindow,
   otherWeeklyWarning,
   windowVerdict,
   type Verdict,
@@ -311,32 +316,6 @@ function buildProviderMeta(
       : null,
     freshness,
   };
-}
-
-function buildWeeklyChip(
-  providerState: ProviderUsageState,
-  representative: UsageWindow | null,
-  pace: PaceViewState,
-  language: Language,
-) {
-  const weekly = weeklyChipWindow(providerState, representative);
-  if (!weekly || weekly.id === representative?.id) return null;
-  const weeklyPace = canShowForecast(weekly)
-    ? pace.windows.find((w) => w.windowId === weekly.id)
-    : undefined;
-  const risk =
-    (weekly.freshness !== "stale" && isExhausted(weekly)) ||
-    hasConfirmedEarlyExhaustion(weeklyPace, weekly.resetsAt);
-  const overPlan = paceTone(weekly, weeklyPace) === "warning";
-  const state = risk ? "risk" : overPlan ? "over" : "ok";
-  const value = percentText(weekly.remainingPercent);
-  const action = longWindowAction(weekly, weeklyPace, language);
-  const label = text(
-    language,
-    `주간 ${value} 남음 · ${verdictPhrase(action)}`,
-    `Weekly ${value} remaining · ${verdictPhrase(action)}`,
-  );
-  return { state, value, label };
 }
 
 function representativeVerdict(
@@ -671,6 +650,7 @@ function projectMiddle(
             );
     const value = percentText(featured.remainingPercent);
     const windowLabel = laneWindowLabel(featured, language);
+    const weeklyChip = buildWeeklyChip(providerState, featured, pace, language);
     const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
     const ariaLabel = [
       text(
@@ -681,6 +661,7 @@ function projectMiddle(
       verdictPhrase(verdict),
       timing,
       extraLabel,
+      weeklyChip?.label,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -692,7 +673,9 @@ function projectMiddle(
         providerName: name,
         isStatus: false,
         isStale,
-        windowLabel,
+        windowLabel: weeklyChip?.outAt
+          ? periodTag(featured.windowDurationMins)
+          : windowLabel,
         statusTitle: null,
         statusDetail: null,
         action: null,
@@ -700,9 +683,16 @@ function projectMiddle(
         gauge: model,
         value,
         verdict: normalizeVerdict(verdict),
-        timing,
+        timing: singleTiming(
+          providerState,
+          featured,
+          updatedAt,
+          language,
+          timing,
+          nowMs,
+        ),
         ariaLabel,
-        weeklyChip: buildWeeklyChip(providerState, featured, pace, language),
+        weeklyChip,
       },
       strips: [],
       hiddenRiskLabel,
@@ -753,16 +743,13 @@ function projectMiddle(
     );
     const value = percentText(featured.remainingPercent);
     const windowName = laneWindowLabel(featured, language);
-    const staleText = isStale
-      ? (staleAgeLabel(providerState.lastSuccessfulAt, nowMs, language) ??
-        text(language, "지연", "Delayed"))
-      : null;
     const countdown = compactCountdown(featured.resetsAt, updatedAt, language);
     const resetSentence = isStale
       ? staleLabel(providerState.lastSuccessfulAt, nowMs, language)
       : featured.resetsAt === null
         ? text(language, "리셋 시각 미정", "Reset time unknown")
         : text(language, `${countdown} 후 리셋`, `Resets in ${countdown}`);
+    const weeklyChip = buildWeeklyChip(providerState, featured, pace, language);
     const extraLabel = extraUsageBadgeLabel(providerState.extraUsage, language);
     const ariaLabel = [
       text(
@@ -773,6 +760,7 @@ function projectMiddle(
       verdictPhrase(verdict),
       resetSentence,
       extraLabel,
+      weeklyChip?.label,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -791,9 +779,16 @@ function projectMiddle(
       gauge: model,
       value,
       alert: verdict.alert,
-      countdownText: staleText ?? countdown,
+      countdownText: stripTime(
+        providerState,
+        featured,
+        featuredPace,
+        updatedAt,
+        language,
+        nowMs,
+      ),
       ariaLabel,
-      weeklyChip: buildWeeklyChip(providerState, featured, pace, language),
+      weeklyChip,
     };
   });
 

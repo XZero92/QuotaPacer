@@ -2053,6 +2053,8 @@ pub enum WeeklyChipState {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeeklyChipModel {
+    pub out_at: Option<String>,
+    pub announcement: Option<String>,
     pub state: WeeklyChipState,
     pub value: String,
     pub label: String,
@@ -2087,7 +2089,28 @@ pub fn build_weekly_chip(
         Language::Ko => format!("주간 {value} 남음 · {phrase}"),
         Language::En => format!("Weekly {value} remaining · {phrase}"),
     };
+    let out_at = weekly_pace
+        .filter(|_| risk && !is_exhausted(weekly))
+        .and_then(|p| p.projected_exhaustion_at)
+        .and_then(|at| clock.wall_parts(at))
+        .map(|dt| {
+            format!(
+                "{} {:02}:{:02}",
+                weekday_short(dt.weekday, language),
+                dt.hour,
+                dt.minute
+            )
+        });
+    let announcement = risk.then(|| {
+        let name = provider.provider.display_name();
+        match language {
+            Language::Ko => format!("{name} 주간 한도 소진 경고"),
+            Language::En => format!("{name} weekly limit warning"),
+        }
+    });
     Some(WeeklyChipModel {
+        out_at,
+        announcement,
         state,
         value,
         label,
@@ -2571,6 +2594,42 @@ fn middle_status_action(
     ))
 }
 
+fn strip_time(
+    provider: &ProviderUsageState,
+    window: &UsageWindow,
+    pace: Option<&PaceWindowView>,
+    updated: Option<i64>,
+    clock: ClockContext,
+    language: Language,
+) -> String {
+    if provider.connection == ConnectionState::Stale {
+        let Some(last) = provider.last_successful_at else {
+            return text(language, "지연", "Late").into();
+        };
+        let minutes = (clock.now_ms / 1000 - last).max(0) / 60;
+        let duration = format_lead_duration(minutes * 60, language);
+        return match language {
+            Language::Ko => format!("지연 {duration}"),
+            Language::En => format!("Late {duration}"),
+        };
+    }
+    if !is_exhausted(window) && has_confirmed_early_exhaustion(pace, window.resets_at) {
+        if let (Some(at), Some(now)) = (pace.and_then(|p| p.projected_exhaustion_at), updated) {
+            let seconds = (at - now).max(0);
+            let duration = format_lead_duration(((seconds + 150) / 300 * 300).max(60), language);
+            return match language {
+                Language::Ko => format!("소진 약 {duration}"),
+                Language::En => format!("Out ~{duration}"),
+            };
+        }
+    }
+    let duration = compact_countdown(window.resets_at, updated, language);
+    match language {
+        Language::Ko => format!("리셋 {duration}"),
+        Language::En => format!("Reset {duration}"),
+    }
+}
+
 pub fn build_middle_overlay(
     usage: &UsageViewState,
     pace: &PaceViewState,
@@ -2690,15 +2749,27 @@ pub fn build_middle_overlay(
                 if let Some(el) = extra_label {
                     parts.push(el.to_string());
                 }
-                let aria_label = parts.join(" · ");
                 let weekly_chip =
                     build_weekly_chip(provider, Some(featured), pace, clock, language);
+                if let Some(chip) = &weekly_chip {
+                    parts.push(chip.label.clone());
+                }
+                let aria_label = parts.join(" · ");
                 MiddleSingleLaneModel {
                     provider: provider.provider,
                     provider_name: name,
                     is_status: false,
                     is_stale,
-                    window_label: Some(window_lbl),
+                    window_label: Some(
+                        if weekly_chip
+                            .as_ref()
+                            .is_some_and(|chip| chip.out_at.is_some())
+                        {
+                            period_tag(featured.window_duration_mins)
+                        } else {
+                            window_lbl
+                        },
+                    ),
                     status_title: None,
                     status_detail: None,
                     action: None,
@@ -2706,7 +2777,18 @@ pub fn build_middle_overlay(
                     gauge: Some(model),
                     value: Some(value),
                     verdict: Some(verdict),
-                    timing: Some(timing),
+                    timing: Some(
+                        if (is_stale && featured.resets_at.is_none_or(|r| r > clock.now_ms / 1000))
+                            || (!is_stale
+                                && is_short_window(featured)
+                                && featured.resets_at.is_some()
+                                && updated_at.is_some())
+                        {
+                            strip_time(provider, featured, None, updated_at, clock, language)
+                        } else {
+                            timing
+                        },
+                    ),
                     aria_label,
                     weekly_chip,
                 }
@@ -2765,14 +2847,6 @@ pub fn build_middle_overlay(
                     representative_verdict(featured, featured_pace, updated_at, clock, language);
                 let value = percent_text(featured.remaining_percent);
                 let window_name = lane_window_label(featured, language);
-                let stale_text = if is_stale {
-                    Some(
-                        stale_age_label(provider.last_successful_at, clock.now_ms, language)
-                            .unwrap_or_else(|| text(language, "지연", "Delayed").to_string()),
-                    )
-                } else {
-                    None
-                };
                 let countdown = compact_countdown(featured.resets_at, updated_at, language);
                 let reset_sentence = if is_stale {
                     stale_label(provider.last_successful_at, clock.now_ms, language)
@@ -2796,7 +2870,6 @@ pub fn build_middle_overlay(
                 if let Some(el) = extra_label {
                     parts.push(el.to_string());
                 }
-                let aria_label = parts.join(" · ");
                 let period = if is_luna_reserve(featured) {
                     "R".to_string()
                 } else {
@@ -2804,6 +2877,10 @@ pub fn build_middle_overlay(
                 };
                 let weekly_chip =
                     build_weekly_chip(provider, Some(featured), pace, clock, language);
+                if let Some(chip) = &weekly_chip {
+                    parts.push(chip.label.clone());
+                }
+                let aria_label = parts.join(" · ");
                 strips.push(MiddleStripModel {
                     provider: provider.provider,
                     provider_name: name,
@@ -2816,7 +2893,14 @@ pub fn build_middle_overlay(
                     gauge: Some(model),
                     value: Some(value),
                     alert: verdict.alert,
-                    countdown_text: Some(stale_text.unwrap_or(countdown)),
+                    countdown_text: Some(strip_time(
+                        provider,
+                        featured,
+                        featured_pace,
+                        updated_at,
+                        clock,
+                        language,
+                    )),
                     aria_label,
                     weekly_chip,
                 });

@@ -99,6 +99,12 @@ export function formatClockHour(timestamp: number, language: Language) {
     : formatClockTime(date, language);
 }
 
+/** Both chip locales use a 24-hour clock to fit the weekday. */
+export function compactWeekdayTime(timestamp: number, language: Language) {
+  const date = new Date(timestamp * 1000);
+  return formatWeekday(date, language) + " " + format24HourTime(date, "ko");
+}
+
 /** "토 21:00" / "Sat 9:00 PM". */
 export function formatWeekdayTime(timestamp: number, language: Language) {
   const date = new Date(timestamp * 1_000);

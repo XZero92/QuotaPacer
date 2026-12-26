@@ -429,6 +429,22 @@ pub fn build_small_a11y_tree(
     )
 }
 
+// Keep the live text independent of percentage and forecast time updates.
+fn weekly_warning(
+    b: &mut TreeBuilder,
+    row: &mut Node,
+    provider: crate::usage::ProviderId,
+    chip: Option<&crate::overlay_model::WeeklyChipModel>,
+) {
+    if let Some(message) = chip.and_then(|c| c.announcement.as_deref()) {
+        let mut warning = Node::new(Role::Label);
+        warning.set_live(Live::Polite);
+        warning.set_value(message);
+        let id = NodeId((1 << 31) + provider as u64);
+        row.set_children(vec![b.push_node(id, warning)]);
+    }
+}
+
 pub fn build_middle_a11y_tree(
     model: &MiddleOverlayModel,
     hit_map: &OverlayHitMap,
@@ -460,6 +476,12 @@ pub fn build_middle_a11y_tree(
         let lid = b.alloc_id();
         let mut lnode = Node::new(Role::Group);
         lnode.set_label(single.aria_label.as_str());
+        weekly_warning(
+            &mut b,
+            &mut lnode,
+            single.provider,
+            single.weekly_chip.as_ref(),
+        );
         lnode.set_bounds(b.phys_rect(LogicalRect::new(0.0, 0.0, lw - 32.0, lh)));
         if let Some(ref v) = single.value {
             lnode.set_value(v.as_str());
@@ -499,6 +521,12 @@ pub fn build_middle_a11y_tree(
             let sid = b.alloc_id();
             let mut snode = Node::new(Role::Group);
             snode.set_label(strip.aria_label.as_str());
+            weekly_warning(
+                &mut b,
+                &mut snode,
+                strip.provider,
+                strip.weekly_chip.as_ref(),
+            );
             snode.set_bounds(b.phys_rect(LogicalRect::new(6.0, sy, lw - 34.0, 36.0)));
             if let Some(ref v) = strip.value {
                 snode.set_value(v.as_str());
@@ -1006,6 +1034,7 @@ mod tests {
         let ui_ctx: HashMap<ProviderId, ProviderUiContext> = HashMap::new();
         let mut painter = OverlayPainter::new(None);
 
+        let mut saw_weekly_warning = false;
         let mut saw_chips = false;
         let mut saw_numeric_lane = false;
         let mut saw_popover_dialog = false;
@@ -1031,6 +1060,30 @@ mod tests {
             let snap = build_middle_a11y_tree(&middle, &hm, None, 1.0);
             assert!(snap.control_map.values().any(|c| c == &ControlId::MoreMenu));
 
+            for chip in middle
+                .strips
+                .iter()
+                .filter_map(|s| s.weekly_chip.as_ref())
+                .chain(middle.single.iter().filter_map(|s| s.weekly_chip.as_ref()))
+            {
+                assert!(snap
+                    .tree
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label().is_some_and(|label| label.contains(&chip.label))));
+                if let Some(message) = &chip.announcement {
+                    saw_weekly_warning = true;
+                    assert_eq!(
+                        snap.tree
+                            .nodes
+                            .iter()
+                            .filter(|(_, n)| n.live() == Some(Live::Polite)
+                                && n.value() == Some(message.as_str()))
+                            .count(),
+                        1
+                    );
+                }
+            }
             let large = build_large_overlay(
                 &usage,
                 &scenario.pace,
@@ -1108,6 +1161,7 @@ mod tests {
             }
         }
 
+        assert!(saw_weekly_warning);
         assert!(saw_chips);
         assert!(saw_numeric_lane);
         assert!(saw_popover_dialog);

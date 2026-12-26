@@ -383,7 +383,7 @@ describe("QuotaPacer 오버레이", () => {
     expect(await screen.findByText("5시간")).toBeInTheDocument();
     expect(screen.getByText("80%")).toBeInTheDocument();
     expect(screen.getByText("충분")).toBeInTheDocument();
-    expect(screen.getByText("1시간 후 초기화")).toBeInTheDocument();
+    expect(screen.getByText("리셋 1시간")).toBeInTheDocument();
     const chip = container.querySelector(".weekly-chip") as HTMLElement;
     expect(chip).toHaveTextContent("7d41%");
     expect(chip).toHaveClass("state-ok");
@@ -417,6 +417,18 @@ describe("QuotaPacer 오버레이", () => {
     },
   );
 
+  it("Middle 단일 서비스는 주간 소진 시각을 칩과 접근성 이름에 함께 표시한다", async () => {
+    mockStartup({
+      usage: mainView(["claude_code"]),
+      pace: MAIN_PACE,
+      saved: ["claude_code"],
+    });
+    const { container } = render(<App />);
+    expect(await screen.findByText("금 11:00")).toBeInTheDocument();
+    expect(container.querySelector(".pace-gauge")).toHaveAccessibleName(
+      /Claude Code 5시간 .*주간 25% 남음 · 금 11:00 소진/,
+    );
+  });
   it("Middle N=3은 36px 단일행 스트립으로 쌓고 위험한 7d 칩을 강조한다", async () => {
     mockStartup({ usage: mainView(), pace: MAIN_PACE });
     const { container } = render(<App />);
@@ -428,7 +440,7 @@ describe("QuotaPacer 오버레이", () => {
     expect(claude.querySelector(".strip-period")).toHaveTextContent("5h");
     // Countdown is unambiguous (never "3:05").
     expect(claude.querySelector(".strip-countdown")).toHaveTextContent(
-      "3시간 5분",
+      "소진 약 40분",
     );
     expect(claude.querySelector(".strip-value")).toHaveTextContent("!18%");
     expect(
@@ -441,10 +453,14 @@ describe("QuotaPacer 오버레이", () => {
     const chips = [...container.querySelectorAll(".weekly-chip")];
     expect(chips.map((chip) => chip.textContent)).toEqual([
       "7d41%",
-      "7d25%!",
+      "7d25%!금 11:00",
       "7d64%",
     ]);
     expect(chips[1]).toHaveClass("state-risk");
+    expect(claude).toHaveAccessibleName(/주간 25% 남음 · 금 11:00 소진/);
+    expect(claude.querySelector('[aria-live="polite"]')).toHaveTextContent(
+      "Claude Code 주간 한도 소진 경고",
+    );
     expect(container.querySelector(".other-provider-risk-dot")).toBeNull();
   });
 
