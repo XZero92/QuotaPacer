@@ -18,12 +18,14 @@ use std::time::Instant;
 
 pub const DURATION_CONTROL_MS: f32 = 120.0;
 pub const DURATION_CHEVRON_MS: f32 = 140.0;
+pub const DURATION_REFRESH_PULSE_MS: f32 = 750.0;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum TransitionKey {
     MoreMenuOpacity,
     MoreMenuHover,
     MoreMenuPress,
+    RefreshPulse,
     ChipActive(ProviderId),
     ChipHover(ProviderId),
     PeekHighlight(String),
@@ -110,6 +112,7 @@ pub struct TransitionValues {
     pub more_menu_opacity: Option<f32>,
     pub more_menu_hover: Option<f32>,
     pub more_menu_press: Option<f32>,
+    pub refresh_pulse: Option<f32>,
     pub chip_active: HashMap<ProviderId, f32>,
     pub chip_hover: HashMap<ProviderId, f32>,
     pub peek_highlight: HashMap<String, f32>,
@@ -183,6 +186,19 @@ impl TransitionTracker {
         true
     }
 
+    /// Starts a one-shot pulse from `1.0` down to `0.0` over `duration_ms`.
+    pub fn trigger_pulse(&mut self, key: TransitionKey, duration_ms: f32, now: Instant) {
+        self.active.insert(
+            key,
+            ActiveTransition {
+                from: 1.0,
+                to: 0.0,
+                started_at: now,
+                duration_ms,
+            },
+        );
+    }
+
     /// Evaluates all channels at `now`, prunes finished transitions into `settled`, and returns
     /// `(snapshot, still_active)`.
     pub fn sample_and_prune(&mut self, now: Instant) -> (TransitionValues, bool) {
@@ -217,6 +233,7 @@ fn store_value(out: &mut TransitionValues, key: &TransitionKey, val: f32) {
         TransitionKey::MoreMenuOpacity => out.more_menu_opacity = Some(val),
         TransitionKey::MoreMenuHover => out.more_menu_hover = Some(val),
         TransitionKey::MoreMenuPress => out.more_menu_press = Some(val),
+        TransitionKey::RefreshPulse => out.refresh_pulse = Some(val),
         TransitionKey::ChipActive(p) => {
             out.chip_active.insert(*p, val);
         }

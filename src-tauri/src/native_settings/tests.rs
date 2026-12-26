@@ -15,6 +15,8 @@ fn session(id: u64, language: Language) -> SettingsSession {
     SettingsSession {
         session_id: id,
         launch_at_login: false,
+        overlay_visible: true,
+        weekly_reset_at: None,
         settings: EditableSettings {
             language,
             pace_settings: PaceSettings::default(),
@@ -110,9 +112,30 @@ fn service_order_hints_and_status_do_not_modify_the_draft() {
     assert!(!model.saved_provider(ProviderId::Codex).unwrap().enabled);
 }
 
+fn enable_provider(model: &mut Model, provider: ProviderId) {
+    if let Some(entry) = model
+        .draft
+        .providers
+        .iter_mut()
+        .find(|entry| entry.provider == provider)
+    {
+        entry.enabled = true;
+    }
+}
+
+fn enable_all_providers(language: Language) -> Model {
+    let mut s = session(7, language);
+    for entry in &mut s.settings.providers {
+        entry.enabled = true;
+    }
+    let mut model = Model::new(s.settings.clone(), None);
+    model.set_session(s);
+    model
+}
+
 #[test]
 fn cli_picker_validates_before_replacing_and_reset_is_a_draft() {
-    let mut model = model(Language::En);
+    let mut model = enable_all_providers(Language::En);
     let target = Target::Choose(ProviderId::Codex);
     assert!(matches!(
         click(&mut model, target.clone()),
@@ -148,7 +171,7 @@ fn cli_picker_validates_before_replacing_and_reset_is_a_draft() {
 
 #[test]
 fn permission_result_and_deferred_close_preserve_app_draft_rules() {
-    let mut model = model(Language::En);
+    let mut model = enable_all_providers(Language::En);
     let target = Target::Notifications(ProviderId::Codex);
     assert!(matches!(
         click(&mut model, target.clone()),
@@ -174,8 +197,16 @@ fn permission_result_and_deferred_close_preserve_app_draft_rules() {
 #[test]
 fn history_is_immediate_and_does_not_dirty_the_form() {
     let mut model = model(Language::Ko);
+    assert!(click(&mut model, Target::DeleteHistory).is_none());
+    assert!(model.confirm_clear_history);
+    assert_eq!(model.focus, Some(Target::CancelClearHistory));
+    click(&mut model, Target::CancelClearHistory);
+    assert!(!model.confirm_clear_history);
+    assert!(!model.clearing_history);
+
+    assert!(click(&mut model, Target::DeleteHistory).is_none());
     assert!(matches!(
-        click(&mut model, Target::DeleteHistory),
+        click(&mut model, Target::ConfirmClearHistory),
         Some(Effect::ClearHistory)
     ));
     assert!(model.clearing_history);
@@ -184,10 +215,37 @@ fn history_is_immediate_and_does_not_dirty_the_form() {
 }
 
 #[test]
-fn global_save_captures_all_edits_and_cancel_closes_new_session() {
+fn disabled_provider_cards_collapse_and_ctrl_s_saves_draft() {
     let mut model = model(Language::En);
+    let collapsed = Frame::build(&mut model);
+    assert!(collapsed
+        .body_rect(&Target::Choose(ProviderId::Codex))
+        .is_none());
+    click(&mut model, Target::Enabled(ProviderId::Codex));
+    let expanded = Frame::build(&mut model);
+    assert!(expanded
+        .body_rect(&Target::Choose(ProviderId::Codex))
+        .is_some());
+    assert!(tree_has_text(
+        &expanded,
+        &model,
+        "You have unsaved changes."
+    ));
+
+    let save_effect = model
+        .input(WindowInputEvent::Key(KeyEvent::Save), &expanded, 1.0)
+        .effect;
+    assert!(matches!(
+        save_effect,
+        Some(Effect::Save { close: false, .. })
+    ));
+}
+
+#[test]
+fn global_save_captures_all_edits_and_cancel_closes_new_session() {
+    let mut model = enable_all_providers(Language::En);
     click(&mut model, Target::Launch);
-    click(&mut model, Target::Preset(2));
+    click(&mut model, Target::Preset(3));
     click(&mut model, Target::Consent);
     click(&mut model, Target::Notifications(ProviderId::Codex));
     model.finish_permission(ProviderId::Codex, Ok(true));
@@ -250,9 +308,10 @@ fn services_and_plan_deep_links_move_scroll_without_moving_focus() {
     model.section = Some(Section::Plan);
     Frame::build(&mut model);
     let plan = model.scroll;
+    assert!(plan > 0.0);
     model.section = Some(Section::Services);
     let frame = Frame::build(&mut model);
-    assert!(model.scroll > plan);
+    assert!(model.scroll < plan);
     assert!(frame
         .body_rect(&Target::Enabled(ProviderId::Codex))
         .is_some_and(|rect| frame.viewport.contains(rect.x, rect.y)));
@@ -261,7 +320,7 @@ fn services_and_plan_deep_links_move_scroll_without_moving_focus() {
 
 #[test]
 fn protected_scope_and_unobserved_hidden_scope_are_independent() {
-    let mut model = model(Language::En);
+    let mut model = enable_all_providers(Language::En);
     let provider = ProviderId::Antigravity;
     let info = model
         .discovery
@@ -305,7 +364,7 @@ fn protected_scope_and_unobserved_hidden_scope_are_independent() {
 
 #[test]
 fn statusline_shows_original_command_then_requests_the_confirmed_effect() {
-    let mut model = model(Language::En);
+    let mut model = enable_all_providers(Language::En);
     let mut profile = profile(StatusLineStatus::External);
     profile.decoded_original_command = Some("original --arg".into());
     profile.current_command = Some("wrapper --chain".into());
@@ -501,6 +560,7 @@ fn confirmation_dialogs_cover_the_background_and_order_buttons_left_to_right() {
             };
             let profile = profile(status);
             let target = Target::StatusLine(profile.settings_path.clone(), action);
+            enable_provider(&mut model, ProviderId::ClaudeCode);
             model.profiles = vec![profile];
             model.section = Some(Section::Services);
             click(&mut model, target);
@@ -614,7 +674,7 @@ fn pointer_focus_has_no_ring_until_keyboard_input_in_an_active_window() {
 
 #[test]
 fn executable_actions_follow_reading_order_and_profile_paths_share_metadata_rows() {
-    let mut model = model(Language::En);
+    let mut model = enable_all_providers(Language::En);
     let codex = ProviderId::Codex;
     model
         .draft

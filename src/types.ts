@@ -256,6 +256,8 @@ export interface SettingsSession {
   settings: EditableSettings;
   launchAtLogin: boolean;
   providerDiscovery: ProviderDiscoveryInfo[];
+  overlayVisible?: boolean;
+  weeklyResetAt?: number | null;
 }
 
 export interface OverlayAppearance {

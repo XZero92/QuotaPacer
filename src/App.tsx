@@ -105,7 +105,9 @@ function App() {
     Partial<Record<ProviderId, string | null>>
   >({});
   const [sizeReady, setSizeReady] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const draggingRef = useRef(false);
+  const refreshTimerRef = useRef<number | null>(null);
   const lastAppearanceUpdateIdRef = useRef(-1);
 
   const applyAppearanceUpdate = useCallback(
@@ -401,10 +403,23 @@ function App() {
       // The popover closed on its own (light dismiss, Esc inside it, hidden or
       // resized overlay, settings opened): clear the open lane.
       listen("ui://lane-popover-closed", () => setPeekWindowId(null)),
+      listen("ui://refresh-started", () => {
+        setRefreshing(true);
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current);
+        }
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null;
+          setRefreshing(false);
+        }, 750);
+      }),
     ];
     return () => {
       active = false;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
       for (const unlisten of unlisteners) {
         void unlisten.then((dispose) => dispose());
       }
@@ -460,7 +475,7 @@ function App() {
       <main
         className={`overlay size-${sizeMode} ${sizeReady ? "is-size-ready" : ""} ${
           appearancePhase === "preview" ? "is-appearance-previewing" : ""
-        }`}
+        } ${refreshing ? "is-refreshing" : ""}`}
         style={
           {
             "--overlay-opacity": opacity / 100,

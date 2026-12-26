@@ -104,6 +104,36 @@ pub(super) async fn begin_settings_session(
 
 const CLOSED: &str = "설정 창이 닫혔습니다.";
 
+fn is_overlay_visible(app: &tauri::AppHandle) -> bool {
+    if crate::is_native_overlay(app) {
+        return app
+            .try_state::<std::sync::Arc<native_overlay::NativeOverlayController>>()
+            .and_then(|ctrl| ctrl.main_window_rect())
+            .is_some();
+    }
+    app.get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(true)
+}
+
+fn current_weekly_reset_at(state: &AppState) -> Option<i64> {
+    let usage = state.usage.state();
+    for provider in &usage.providers {
+        if !provider.enabled {
+            continue;
+        }
+        if let Some(resets_at) = provider
+            .windows
+            .iter()
+            .find(|w| w.window_duration_mins == Some(10_080) && w.resets_at.is_some())
+            .and_then(|w| w.resets_at)
+        {
+            return Some(resets_at);
+        }
+    }
+    None
+}
+
 pub(super) fn start_session(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -138,6 +168,8 @@ pub(super) fn start_session(
         settings,
         launch_at_login,
         provider_discovery,
+        overlay_visible: is_overlay_visible(app),
+        weekly_reset_at: current_weekly_reset_at(state),
     })
 }
 
@@ -320,6 +352,8 @@ pub(super) fn save_editable_settings(
         settings: saved,
         launch_at_login: applied_launch_at_login,
         provider_discovery,
+        overlay_visible: is_overlay_visible(app),
+        weekly_reset_at: current_weekly_reset_at(state),
     })
 }
 

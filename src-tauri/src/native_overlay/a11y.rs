@@ -543,6 +543,18 @@ pub fn build_middle_a11y_tree(
         None,
     ));
 
+    if let Some(ref risk_label) = model.hidden_risk_label {
+        root_children.push(b.push_control_button(
+            ControlId::HiddenRisk,
+            risk_label,
+            hit_map,
+            LogicalRect::new(lw - 24.0, 28.0, 20.0, 20.0),
+            false,
+            None,
+            None,
+        ));
+    }
+
     b.finish(
         Role::Window,
         "QuotaPacer",

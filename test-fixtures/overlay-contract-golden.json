@@ -72,8 +72,8 @@
           "single": false,
           "groupLabel": "설정에서 서비스를 연결하세요",
           "cells": [],
-          "width": 152,
-          "height": 56
+          "width": 152.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": {
@@ -88,9 +88,9 @@
           "strips": [],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": {
@@ -111,9 +111,9 @@
           "promotedIsStale": false,
           "promotedMeta": null,
           "sections": [],
-          "width": 360,
-          "height": 240,
-          "contentHeight": 240
+          "width": 360.0,
+          "height": 240.0,
+          "contentHeight": 240.0
         },
         "drawers": {}
       },
@@ -128,7 +128,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 68,
-              "remaining": 68,
+              "remaining": 68.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -143,7 +143,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 41,
-              "remaining": 41,
+              "remaining": 41.0,
               "planned": null,
               "tone": "warning",
               "risk": false,
@@ -158,7 +158,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 18,
-              "remaining": 18,
+              "remaining": 18.0,
               "planned": null,
               "tone": "danger",
               "risk": true,
@@ -169,8 +169,8 @@
               "sentence": "Antigravity Gemini Models · 5시간 제한은 18% 남았습니다. 2시간 51분 후 초기화. 약 40분 후 소진 위험입니다."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -183,13 +183,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 68,
-                "safe": 49,
+                "remaining": 68.0,
+                "safe": 49.0,
                 "hatch": {
-                  "from": 49,
-                  "to": 68,
+                  "from": 49.0,
+                  "to": 68.0,
                   "tone": "confirmed"
                 },
                 "risk": false,
@@ -215,13 +216,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 41,
-                "safe": 18,
+                "remaining": 41.0,
+                "safe": 18.0,
                 "hatch": {
-                  "from": 18,
-                  "to": 41,
+                  "from": 18.0,
+                  "to": 41.0,
                   "tone": "provisional"
                 },
                 "risk": false,
@@ -247,13 +249,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 18,
-                "safe": 0,
+                "remaining": 18.0,
+                "safe": 0.0,
                 "hatch": {
-                  "from": 0,
-                  "to": 18,
+                  "from": 0.0,
+                  "to": 18.0,
                   "tone": "risk"
                 },
                 "risk": true,
@@ -275,9 +278,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -346,11 +349,11 @@
                   "value": "68%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 68,
-                    "safe": 49,
+                    "remaining": 68.0,
+                    "safe": 49.0,
                     "hatch": {
-                      "from": 49,
-                      "to": 68,
+                      "from": 49.0,
+                      "to": 68.0,
                       "tone": "confirmed"
                     },
                     "risk": false,
@@ -381,15 +384,15 @@
                   "value": "62%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 62,
-                    "safe": 44,
+                    "remaining": 62.0,
+                    "safe": 44.0,
                     "hatch": {
-                      "from": 44,
-                      "to": 62,
+                      "from": 44.0,
+                      "to": 62.0,
                       "tone": "confirmed"
                     },
                     "risk": false,
-                    "plannedRemaining": 55,
+                    "plannedRemaining": 55.0,
                     "borrow": null,
                     "hollow": false,
                     "tone": "normal"
@@ -406,7 +409,7 @@
                   "tone": "muted"
                 }
               ],
-              "height": 130
+              "height": 130.0
             },
             {
               "provider": "claude_code",
@@ -445,11 +448,11 @@
                   "value": "41%",
                   "valueTone": "warning",
                   "gauge": {
-                    "remaining": 41,
-                    "safe": 18,
+                    "remaining": 41.0,
+                    "safe": 18.0,
                     "hatch": {
-                      "from": 18,
-                      "to": 41,
+                      "from": 18.0,
+                      "to": 41.0,
                       "tone": "provisional"
                     },
                     "risk": false,
@@ -473,26 +476,26 @@
                     "text": "목 07:00 소진",
                     "tone": "danger",
                     "alert": true,
-                    "glyph": "alert",
-                    "detail": "1일 8시간 일찍"
+                    "detail": "1일 8시간 일찍",
+                    "glyph": "alert"
                   },
                   "meta": "1일 8시간 일찍",
                   "metaTone": "danger",
                   "value": "36%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 36,
-                    "safe": 0,
+                    "remaining": 36.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 36,
+                      "from": 0.0,
+                      "to": 36.0,
                       "tone": "risk"
                     },
                     "risk": true,
-                    "plannedRemaining": 65,
+                    "plannedRemaining": 65.0,
                     "borrow": {
-                      "from": 36,
-                      "to": 65,
+                      "from": 36.0,
+                      "to": 65.0,
                       "stage": "borrow3"
                     },
                     "hollow": false,
@@ -504,7 +507,7 @@
                   "peekAriaLabel": "주간 자세히 보기"
                 }
               ],
-              "height": 110
+              "height": 110.0
             },
             {
               "provider": "antigravity",
@@ -539,11 +542,11 @@
                   "value": "18%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 18,
-                    "safe": 0,
+                    "remaining": 18.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 18,
+                      "from": 0.0,
+                      "to": 18.0,
                       "tone": "risk"
                     },
                     "risk": true,
@@ -574,8 +577,8 @@
                   "value": "80%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 80,
-                    "safe": 80,
+                    "remaining": 80.0,
+                    "safe": 80.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -595,19 +598,19 @@
                   "tone": "muted"
                 }
               ],
-              "height": 130
+              "height": 130.0
             }
           ],
-          "width": 360,
-          "height": 430,
-          "contentHeight": 430
+          "width": 360.0,
+          "height": 430.0,
+          "contentHeight": 430.0
         },
         "drawers": {
           "codex/primary": {
             "windowId": "codex/primary",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Codex 5시간 자세히",
             "stats": [
               {
@@ -656,6 +659,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -668,7 +672,7 @@
             "windowId": "codex/secondary",
             "long": true,
             "risk": false,
-            "height": 270,
+            "height": 270.0,
             "ariaLabel": "Codex 주간 자세히",
             "stats": [
               {
@@ -692,70 +696,70 @@
             ],
             "allocation": {
               "stage": "reserve",
-              "summary": "계획상 여유",
+              "summary": "누적 사용 · 계획상 여유",
               "currentRange": "토 09:00 – 일 09:00",
-              "usedPercent": 38,
-              "plannedPercent": 45,
+              "usedPercent": 38.0,
+              "plannedPercent": 45.0,
               "days": [
                 {
                   "weekday": "목",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 14,
+                  "cumulativePercent": 14.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "금",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 28,
+                  "cumulativePercent": 28.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "토",
-                  "allocationPercent": 20,
+                  "allocationPercent": 20.0,
                   "roundedPercent": 20,
-                  "cumulativePercent": 48,
+                  "cumulativePercent": 48.0,
                   "isPast": false,
                   "isCurrent": true
                 },
                 {
                   "weekday": "일",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 62,
+                  "cumulativePercent": 62.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "월",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 76,
+                  "cumulativePercent": 76.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "화",
-                  "allocationPercent": 12,
+                  "allocationPercent": 12.0,
                   "roundedPercent": 12,
-                  "cumulativePercent": 88,
+                  "cumulativePercent": 88.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "수",
-                  "allocationPercent": 12,
+                  "allocationPercent": 12.0,
                   "roundedPercent": 12,
-                  "cumulativePercent": 100,
+                  "cumulativePercent": 100.0,
                   "isPast": false,
                   "isCurrent": false
                 }
               ],
               "overrunPieces": [],
-              "ariaLabel": "요일별 계획 배분. 38% 사용, 계획선 45%, 계획상 여유"
+              "ariaLabel": "요일별 누적 사용 배분. 38% 사용, 계획선 45%, 계획상 여유"
             },
             "allocationPending": null,
             "basis": {
@@ -783,6 +787,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -795,7 +800,7 @@
             "windowId": "claude_code/primary",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Claude Code 5시간 자세히",
             "stats": [
               {
@@ -844,6 +849,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -856,7 +862,7 @@
             "windowId": "claude_code/secondary",
             "long": true,
             "risk": true,
-            "height": 322,
+            "height": 322.0,
             "ariaLabel": "Claude Code 주간 자세히",
             "stats": [
               {
@@ -880,86 +886,86 @@
             ],
             "allocation": {
               "stage": "borrow3",
-              "summary": "세 번째 이후 구간 몫 사용",
+              "summary": "누적 사용 · 세 번째 이후 구간 몫 사용",
               "currentRange": "토 15:00 – 일 15:00",
-              "usedPercent": 64,
-              "plannedPercent": 35,
+              "usedPercent": 64.0,
+              "plannedPercent": 35.0,
               "days": [
                 {
                   "weekday": "금",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 15,
+                  "cumulativePercent": 15.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "토",
-                  "allocationPercent": 25,
+                  "allocationPercent": 25.0,
                   "roundedPercent": 25,
-                  "cumulativePercent": 40,
+                  "cumulativePercent": 40.0,
                   "isPast": false,
                   "isCurrent": true
                 },
                 {
                   "weekday": "일",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 55,
+                  "cumulativePercent": 55.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "월",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 70,
+                  "cumulativePercent": 70.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "화",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 80,
+                  "cumulativePercent": 80.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "수",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 90,
+                  "cumulativePercent": 90.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "목",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 100,
+                  "cumulativePercent": 100.0,
                   "isPast": false,
                   "isCurrent": false
                 }
               ],
               "overrunPieces": [
                 {
-                  "left": 35,
-                  "width": 5,
+                  "left": 35.0,
+                  "width": 5.0,
                   "stage": "borrow1"
                 },
                 {
-                  "left": 40,
-                  "width": 15,
+                  "left": 40.0,
+                  "width": 15.0,
                   "stage": "borrow2"
                 },
                 {
-                  "left": 55,
-                  "width": 9,
+                  "left": 55.0,
+                  "width": 9.0,
                   "stage": "borrow3"
                 }
               ],
-              "ariaLabel": "요일별 계획 배분. 64% 사용, 계획선 35%, 세 번째 이후 구간 몫 사용"
+              "ariaLabel": "요일별 누적 사용 배분. 64% 사용, 계획선 35%, 세 번째 이후 구간 몫 사용"
             },
             "allocationPending": null,
             "basis": {
@@ -992,6 +998,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -1004,7 +1011,7 @@
             "windowId": "antigravity/gemini-5h",
             "long": false,
             "risk": true,
-            "height": 226,
+            "height": 226.0,
             "ariaLabel": "Antigravity Gemini · 5시간 자세히",
             "stats": [
               {
@@ -1049,7 +1056,7 @@
               "resetKey": "리셋",
               "resetClock": "17:20",
               "leadText": "리셋보다 2시간 10분 일찍 소진",
-              "nowAt": 43,
+              "nowAt": 43.0,
               "exhaustionAtPct": 56.666666666666664
             },
             "footer": {
@@ -1058,6 +1065,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -1079,8 +1087,8 @@
               "isStatus": false,
               "period": "7d",
               "value": 42,
-              "remaining": 42,
-              "planned": 56,
+              "remaining": 42.0,
+              "planned": 56.0,
               "tone": "warning",
               "risk": false,
               "stale": false,
@@ -1090,8 +1098,8 @@
               "sentence": "Codex · 주간 제한 42% 남음, 현재 시각 계획 기준 56% 남음 · 6%p 당겨씀 · 추가 사용량 한도 도달"
             }
           ],
-          "width": 98,
-          "height": 56
+          "width": 98.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -1104,19 +1112,20 @@
             "statusTitle": null,
             "statusDetail": null,
             "action": null,
+            "actionKind": null,
             "gauge": {
-              "remaining": 42,
-              "safe": 0,
+              "remaining": 42.0,
+              "safe": 0.0,
               "hatch": {
-                "from": 0,
-                "to": 42,
+                "from": 0.0,
+                "to": 42.0,
                 "tone": "risk"
               },
               "risk": true,
-              "plannedRemaining": 56,
+              "plannedRemaining": 56.0,
               "borrow": {
-                "from": 42,
-                "to": 56,
+                "from": 42.0,
+                "to": 56.0,
                 "stage": "borrow1"
               },
               "hollow": false,
@@ -1136,9 +1145,9 @@
           "strips": [],
           "hiddenRiskLabel": "숨긴 서비스 소진 위험: Claude Code",
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": null,
@@ -1217,18 +1226,18 @@
                   "value": "42%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 42,
-                    "safe": 0,
+                    "remaining": 42.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 42,
+                      "from": 0.0,
+                      "to": 42.0,
                       "tone": "risk"
                     },
                     "risk": true,
-                    "plannedRemaining": 56,
+                    "plannedRemaining": 56.0,
                     "borrow": {
-                      "from": 42,
-                      "to": 56,
+                      "from": 42.0,
+                      "to": 56.0,
                       "stage": "borrow1"
                     },
                     "hollow": false,
@@ -1240,19 +1249,19 @@
                   "peekAriaLabel": "주간 자세히 보기"
                 }
               ],
-              "height": 44
+              "height": 44.0
             }
           ],
-          "width": 360,
-          "height": 92,
-          "contentHeight": 92
+          "width": 360.0,
+          "height": 92.0,
+          "contentHeight": 92.0
         },
         "drawers": {
           "codex/weekly": {
             "windowId": "codex/weekly",
             "long": true,
             "risk": true,
-            "height": 322,
+            "height": 322.0,
             "ariaLabel": "Codex 주간 자세히",
             "stats": [
               {
@@ -1309,6 +1318,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -1330,7 +1340,7 @@
               "isStatus": false,
               "period": "R",
               "value": 64,
-              "remaining": 64,
+              "remaining": 64.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -1345,7 +1355,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 0,
-              "remaining": 0,
+              "remaining": 0.0,
               "planned": null,
               "tone": "danger",
               "risk": false,
@@ -1356,8 +1366,8 @@
               "sentence": "Claude Code 5시간 제한은 0% 남았습니다. 2시간 15분 후 초기화. 페이스 관측 중입니다. · 세션 보고값 · 추가 사용량 활성"
             }
           ],
-          "width": 170,
-          "height": 56
+          "width": 170.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -1370,10 +1380,11 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "R",
               "gauge": {
-                "remaining": 64,
-                "safe": 64,
+                "remaining": 64.0,
+                "safe": 64.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -1394,10 +1405,11 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 0,
-                "safe": 0,
+                "remaining": 0.0,
+                "safe": 0.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -1414,9 +1426,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 84,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 84.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -1478,8 +1490,8 @@
                   "value": "64%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 64,
-                    "safe": 64,
+                    "remaining": 64.0,
+                    "safe": 64.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -1499,7 +1511,7 @@
                   "tone": "warn"
                 }
               ],
-              "height": 86
+              "height": 86.0
             },
             {
               "provider": "claude_code",
@@ -1538,8 +1550,8 @@
                   "value": "0%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 0,
-                    "safe": 0,
+                    "remaining": 0.0,
+                    "safe": 0.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -1553,19 +1565,19 @@
                   "peekAriaLabel": "5시간 자세히 보기"
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 206,
-          "contentHeight": 206
+          "width": 360.0,
+          "height": 206.0,
+          "contentHeight": 206.0
         },
         "drawers": {
           "claude_code/session-5h": {
             "windowId": "claude_code/session-5h",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Claude Code 5시간 자세히",
             "stats": [
               {
@@ -1614,6 +1626,7 @@
               "sessionBadgeTooltip": "Claude Code 상태줄이 보고한 값이라 예측하지 않습니다.",
               "legendAriaLabel": "게이지 읽는 법",
               "legendLines": [
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
                 "초록: 리셋 때 남을 몫",
                 "빗금: 현재 속도의 예상 소모",
                 "주황: 계획보다 당겨 쓴 폭",
@@ -1635,7 +1648,7 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -1648,15 +1661,15 @@
                 "tooltip": "Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
                 "pending": false
               },
-              "label": "Codex · Codex CLI가 필요합니다",
-              "sentence": "Codex · Codex CLI가 필요합니다"
+              "label": "Codex · Codex CLI가 필요합니다. Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요.",
+              "sentence": "Codex · Codex CLI가 필요합니다. Codex CLI를 찾을 수 없습니다. 설치하거나 실행 파일을 선택해 주세요."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -1669,15 +1682,15 @@
                 "tooltip": "로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
                 "pending": false
               },
-              "label": "Claude Code · 동의 필요",
-              "sentence": "Claude Code · 동의 필요"
+              "label": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다.",
+              "sentence": "Claude Code · 동의 필요. 로컬 Claude 로그인 토큰을 Anthropic 사용량 API에만 보냅니다."
             },
             {
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
               "value": 55,
-              "remaining": 55,
+              "remaining": 55.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -1688,8 +1701,8 @@
               "sentence": "Antigravity Gemini Models · 5시간 제한은 55% 남았습니다. 2시간 44분 후 초기화. 페이스 관측 중입니다. 업데이트가 지연되고 있습니다."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -1705,6 +1718,7 @@
                 "label": "CLI 선택",
                 "pending": false
               },
+              "actionKind": "chooseCli",
               "period": null,
               "gauge": null,
               "value": null,
@@ -1719,7 +1733,11 @@
               "isStatus": true,
               "isStale": false,
               "statusTitle": "동의 필요",
-              "action": null,
+              "action": {
+                "label": "동의",
+                "pending": false
+              },
+              "actionKind": "grantConsent",
               "period": null,
               "gauge": null,
               "value": null,
@@ -1735,10 +1753,11 @@
               "isStale": true,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 55,
-                "safe": 55,
+                "remaining": 55.0,
+                "safe": 55.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -1755,9 +1774,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -1820,7 +1839,7 @@
                   "cliAutoButton": "자동 탐지"
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -1849,7 +1868,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -1884,8 +1903,8 @@
                   "value": "55%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 55,
-                    "safe": 55,
+                    "remaining": 55.0,
+                    "safe": 55.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -1899,12 +1918,12 @@
                   "peekAriaLabel": "Gemini · 5시간 자세히 보기"
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -1919,29 +1938,29 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "…",
               "action": null,
-              "label": "Codex · 사용량 확인 중",
-              "sentence": "Codex · 사용량 확인 중"
+              "label": "Codex · 사용량 확인 중. Codex 계정 상태를 확인합니다.",
+              "sentence": "Codex · 사용량 확인 중. Codex 계정 상태를 확인합니다."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "지출",
               "action": null,
-              "label": "Claude Code · 지출 한도 계정",
+              "label": "Claude Code · 지출 한도 계정. 지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인",
               "sentence": "Claude Code · 지출 한도 계정. 지출 한도로 관리되는 계정 · 상세는 Claude 설정에서 확인"
             },
             {
@@ -1949,19 +1968,19 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "오류",
               "action": null,
-              "label": "Antigravity · 사용량을 불러오지 못했습니다",
-              "sentence": "Antigravity · 사용량을 불러오지 못했습니다"
+              "label": "Antigravity · 사용량을 불러오지 못했습니다. Antigravity 사용량 조회 시간이 초과되었습니다.",
+              "sentence": "Antigravity · 사용량을 불러오지 못했습니다. Antigravity 사용량 조회 시간이 초과되었습니다."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -1974,6 +1993,7 @@
               "isStale": false,
               "statusTitle": "사용량 확인 중",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -1989,6 +2009,7 @@
               "isStale": false,
               "statusTitle": "지출 한도 계정",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -2004,6 +2025,7 @@
               "isStale": false,
               "statusTitle": "사용량을 불러오지 못했습니다",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -2015,9 +2037,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -2077,7 +2099,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -2111,7 +2133,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -2137,12 +2159,12 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -2157,37 +2179,37 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "인증",
               "action": null,
-              "label": "Codex · ChatGPT 로그인이 필요합니다",
-              "sentence": "Codex · ChatGPT 로그인이 필요합니다"
+              "label": "Codex · ChatGPT 로그인이 필요합니다. ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다.",
+              "sentence": "Codex · ChatGPT 로그인이 필요합니다. ChatGPT 계정으로 로그인한 Codex CLI가 필요합니다."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "로그인",
               "action": null,
-              "label": "Claude Code · Claude Code 로그인이 필요합니다",
-              "sentence": "Claude Code · Claude Code 로그인이 필요합니다"
+              "label": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요.",
+              "sentence": "Claude Code · Claude Code 로그인이 필요합니다. 터미널에서 `claude`로 로그인해 주세요."
             },
             {
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -2200,12 +2222,12 @@
                 "tooltip": "Antigravity CLI 1.1.11 이상이 필요합니다.",
                 "pending": false
               },
-              "label": "Antigravity · Antigravity CLI를 업데이트해 주세요",
-              "sentence": "Antigravity · Antigravity CLI를 업데이트해 주세요"
+              "label": "Antigravity · Antigravity CLI를 업데이트해 주세요. Antigravity CLI 1.1.11 이상이 필요합니다.",
+              "sentence": "Antigravity · Antigravity CLI를 업데이트해 주세요. Antigravity CLI 1.1.11 이상이 필요합니다."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -2218,6 +2240,7 @@
               "isStale": false,
               "statusTitle": "ChatGPT 로그인이 필요합니다",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -2233,6 +2256,7 @@
               "isStale": false,
               "statusTitle": "Claude Code 로그인이 필요합니다",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -2251,6 +2275,7 @@
                 "label": "다른 CLI",
                 "pending": false
               },
+              "actionKind": "chooseCli",
               "period": null,
               "gauge": null,
               "value": null,
@@ -2262,9 +2287,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -2324,7 +2349,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -2350,7 +2375,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -2379,12 +2404,12 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -2392,26 +2417,26 @@
         "small": {
           "emptyGuide": null,
           "single": true,
-          "groupLabel": "Claude Code · Claude Code 사용량",
+          "groupLabel": "Claude Code · Claude Code 사용량. 토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
           "cells": [
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": true,
               "statusWord": "오류",
               "action": null,
-              "label": "Claude Code · Claude Code 사용량",
-              "sentence": "Claude Code · Claude Code 사용량"
+              "label": "Claude Code · Claude Code 사용량. 토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
+              "sentence": "Claude Code · Claude Code 사용량. 토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다."
             }
           ],
-          "width": 98,
-          "height": 56
+          "width": 98.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -2424,6 +2449,7 @@
             "statusTitle": "Claude Code 사용량",
             "statusDetail": "토큰이 만료되었습니다. 다음 Claude 실행 때 갱신됩니다.",
             "action": null,
+            "actionKind": null,
             "gauge": null,
             "value": null,
             "verdict": null,
@@ -2434,9 +2460,9 @@
           "strips": [],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "더보기 메뉴",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": null,
@@ -2492,8 +2518,8 @@
                   "value": "0%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 0,
-                    "safe": 0,
+                    "remaining": 0.0,
+                    "safe": 0.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -2507,12 +2533,12 @@
                   "peekAriaLabel": null
                 }
               ],
-              "height": 44
+              "height": 44.0
             }
           ],
-          "width": 360,
-          "height": 92,
-          "contentHeight": 92
+          "width": 360.0,
+          "height": 92.0,
+          "contentHeight": 92.0
         },
         "drawers": {}
       }
@@ -2591,8 +2617,8 @@
           "single": false,
           "groupLabel": "Connect a service in Settings",
           "cells": [],
-          "width": 152,
-          "height": 56
+          "width": 152.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": {
@@ -2607,9 +2633,9 @@
           "strips": [],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": {
@@ -2630,9 +2656,9 @@
           "promotedIsStale": false,
           "promotedMeta": null,
           "sections": [],
-          "width": 360,
-          "height": 240,
-          "contentHeight": 240
+          "width": 360.0,
+          "height": 240.0,
+          "contentHeight": 240.0
         },
         "drawers": {}
       },
@@ -2647,7 +2673,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 68,
-              "remaining": 68,
+              "remaining": 68.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -2662,7 +2688,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 41,
-              "remaining": 41,
+              "remaining": 41.0,
               "planned": null,
               "tone": "warning",
               "risk": false,
@@ -2677,7 +2703,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 18,
-              "remaining": 18,
+              "remaining": 18.0,
               "planned": null,
               "tone": "danger",
               "risk": true,
@@ -2688,8 +2714,8 @@
               "sentence": "The Antigravity Gemini Models · 5 hours limit has 18% remaining. Resets in 2h 51m. Risk of running out in about 40m."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -2702,13 +2728,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 68,
-                "safe": 49,
+                "remaining": 68.0,
+                "safe": 49.0,
                 "hatch": {
-                  "from": 49,
-                  "to": 68,
+                  "from": 49.0,
+                  "to": 68.0,
                   "tone": "confirmed"
                 },
                 "risk": false,
@@ -2734,13 +2761,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 41,
-                "safe": 18,
+                "remaining": 41.0,
+                "safe": 18.0,
                 "hatch": {
-                  "from": 18,
-                  "to": 41,
+                  "from": 18.0,
+                  "to": 41.0,
                   "tone": "provisional"
                 },
                 "risk": false,
@@ -2766,13 +2794,14 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 18,
-                "safe": 0,
+                "remaining": 18.0,
+                "safe": 0.0,
                 "hatch": {
-                  "from": 0,
-                  "to": 18,
+                  "from": 0.0,
+                  "to": 18.0,
                   "tone": "risk"
                 },
                 "risk": true,
@@ -2794,9 +2823,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -2865,11 +2894,11 @@
                   "value": "68%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 68,
-                    "safe": 49,
+                    "remaining": 68.0,
+                    "safe": 49.0,
                     "hatch": {
-                      "from": 49,
-                      "to": 68,
+                      "from": 49.0,
+                      "to": 68.0,
                       "tone": "confirmed"
                     },
                     "risk": false,
@@ -2900,15 +2929,15 @@
                   "value": "62%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 62,
-                    "safe": 44,
+                    "remaining": 62.0,
+                    "safe": 44.0,
                     "hatch": {
-                      "from": 44,
-                      "to": 62,
+                      "from": 44.0,
+                      "to": 62.0,
                       "tone": "confirmed"
                     },
                     "risk": false,
-                    "plannedRemaining": 55,
+                    "plannedRemaining": 55.0,
                     "borrow": null,
                     "hollow": false,
                     "tone": "normal"
@@ -2925,7 +2954,7 @@
                   "tone": "muted"
                 }
               ],
-              "height": 130
+              "height": 130.0
             },
             {
               "provider": "claude_code",
@@ -2964,11 +2993,11 @@
                   "value": "41%",
                   "valueTone": "warning",
                   "gauge": {
-                    "remaining": 41,
-                    "safe": 18,
+                    "remaining": 41.0,
+                    "safe": 18.0,
                     "hatch": {
-                      "from": 18,
-                      "to": 41,
+                      "from": 18.0,
+                      "to": 41.0,
                       "tone": "provisional"
                     },
                     "risk": false,
@@ -2992,26 +3021,26 @@
                     "text": "Out Thu 7:00 AM",
                     "tone": "danger",
                     "alert": true,
-                    "glyph": "alert",
-                    "detail": "1d 8h early"
+                    "detail": "1d 8h early",
+                    "glyph": "alert"
                   },
                   "meta": "1d 8h early",
                   "metaTone": "danger",
                   "value": "36%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 36,
-                    "safe": 0,
+                    "remaining": 36.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 36,
+                      "from": 0.0,
+                      "to": 36.0,
                       "tone": "risk"
                     },
                     "risk": true,
-                    "plannedRemaining": 65,
+                    "plannedRemaining": 65.0,
                     "borrow": {
-                      "from": 36,
-                      "to": 65,
+                      "from": 36.0,
+                      "to": 65.0,
                       "stage": "borrow3"
                     },
                     "hollow": false,
@@ -3023,7 +3052,7 @@
                   "peekAriaLabel": "Weekly Show details"
                 }
               ],
-              "height": 110
+              "height": 110.0
             },
             {
               "provider": "antigravity",
@@ -3058,11 +3087,11 @@
                   "value": "18%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 18,
-                    "safe": 0,
+                    "remaining": 18.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 18,
+                      "from": 0.0,
+                      "to": 18.0,
                       "tone": "risk"
                     },
                     "risk": true,
@@ -3093,8 +3122,8 @@
                   "value": "80%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 80,
-                    "safe": 80,
+                    "remaining": 80.0,
+                    "safe": 80.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -3114,19 +3143,19 @@
                   "tone": "muted"
                 }
               ],
-              "height": 130
+              "height": 130.0
             }
           ],
-          "width": 360,
-          "height": 430,
-          "contentHeight": 430
+          "width": 360.0,
+          "height": 430.0,
+          "contentHeight": 430.0
         },
         "drawers": {
           "codex/primary": {
             "windowId": "codex/primary",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Codex 5 hours details",
             "stats": [
               {
@@ -3175,6 +3204,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3187,7 +3217,7 @@
             "windowId": "codex/secondary",
             "long": true,
             "risk": false,
-            "height": 270,
+            "height": 270.0,
             "ariaLabel": "Codex Weekly details",
             "stats": [
               {
@@ -3211,70 +3241,70 @@
             ],
             "allocation": {
               "stage": "reserve",
-              "summary": "Ahead of plan",
+              "summary": "Used · Ahead of plan",
               "currentRange": "Sat 9:00 AM – Sun 9:00 AM",
-              "usedPercent": 38,
-              "plannedPercent": 45,
+              "usedPercent": 38.0,
+              "plannedPercent": 45.0,
               "days": [
                 {
                   "weekday": "Thu",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 14,
+                  "cumulativePercent": 14.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Fri",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 28,
+                  "cumulativePercent": 28.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Sat",
-                  "allocationPercent": 20,
+                  "allocationPercent": 20.0,
                   "roundedPercent": 20,
-                  "cumulativePercent": 48,
+                  "cumulativePercent": 48.0,
                   "isPast": false,
                   "isCurrent": true
                 },
                 {
                   "weekday": "Sun",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 62,
+                  "cumulativePercent": 62.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Mon",
-                  "allocationPercent": 14,
+                  "allocationPercent": 14.0,
                   "roundedPercent": 14,
-                  "cumulativePercent": 76,
+                  "cumulativePercent": 76.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Tue",
-                  "allocationPercent": 12,
+                  "allocationPercent": 12.0,
                   "roundedPercent": 12,
-                  "cumulativePercent": 88,
+                  "cumulativePercent": 88.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Wed",
-                  "allocationPercent": 12,
+                  "allocationPercent": 12.0,
                   "roundedPercent": 12,
-                  "cumulativePercent": 100,
+                  "cumulativePercent": 100.0,
                   "isPast": false,
                   "isCurrent": false
                 }
               ],
               "overrunPieces": [],
-              "ariaLabel": "Plan allocation by day. 38% used, plan line 45%, Ahead of plan"
+              "ariaLabel": "Cumulative daily usage allocation. 38% used, plan line 45%, Ahead of plan"
             },
             "allocationPending": null,
             "basis": {
@@ -3302,6 +3332,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3314,7 +3345,7 @@
             "windowId": "claude_code/primary",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Claude Code 5 hours details",
             "stats": [
               {
@@ -3363,6 +3394,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3375,7 +3407,7 @@
             "windowId": "claude_code/secondary",
             "long": true,
             "risk": true,
-            "height": 322,
+            "height": 322.0,
             "ariaLabel": "Claude Code Weekly details",
             "stats": [
               {
@@ -3399,86 +3431,86 @@
             ],
             "allocation": {
               "stage": "borrow3",
-              "summary": "Using the third or later segment",
+              "summary": "Used · Using the third or later segment",
               "currentRange": "Sat 3:00 PM – Sun 3:00 PM",
-              "usedPercent": 64,
-              "plannedPercent": 35,
+              "usedPercent": 64.0,
+              "plannedPercent": 35.0,
               "days": [
                 {
                   "weekday": "Fri",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 15,
+                  "cumulativePercent": 15.0,
                   "isPast": true,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Sat",
-                  "allocationPercent": 25,
+                  "allocationPercent": 25.0,
                   "roundedPercent": 25,
-                  "cumulativePercent": 40,
+                  "cumulativePercent": 40.0,
                   "isPast": false,
                   "isCurrent": true
                 },
                 {
                   "weekday": "Sun",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 55,
+                  "cumulativePercent": 55.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Mon",
-                  "allocationPercent": 15,
+                  "allocationPercent": 15.0,
                   "roundedPercent": 15,
-                  "cumulativePercent": 70,
+                  "cumulativePercent": 70.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Tue",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 80,
+                  "cumulativePercent": 80.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Wed",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 90,
+                  "cumulativePercent": 90.0,
                   "isPast": false,
                   "isCurrent": false
                 },
                 {
                   "weekday": "Thu",
-                  "allocationPercent": 10,
+                  "allocationPercent": 10.0,
                   "roundedPercent": 10,
-                  "cumulativePercent": 100,
+                  "cumulativePercent": 100.0,
                   "isPast": false,
                   "isCurrent": false
                 }
               ],
               "overrunPieces": [
                 {
-                  "left": 35,
-                  "width": 5,
+                  "left": 35.0,
+                  "width": 5.0,
                   "stage": "borrow1"
                 },
                 {
-                  "left": 40,
-                  "width": 15,
+                  "left": 40.0,
+                  "width": 15.0,
                   "stage": "borrow2"
                 },
                 {
-                  "left": 55,
-                  "width": 9,
+                  "left": 55.0,
+                  "width": 9.0,
                   "stage": "borrow3"
                 }
               ],
-              "ariaLabel": "Plan allocation by day. 64% used, plan line 35%, Using the third or later segment"
+              "ariaLabel": "Cumulative daily usage allocation. 64% used, plan line 35%, Using the third or later segment"
             },
             "allocationPending": null,
             "basis": {
@@ -3511,6 +3543,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3523,7 +3556,7 @@
             "windowId": "antigravity/gemini-5h",
             "long": false,
             "risk": true,
-            "height": 226,
+            "height": 226.0,
             "ariaLabel": "Antigravity Gemini · 5 hours details",
             "stats": [
               {
@@ -3568,7 +3601,7 @@
               "resetKey": "Reset",
               "resetClock": "5:20 PM",
               "leadText": "Runs out 2h 10m before reset",
-              "nowAt": 43,
+              "nowAt": 43.0,
               "exhaustionAtPct": 56.666666666666664
             },
             "footer": {
@@ -3577,6 +3610,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3598,8 +3632,8 @@
               "isStatus": false,
               "period": "7d",
               "value": 42,
-              "remaining": 42,
-              "planned": 56,
+              "remaining": 42.0,
+              "planned": 56.0,
               "tone": "warning",
               "risk": false,
               "stale": false,
@@ -3609,8 +3643,8 @@
               "sentence": "Codex · Weekly limit, 42% remaining, 56% remaining by the current plan · 6 pp borrowed · Extra usage limit reached"
             }
           ],
-          "width": 98,
-          "height": 56
+          "width": 98.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -3623,19 +3657,20 @@
             "statusTitle": null,
             "statusDetail": null,
             "action": null,
+            "actionKind": null,
             "gauge": {
-              "remaining": 42,
-              "safe": 0,
+              "remaining": 42.0,
+              "safe": 0.0,
               "hatch": {
-                "from": 0,
-                "to": 42,
+                "from": 0.0,
+                "to": 42.0,
                 "tone": "risk"
               },
               "risk": true,
-              "plannedRemaining": 56,
+              "plannedRemaining": 56.0,
               "borrow": {
-                "from": 42,
-                "to": 56,
+                "from": 42.0,
+                "to": 56.0,
                 "stage": "borrow1"
               },
               "hollow": false,
@@ -3655,9 +3690,9 @@
           "strips": [],
           "hiddenRiskLabel": "Exhaustion risk in a hidden service: Claude Code",
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": null,
@@ -3736,18 +3771,18 @@
                   "value": "42%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 42,
-                    "safe": 0,
+                    "remaining": 42.0,
+                    "safe": 0.0,
                     "hatch": {
-                      "from": 0,
-                      "to": 42,
+                      "from": 0.0,
+                      "to": 42.0,
                       "tone": "risk"
                     },
                     "risk": true,
-                    "plannedRemaining": 56,
+                    "plannedRemaining": 56.0,
                     "borrow": {
-                      "from": 42,
-                      "to": 56,
+                      "from": 42.0,
+                      "to": 56.0,
                       "stage": "borrow1"
                     },
                     "hollow": false,
@@ -3759,19 +3794,19 @@
                   "peekAriaLabel": "Weekly Show details"
                 }
               ],
-              "height": 44
+              "height": 44.0
             }
           ],
-          "width": 360,
-          "height": 92,
-          "contentHeight": 92
+          "width": 360.0,
+          "height": 92.0,
+          "contentHeight": 92.0
         },
         "drawers": {
           "codex/weekly": {
             "windowId": "codex/weekly",
             "long": true,
             "risk": true,
-            "height": 322,
+            "height": 322.0,
             "ariaLabel": "Codex Weekly details",
             "stats": [
               {
@@ -3828,6 +3863,7 @@
               "sessionBadgeTooltip": null,
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -3849,7 +3885,7 @@
               "isStatus": false,
               "period": "R",
               "value": 64,
-              "remaining": 64,
+              "remaining": 64.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -3864,7 +3900,7 @@
               "isStatus": false,
               "period": "5h",
               "value": 0,
-              "remaining": 0,
+              "remaining": 0.0,
               "planned": null,
               "tone": "danger",
               "risk": false,
@@ -3875,8 +3911,8 @@
               "sentence": "The Claude Code 5 hours limit has 0% remaining. Resets in 2h 15m. Pace is being observed. · Session reported · Extra usage active"
             }
           ],
-          "width": 170,
-          "height": 56
+          "width": 170.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -3889,10 +3925,11 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "R",
               "gauge": {
-                "remaining": 64,
-                "safe": 64,
+                "remaining": 64.0,
+                "safe": 64.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -3913,10 +3950,11 @@
               "isStale": false,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 0,
-                "safe": 0,
+                "remaining": 0.0,
+                "safe": 0.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -3933,9 +3971,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 84,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 84.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -3997,8 +4035,8 @@
                   "value": "64%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 64,
-                    "safe": 64,
+                    "remaining": 64.0,
+                    "safe": 64.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -4018,7 +4056,7 @@
                   "tone": "warn"
                 }
               ],
-              "height": 86
+              "height": 86.0
             },
             {
               "provider": "claude_code",
@@ -4057,8 +4095,8 @@
                   "value": "0%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 0,
-                    "safe": 0,
+                    "remaining": 0.0,
+                    "safe": 0.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -4072,19 +4110,19 @@
                   "peekAriaLabel": "5 hours Show details"
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 206,
-          "contentHeight": 206
+          "width": 360.0,
+          "height": 206.0,
+          "contentHeight": 206.0
         },
         "drawers": {
           "claude_code/session-5h": {
             "windowId": "claude_code/session-5h",
             "long": false,
             "risk": false,
-            "height": 174,
+            "height": 174.0,
             "ariaLabel": "Claude Code 5 hours details",
             "stats": [
               {
@@ -4133,6 +4171,7 @@
               "sessionBadgeTooltip": "Reported by the Claude Code status line, so no forecast is made.",
               "legendAriaLabel": "How to read the gauge",
               "legendLines": [
+                "Gauge: 0% left → 100% right (remaining)",
                 "Green: left at reset",
                 "Hatched: projected use at this pace",
                 "Orange: borrowed ahead of plan",
@@ -4154,7 +4193,7 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -4167,15 +4206,15 @@
                 "tooltip": "Codex CLI was not found. Install it or choose the executable.",
                 "pending": false
               },
-              "label": "Codex · Codex CLI required",
-              "sentence": "Codex · Codex CLI required"
+              "label": "Codex · Codex CLI required. Codex CLI was not found. Install it or choose the executable.",
+              "sentence": "Codex · Codex CLI required. Codex CLI was not found. Install it or choose the executable."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -4188,15 +4227,15 @@
                 "tooltip": "Sends your local Claude login token only to the Anthropic usage API.",
                 "pending": false
               },
-              "label": "Claude Code · Consent required",
-              "sentence": "Claude Code · Consent required"
+              "label": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API.",
+              "sentence": "Claude Code · Consent required. Sends your local Claude login token only to the Anthropic usage API."
             },
             {
               "provider": "antigravity",
               "isStatus": false,
               "period": "5h",
               "value": 55,
-              "remaining": 55,
+              "remaining": 55.0,
               "planned": null,
               "tone": "normal",
               "risk": false,
@@ -4207,8 +4246,8 @@
               "sentence": "The Antigravity Gemini Models · 5 hours limit has 55% remaining. Resets in 2h 44m. Pace is being observed. Updates are delayed."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -4224,6 +4263,7 @@
                 "label": "Choose CLI",
                 "pending": false
               },
+              "actionKind": "chooseCli",
               "period": null,
               "gauge": null,
               "value": null,
@@ -4238,7 +4278,11 @@
               "isStatus": true,
               "isStale": false,
               "statusTitle": "Consent required",
-              "action": null,
+              "action": {
+                "label": "Agree",
+                "pending": false
+              },
+              "actionKind": "grantConsent",
               "period": null,
               "gauge": null,
               "value": null,
@@ -4254,10 +4298,11 @@
               "isStale": true,
               "statusTitle": null,
               "action": null,
+              "actionKind": null,
               "period": "5h",
               "gauge": {
-                "remaining": 55,
-                "safe": 55,
+                "remaining": 55.0,
+                "safe": 55.0,
                 "hatch": null,
                 "risk": false,
                 "plannedRemaining": null,
@@ -4274,9 +4319,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -4339,7 +4384,7 @@
                   "cliAutoButton": "Auto-detect"
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -4368,7 +4413,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -4403,8 +4448,8 @@
                   "value": "55%",
                   "valueTone": "normal",
                   "gauge": {
-                    "remaining": 55,
-                    "safe": 55,
+                    "remaining": 55.0,
+                    "safe": 55.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -4418,12 +4463,12 @@
                   "peekAriaLabel": "Gemini · 5 hours Show details"
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -4438,29 +4483,29 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "…",
               "action": null,
-              "label": "Codex · Checking usage",
-              "sentence": "Codex · Checking usage"
+              "label": "Codex · Checking usage. Checking your Codex account status.",
+              "sentence": "Codex · Checking usage. Checking your Codex account status."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "Spend",
               "action": null,
-              "label": "Claude Code · Spend-managed account",
+              "label": "Claude Code · Spend-managed account. Account managed by spend limits · Check Claude settings for details",
               "sentence": "Claude Code · Spend-managed account. Account managed by spend limits · Check Claude settings for details"
             },
             {
@@ -4468,19 +4513,19 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "Error",
               "action": null,
-              "label": "Antigravity · Couldn't load usage",
-              "sentence": "Antigravity · Couldn't load usage"
+              "label": "Antigravity · Couldn't load usage. Antigravity usage request timed out.",
+              "sentence": "Antigravity · Couldn't load usage. Antigravity usage request timed out."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -4493,6 +4538,7 @@
               "isStale": false,
               "statusTitle": "Checking usage",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -4508,6 +4554,7 @@
               "isStale": false,
               "statusTitle": "Spend-managed account",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -4523,6 +4570,7 @@
               "isStale": false,
               "statusTitle": "Couldn't load usage",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -4534,9 +4582,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -4596,7 +4644,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -4630,7 +4678,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -4656,12 +4704,12 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -4676,37 +4724,37 @@
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "Auth",
               "action": null,
-              "label": "Codex · ChatGPT login required",
-              "sentence": "Codex · ChatGPT login required"
+              "label": "Codex · ChatGPT login required. Codex CLI signed in with a ChatGPT account is required.",
+              "sentence": "Codex · ChatGPT login required. Codex CLI signed in with a ChatGPT account is required."
             },
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": false,
               "statusWord": "Login",
               "action": null,
-              "label": "Claude Code · Claude Code login required",
-              "sentence": "Claude Code · Claude Code login required"
+              "label": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in.",
+              "sentence": "Claude Code · Claude Code login required. Run `claude` in your terminal to sign in."
             },
             {
               "provider": "antigravity",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
@@ -4719,12 +4767,12 @@
                 "tooltip": "Antigravity CLI 1.1.11 or newer is required.",
                 "pending": false
               },
-              "label": "Antigravity · Update Antigravity CLI",
-              "sentence": "Antigravity · Update Antigravity CLI"
+              "label": "Antigravity · Update Antigravity CLI. Antigravity CLI 1.1.11 or newer is required.",
+              "sentence": "Antigravity · Update Antigravity CLI. Antigravity CLI 1.1.11 or newer is required."
             }
           ],
-          "width": 242,
-          "height": 56
+          "width": 242.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -4737,6 +4785,7 @@
               "isStale": false,
               "statusTitle": "ChatGPT login required",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -4752,6 +4801,7 @@
               "isStale": false,
               "statusTitle": "Claude Code login required",
               "action": null,
+              "actionKind": null,
               "period": null,
               "gauge": null,
               "value": null,
@@ -4770,6 +4820,7 @@
                 "label": "Other CLI",
                 "pending": false
               },
+              "actionKind": "chooseCli",
               "period": null,
               "gauge": null,
               "value": null,
@@ -4781,9 +4832,9 @@
           ],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 120,
-          "laneHeight": 36
+          "width": 300.0,
+          "height": 120.0,
+          "laneHeight": 36.0
         },
         "large": {
           "emptyGuide": null,
@@ -4843,7 +4894,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "claude_code",
@@ -4869,7 +4920,7 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             },
             {
               "provider": "antigravity",
@@ -4898,12 +4949,12 @@
                   "cliAutoButton": null
                 }
               ],
-              "height": 66
+              "height": 66.0
             }
           ],
-          "width": 360,
-          "height": 258,
-          "contentHeight": 258
+          "width": 360.0,
+          "height": 258.0,
+          "contentHeight": 258.0
         },
         "drawers": {}
       },
@@ -4911,26 +4962,26 @@
         "small": {
           "emptyGuide": null,
           "single": true,
-          "groupLabel": "Claude Code · Claude Code usage",
+          "groupLabel": "Claude Code · Claude Code usage. Token expired. Refreshes on your next Claude run.",
           "cells": [
             {
               "provider": "claude_code",
               "isStatus": true,
               "period": "",
               "value": null,
-              "remaining": 100,
+              "remaining": 100.0,
               "planned": null,
               "tone": "muted",
               "risk": false,
               "stale": true,
               "statusWord": "Error",
               "action": null,
-              "label": "Claude Code · Claude Code usage",
-              "sentence": "Claude Code · Claude Code usage"
+              "label": "Claude Code · Claude Code usage. Token expired. Refreshes on your next Claude run.",
+              "sentence": "Claude Code · Claude Code usage. Token expired. Refreshes on your next Claude run."
             }
           ],
-          "width": 98,
-          "height": 56
+          "width": 98.0,
+          "height": 56.0
         },
         "middle": {
           "emptyGuide": null,
@@ -4943,6 +4994,7 @@
             "statusTitle": "Claude Code usage",
             "statusDetail": "Token expired. Refreshes on your next Claude run.",
             "action": null,
+            "actionKind": null,
             "gauge": null,
             "value": null,
             "verdict": null,
@@ -4953,9 +5005,9 @@
           "strips": [],
           "hiddenRiskLabel": null,
           "moreMenuLabel": "More menu",
-          "width": 300,
-          "height": 72,
-          "laneHeight": 72
+          "width": 300.0,
+          "height": 72.0,
+          "laneHeight": 72.0
         },
         "large": {
           "emptyGuide": null,
@@ -5011,8 +5063,8 @@
                   "value": "0%",
                   "valueTone": "danger",
                   "gauge": {
-                    "remaining": 0,
-                    "safe": 0,
+                    "remaining": 0.0,
+                    "safe": 0.0,
                     "hatch": null,
                     "risk": false,
                     "plannedRemaining": null,
@@ -5026,12 +5078,12 @@
                   "peekAriaLabel": null
                 }
               ],
-              "height": 44
+              "height": 44.0
             }
           ],
-          "width": 360,
-          "height": 92,
-          "contentHeight": 92
+          "width": 360.0,
+          "height": 92.0,
+          "contentHeight": 92.0
         },
         "drawers": {}
       }

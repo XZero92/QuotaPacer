@@ -60,8 +60,10 @@ impl Frame {
         );
         row += 33.0;
         self.elements[section].rect.h = row - y;
+        row + 12.0
+    }
 
-        let history = row + 12.0;
+    pub(super) fn recent_history(&mut self, model: &Model, history: f32) -> f32 {
         let title = model.text("최근 이력", "Recent history");
         let button_width = match model.draft.language {
             Language::Ko => 68.0,
@@ -187,6 +189,11 @@ impl Frame {
             draft.enabled,
             model.ready(),
         );
+
+        if !draft.enabled {
+            self.elements[group].rect.h = 48.0;
+            return top + 58.0;
+        }
 
         let mut y = self.row_separator(top + 47.0);
         self.text(
@@ -439,6 +446,17 @@ impl Frame {
             let badge_width = self.elements[badge_index].rect.w.min(x - badge_x);
             self.elements[badge_index].rect.w = badge_width;
             self.elements[badge_index + 1].rect.w = badge_width - 12.0;
+            self.text(
+                Area::Body,
+                R::new(ROW_LEFT, y + 28.0, ROW_WIDTH, 16.0),
+                model.text(
+                    "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
+                    "Updates live during sessions · works without usage API consent",
+                ),
+                11.0,
+                TEXT_2,
+                false,
+            );
             let received = profile
                 .last_received_at
                 .map(|time| {
@@ -450,7 +468,7 @@ impl Frame {
                 model.text("마지막 수신:", "Last received:")
             );
             let path = (model.profiles.len() > 1).then_some(profile.settings_path.as_str());
-            y = self.statusline_meta(y + 29.0, &received, path);
+            y = self.statusline_meta(y + 47.0, &received, path);
             if let Some(command) = profile
                 .decoded_original_command
                 .as_ref()

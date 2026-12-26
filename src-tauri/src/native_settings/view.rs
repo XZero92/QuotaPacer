@@ -284,10 +284,12 @@ impl Frame {
     pub fn build_at_height(model: &mut Model, height: f32) -> Self {
         let mut frame = Self::new(height);
         frame.header(model);
-        let plan = frame.display(model, frame.viewport.y + 2.0);
+        let services = frame.viewport.y + 2.0;
+        let plan = frame.services(model, services);
         let opacity = frame.weekly_plan(model, plan);
-        let services = frame.opacity(model, opacity);
-        let end = frame.services(model, services);
+        let display = frame.opacity(model, opacity);
+        let history = frame.display(model, display);
+        let end = frame.recent_history(model, history);
         frame.max_scroll = (end + 2.0 - frame.viewport.bottom()).max(0.0);
         if let Some(section) = model.section.take() {
             let top = match section {
@@ -321,6 +323,8 @@ impl Frame {
         }
         if model.confirm_close {
             frame.close_dialog(model);
+        } else if model.confirm_clear_history {
+            frame.clear_history_dialog(model);
         } else if let Some((path, action)) = &model.pending_profile {
             frame.status_dialog(model, path, *action);
         } else if model.list.is_none() {
@@ -369,10 +373,20 @@ impl Frame {
         let y = self.height - FOOTER;
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, FOOTER), SURFACE, 0.0);
         self.box_at(Area::Chrome, R::new(0.0, y, WIDTH, 1.0), HAIRLINE, 0.0);
+        let footer_status = if !model.message.is_empty() {
+            model.message.as_str()
+        } else if model.dirty() {
+            model.text(
+                "저장되지 않은 변경사항이 있습니다.",
+                "You have unsaved changes.",
+            )
+        } else {
+            ""
+        };
         self.status(
             Area::Chrome,
             R::new(20.0, y + 10.0, 392.0, 36.0),
-            &model.message,
+            footer_status,
         );
         self.button(
             Area::Chrome,
@@ -495,7 +509,9 @@ impl Frame {
 
     fn weekly_plan(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("주간 사용 계획", "Weekly usage plan");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 465.0), title);
+        let has_reset_example = model.weekly_reset_at.is_some();
+        let card_height = if has_reset_example { 480.0 } else { 465.0 };
+        self.panel(Area::Body, R::new(LEFT, y, CARD, card_height), title);
         self.heading(y + 15.0, title);
         let total_width = 100.0;
         self.text(
@@ -557,8 +573,8 @@ impl Frame {
             x += width;
         }
         let widths = match model.draft.language {
-            Language::Ko => [63.0, 63.0, 63.0],
-            Language::En => [49.0, 108.0, 113.0],
+            Language::Ko => [63.0, 63.0, 63.0, 63.0],
+            Language::En => [49.0, 108.0, 100.0, 113.0],
         };
         let mut preset_x = INNER;
         for (index, label) in preset_labels(model.draft.language).into_iter().enumerate() {
@@ -680,24 +696,61 @@ impl Frame {
         self.weight_help = Some(help_rect);
         self.text(Area::Body, help_rect, help, 11.0, TEXT_2, false);
         self.elements.last_mut().unwrap().live = true;
+        let boundary_help = match model.weekly_reset_at {
+            Some(ts) => {
+                let clock = crate::overlay_model::format_clock_hour(
+                    ts,
+                    crate::overlay_model::ClockContext::local_now(),
+                    model.draft.language,
+                );
+                match model.draft.language {
+                    Language::Ko => format!(
+                        "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다. (현재 기준: 매일 {clock} 시작)"
+                    ),
+                    Language::En => format!(
+                        "Each day is a 24-hour segment beginning at the weekly limit's reset time. (Currently starts at {clock} each day)"
+                    ),
+                }
+            }
+            None => model
+                .text(
+                    "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
+                    "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
+                )
+                .to_string(),
+        };
         self.text(
             Area::Body,
-            R::new(INNER, y + 442.0, CONTENT, 18.0),
-            model.text(
-                "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
-                "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
+            R::new(
+                INNER,
+                y + 442.0,
+                CONTENT,
+                if has_reset_example { 32.0 } else { 18.0 },
             ),
+            boundary_help,
             11.0,
             TEXT_2,
             false,
         );
-        y + 477.0
+        y + card_height + 12.0
     }
 
     fn opacity(&mut self, model: &Model, y: f32) -> f32 {
         let title = model.text("오버레이 투명도", "Overlay opacity");
-        self.panel(Area::Body, R::new(LEFT, y, CARD, 116.0), title);
+        let hidden_notice = !model.overlay_visible;
+        let card_height = if hidden_notice { 138.0 } else { 116.0 };
+        self.panel(Area::Body, R::new(LEFT, y, CARD, card_height), title);
         self.heading(y + 15.0, title);
+        let opacity = model.draft.overlay_opacity;
+        self.text(
+            Area::Body,
+            R::new(INNER + CONTENT - 56.0, y + 16.0, 56.0, 19.0),
+            format!("{opacity}%"),
+            12.0,
+            SAFE,
+            true,
+        );
+        self.elements.last_mut().unwrap().right_aligned = true;
         self.describe(
             Area::Body,
             INNER,
@@ -708,7 +761,6 @@ impl Frame {
                 "Lower values reveal more of the background. The minimum is 40%.",
             ),
         );
-        let opacity = model.draft.overlay_opacity;
         self.slider_at(
             Area::Body,
             R::new(INNER, y + 71.0, CONTENT, 23.0),
@@ -729,6 +781,19 @@ impl Frame {
             },
             model.ready(),
         );
+        if hidden_notice {
+            self.text(
+                Area::Body,
+                R::new(INNER, y + 104.0, CONTENT, 18.0),
+                model.text(
+                    "오버레이가 숨겨져 있어 미리보기가 보이지 않습니다.",
+                    "Overlay is hidden, so live preview isn't visible.",
+                ),
+                11.0,
+                WARN,
+                false,
+            );
+        }
         if model.active == Some(Target::Opacity) || model.opacity_tooltip_until.is_some() {
             let thumb_x = INNER
                 + THUMB_RADIUS
@@ -755,7 +820,32 @@ impl Frame {
             );
             self.elements.last_mut().unwrap().centered = true;
         }
-        y + 128.0
+        y + card_height + 12.0
+    }
+
+    fn clear_history_dialog(&mut self, model: &Model) {
+        let title = model.text("최근 이력을 삭제할까요?", "Delete recent history?");
+        let description = model.text(
+            "최대 25시간의 사용률 이력과 알림 중복 방지 상태가 삭제되며 예측이 다시 관측 중 상태로 돌아갑니다.",
+            "Deletes up to 25 hours of pace history and notification deduplication state. Forecasts will return to observing.",
+        );
+        self.confirmation_dialog(
+            title,
+            description,
+            &[
+                (
+                    Target::ConfirmClearHistory,
+                    model.text("삭제", "Delete"),
+                    Button::Danger,
+                ),
+                (
+                    Target::CancelClearHistory,
+                    model.text("취소", "Cancel"),
+                    Button::Normal,
+                ),
+            ],
+            !model.clearing_history && !model.saving,
+        );
     }
 
     fn close_dialog(&mut self, model: &Model) {
@@ -1786,10 +1876,15 @@ fn fill_rect(canvas: &mut Pixmap, rect: R, rgba: [u8; 4], r: f32, scale: f32) {
     );
 }
 
-pub fn preset_labels(language: Language) -> [&'static str; 3] {
+pub fn preset_labels(language: Language) -> [&'static str; 4] {
     match language {
-        Language::Ko => ["균등 배분", "평일 중심", "주말 중심"],
-        Language::En => ["Even", "Weekday focused", "Weekend focused"],
+        Language::Ko => ["균등 배분", "평일 중심", "평일 전용", "주말 중심"],
+        Language::En => [
+            "Even",
+            "Weekday focused",
+            "Weekdays only",
+            "Weekend focused",
+        ],
     }
 }
 

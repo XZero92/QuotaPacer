@@ -465,6 +465,16 @@ fn is_shift_pressed() -> bool {
     unsafe { (GetKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000) != 0 }
 }
 
+fn is_ctrl_pressed() -> bool {
+    unsafe {
+        (GetKeyState(i32::from(
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL,
+        )) as u16
+            & 0x8000)
+            != 0
+    }
+}
+
 unsafe extern "system" fn subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -591,6 +601,7 @@ unsafe extern "system" fn subclass_proc(
                 }
                 k if k == VK_PRIOR => Some(KeyEvent::PageUp),
                 k if k == VK_NEXT => Some(KeyEvent::PageDown),
+                k if k == 0x53 && is_ctrl_pressed() => Some(KeyEvent::Save),
                 _ => None,
             };
             if let Some(ev) = key {

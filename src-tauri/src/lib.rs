@@ -56,7 +56,7 @@ use tauri::menu::{
     CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItem, MenuItemBuilder, Submenu,
     SubmenuBuilder,
 };
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::Color;
 use tauri::{
     Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State,
@@ -160,6 +160,8 @@ struct SettingsSession {
     settings: EditableSettings,
     launch_at_login: bool,
     provider_discovery: Vec<ProviderDiscoveryInfo>,
+    overlay_visible: bool,
+    weekly_reset_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -663,7 +665,7 @@ impl SettingsWindowController {
 
 #[derive(Clone)]
 struct SizeMenuItems {
-    submenu: Submenu<Wry>,
+    submenu: Option<Submenu<Wry>>,
     small: CheckMenuItem<Wry>,
     middle: CheckMenuItem<Wry>,
     large: CheckMenuItem<Wry>,
@@ -678,8 +680,9 @@ impl SizeMenuItems {
     }
 
     fn sync_language(&self, language: Language) -> tauri::Result<()> {
-        self.submenu
-            .set_text(menu_text(language, "오버레이 크기", "Overlay size"))?;
+        if let Some(ref submenu) = self.submenu {
+            submenu.set_text(menu_text(language, "오버레이 크기", "Overlay size"))?;
+        }
         self.small.set_text(menu_text(language, "작게", "Small"))?;
         self.middle
             .set_text(menu_text(language, "보통", "Medium"))?;
@@ -950,9 +953,17 @@ fn close_settings_window(app: tauri::AppHandle, window: WebviewWindow) -> Result
     Ok(())
 }
 
+fn trigger_manual_refresh(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.usage.refresh();
+    }
+    native_overlay::notify_refresh_started(app);
+    let _ = app.emit_to("main", "ui://refresh-started", ());
+}
+
 #[tauri::command]
-fn refresh_usage(state: State<'_, AppState>) {
-    state.usage.refresh();
+fn refresh_usage(app: tauri::AppHandle) {
+    trigger_manual_refresh(&app);
 }
 
 #[tauri::command]
@@ -1488,12 +1499,12 @@ fn build_provider_submenu(
     ))
 }
 
-fn build_size_submenu(
+fn build_size_items(
     app: &tauri::App,
     prefix: &str,
     selected: OverlaySize,
     language: Language,
-) -> tauri::Result<(Submenu<Wry>, SizeMenuItems)> {
+) -> tauri::Result<SizeMenuItems> {
     let small = CheckMenuItemBuilder::with_id(
         format!("{prefix}-size-small"),
         menu_text(language, "작게", "Small"),
@@ -1512,19 +1523,26 @@ fn build_size_submenu(
     )
     .checked(selected == OverlaySize::Large)
     .build(app)?;
-    let submenu = SubmenuBuilder::new(app, menu_text(language, "오버레이 크기", "Overlay size"))
-        .items(&[&small, &middle, &large])
-        .build()?;
+    Ok(SizeMenuItems {
+        submenu: None,
+        small,
+        middle,
+        large,
+    })
+}
 
-    Ok((
-        submenu.clone(),
-        SizeMenuItems {
-            submenu,
-            small,
-            middle,
-            large,
-        },
-    ))
+fn build_size_submenu(
+    app: &tauri::App,
+    prefix: &str,
+    selected: OverlaySize,
+    language: Language,
+) -> tauri::Result<(Submenu<Wry>, SizeMenuItems)> {
+    let mut items = build_size_items(app, prefix, selected, language)?;
+    let submenu = SubmenuBuilder::new(app, menu_text(language, "오버레이 크기", "Overlay size"))
+        .items(&[&items.small, &items.middle, &items.large])
+        .build()?;
+    items.submenu = Some(submenu.clone());
+    Ok((submenu, items))
 }
 
 fn setup_menus(
@@ -1563,8 +1581,7 @@ fn setup_menus(
         ])
         .build()?;
 
-    let (context_size_menu, context_sizes) =
-        build_size_submenu(app, "context", selected, language)?;
+    let context_sizes = build_size_items(app, "context", selected, language)?;
     let (context_provider_menu, context_providers) = build_provider_submenu(
         app,
         "context",
@@ -1593,7 +1610,13 @@ fn setup_menus(
     )
     .build(app)?;
     let context = MenuBuilder::new(app)
-        .items(&[&context_size_menu, &context_provider_menu])
+        .items(&[
+            &context_sizes.small,
+            &context_sizes.middle,
+            &context_sizes.large,
+        ])
+        .separator()
+        .item(&context_provider_menu)
         .separator()
         .items(&[&context_refresh, &context_pace_settings, &context_hide])
         .separator()
@@ -1602,14 +1625,26 @@ fn setup_menus(
 
     let builder = TrayIconBuilder::with_id("main-tray")
         .tooltip("QuotaPacer")
-        .menu(&tray_menu)
-        .show_menu_on_left_click(false);
+        .menu(&tray_menu);
     #[cfg(target_os = "macos")]
     let builder = builder
+        .show_menu_on_left_click(true)
         .icon(tauri::include_image!("icons/tray-icon-macos.png"))
         .icon_as_template(true);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.icon(tauri::include_image!("icons/tray-icon.png"));
+    let builder = builder
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        })
+        .icon(tauri::include_image!("icons/tray-icon.png"));
     builder.build(app)?;
     Ok(OverlayMenus {
         context,
@@ -1640,11 +1675,7 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
 
     match id {
         "tray-toggle" => toggle_main_window(app),
-        "tray-refresh" | "context-refresh" => {
-            if let Some(state) = app.try_state::<AppState>() {
-                state.usage.refresh();
-            }
-        }
+        "tray-refresh" | "context-refresh" => trigger_manual_refresh(app),
         id if is_pace_settings_menu_id(id) => show_settings_window(app, None),
         "context-hide" => {
             lane_popover::close(app, true);

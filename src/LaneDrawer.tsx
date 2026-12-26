@@ -226,7 +226,12 @@ function AllocationBlock({
     breakdown,
   );
   const current = breakdown.segments[breakdown.currentSegmentIndex];
-  const summary = planColorStageLabel(stage, language);
+  const stageLabel = planColorStageLabel(stage, language);
+  const summary = text(
+    language,
+    `누적 사용 · ${stageLabel}`,
+    `Used · ${stageLabel}`,
+  );
   return (
     <section className="drawer-block drawer-allocation">
       <header className="drawer-head">
@@ -264,8 +269,8 @@ function AllocationBlock({
         role="img"
         aria-label={text(
           language,
-          `요일별 계획 배분. ${Math.round(usedPercent)}% 사용, 계획선 ${Math.round(plannedPercent)}%, ${summary}`,
-          `Plan allocation by day. ${Math.round(usedPercent)}% used, plan line ${Math.round(plannedPercent)}%, ${summary}`,
+          `요일별 누적 사용 배분. ${Math.round(usedPercent)}% 사용, 계획선 ${Math.round(plannedPercent)}%, ${stageLabel}`,
+          `Cumulative daily usage allocation. ${Math.round(usedPercent)}% used, plan line ${Math.round(plannedPercent)}%, ${stageLabel}`,
         )}
       >
         {breakdown.segments.map((segment, index) => (
@@ -523,6 +528,11 @@ function FooterBlock({
   const [legendHovered, setLegendHovered] = useState(false);
   const legendOpen = legendPinned || legendHovered;
   const legend = [
+    text(
+      language,
+      "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
+      "Gauge: 0% left → 100% right (remaining)",
+    ),
     text(language, "초록: 리셋 때 남을 몫", "Green: left at reset"),
     text(
       language,

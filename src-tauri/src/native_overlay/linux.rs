@@ -1232,7 +1232,11 @@ impl NativeOverlayController {
                     KeyEvent::Down => self.scroll_by(app, 36.0),
                     KeyEvent::PageUp => self.scroll_by(app, -180.0),
                     KeyEvent::PageDown => self.scroll_by(app, 180.0),
-                    KeyEvent::Left | KeyEvent::Right | KeyEvent::Home | KeyEvent::End => {}
+                    KeyEvent::Left
+                    | KeyEvent::Right
+                    | KeyEvent::Home
+                    | KeyEvent::End
+                    | KeyEvent::Save => {}
                 }
                 InputDispatchOutcome {
                     cursor: CursorKind::Arrow,
@@ -1282,9 +1286,23 @@ impl NativeOverlayController {
                     }
                 }
             }
+            ControlId::HiddenRisk => {
+                let risky = {
+                    let guard = self.state.lock().unwrap();
+                    let visible = guard.usage.layout.display_providers.clone();
+                    crate::overlay_model::hidden_providers_with_exhaustion_risk(
+                        &guard.usage,
+                        &guard.pace,
+                        &visible,
+                    )
+                };
+                for provider in risky {
+                    let _ = crate::apply_display_provider_toggle(app, provider, true, true);
+                }
+            }
             ControlId::OpenSettings => {
                 self.close_popover(true);
-                crate::show_settings_window(app, None);
+                crate::show_settings_window(app, Some("services".to_string()));
             }
             ControlId::ProviderChip(provider) => {
                 let currently_active = {
@@ -1462,6 +1480,22 @@ pub fn notify_pace_changed(app: &AppHandle) {
             app_clone.try_state::<AppState>(),
         ) {
             ctrl.on_pace_changed(&app_clone, state.pace.state());
+        }
+    });
+}
+
+pub fn notify_refresh_started(app: &AppHandle) {
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(ctrl) = app_clone.try_state::<Arc<NativeOverlayController>>() {
+            if let Ok(mut guard) = ctrl.state.lock() {
+                guard.transitions.trigger_pulse(
+                    crate::native_overlay::transitions::TransitionKey::RefreshPulse,
+                    crate::native_overlay::transitions::DURATION_REFRESH_PULSE_MS,
+                    Instant::now(),
+                );
+            }
+            ctrl.redraw();
         }
     });
 }

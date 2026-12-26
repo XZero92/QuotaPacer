@@ -524,6 +524,35 @@ input {
   margin-bottom: 0;
 }
 
+.opacity-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: start;
+}
+
+.opacity-heading h2,
+.opacity-heading > strong {
+  white-space: nowrap;
+}
+
+.opacity-heading .section-help {
+  grid-column: 1 / -1;
+  margin: 4px 0 0;
+}
+
+.opacity-value {
+  color: var(--safe);
+  font-size: 12px;
+}
+
+.opacity-hidden-help {
+  margin: 8px 0 0;
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .opacity-slider-control {
   position: relative;
   margin: 14px 0 2px;

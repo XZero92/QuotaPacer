@@ -403,8 +403,9 @@ describe("설정 창", () => {
     expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
   });
 
-  it("투명도 수치는 기본으로 숨기고 슬라이더 조작 중에만 표시한다", async () => {
+  it("투명도 헤더에 현재 수치를 상시 표시하고 슬라이더 조작 중에만 툴팁을 표시한다", async () => {
     const slider = await renderLoadedSettings();
+    expect(screen.getByText("100%")).toBeInTheDocument();
     expect(screen.queryByTestId("opacity-tooltip")).not.toBeInTheDocument();
 
     fireEvent.pointerDown(slider);
@@ -414,6 +415,37 @@ describe("설정 창", () => {
 
     fireEvent.pointerUp(slider);
     expect(screen.queryByTestId("opacity-tooltip")).not.toBeInTheDocument();
+    expect(screen.getByText("65%")).toBeInTheDocument();
+  });
+
+  it("평일 전용 프리셋, 숨긴 오버레이 미리보기 안내, 주간 리셋 기준 예시를 표시한다", async () => {
+    const resetSample = Math.floor(
+      new Date(2026, 11, 26, 21, 0, 0).getTime() / 1_000,
+    );
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "begin_settings_session") {
+        return Promise.resolve({
+          sessionId: 1,
+          settings: savedSettings,
+          launchAtLogin: false,
+          providerDiscovery: defaultDiscovery,
+          overlayVisible: false,
+          weeklyResetAt: resetSample,
+        });
+      }
+      return Promise.resolve();
+    });
+    await renderLoadedSettings();
+
+    expect(
+      screen.getByText("오버레이가 숨겨져 있어 미리보기가 보이지 않습니다."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/현재 기준: 매일 21시 시작/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "평일 전용" }));
+    expect(screen.getByLabelText("토요일 상대 사용 강도")).toHaveValue("0");
+    expect(screen.getByLabelText("일요일 상대 사용 강도")).toHaveValue("0");
+    expect(screen.getByLabelText("월요일 상대 사용 강도")).toHaveValue("8");
   });
 
   it("강도, provider별 알림 활성화와 투명도를 전역 저장으로 한 번에 확정한다", async () => {
@@ -624,12 +656,26 @@ describe("설정 창", () => {
     expect(screen.getByText(/허용됨/)).toBeInTheDocument();
   });
 
-  it("최근 이력 삭제는 즉시 실행하고 설정을 dirty로 만들지 않는다", async () => {
+  it("최근 이력 삭제는 확인 대화상자를 거쳐 실행하고 설정을 dirty로 만들지 않는다", async () => {
     await renderLoadedSettings();
     expect(
       screen.getByText(/최근 사용률 이력과 알림 중복 방지 상태를 최대 25시간/),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "이력 삭제" }));
+    const confirmDialog = screen.getByRole("alertdialog", {
+      name: "최근 이력을 삭제할까요?",
+    });
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "취소" }),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("clear_pace_history");
+
+    fireEvent.click(screen.getByRole("button", { name: "이력 삭제" }));
+    const confirmAgain = screen.getByRole("alertdialog", {
+      name: "최근 이력을 삭제할까요?",
+    });
+    fireEvent.click(within(confirmAgain).getByRole("button", { name: "삭제" }));
 
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("clear_pace_history"),
@@ -643,6 +689,34 @@ describe("설정 창", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("close_settings_window"),
     );
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("꺼진 서비스 카드는 접혀 있고, 변경 시 푸터에 미저장 안내를 표시하며 Ctrl+S로 저장한다", async () => {
+    await renderLoadedSettings();
+    const claudeCard = screen
+      .getByRole("heading", { name: "Claude Code" })
+      .closest(".provider-card") as HTMLElement;
+    expect(claudeCard).toHaveClass("is-collapsed");
+    expect(
+      within(claudeCard).queryByLabelText("Claude Code 사용량 조회 동의"),
+    ).toBeNull();
+
+    fireEvent.click(within(claudeCard).getByLabelText("Claude Code 사용"));
+    expect(claudeCard).not.toHaveClass("is-collapsed");
+    expect(
+      within(claudeCard).getByLabelText("Claude Code 사용량 조회 동의"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("저장되지 않은 변경사항이 있습니다."),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "save_editable_settings",
+        expect.anything(),
+      ),
+    );
   });
 
   it("영어를 선택해 설정 화면을 전환하고 언어 값을 저장한다", async () => {
@@ -1093,12 +1167,18 @@ describe("설정 창", () => {
     };
     let currentProfiles = [externalProfile];
 
+    const claudeEnabledSettings: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "claude_code" ? { ...entry, enabled: true } : entry,
+      ),
+    };
     mocks.invoke.mockImplementation(
       (command: string, args?: Record<string, unknown>) => {
         if (command === "begin_settings_session") {
           return Promise.resolve({
             sessionId: 1,
-            settings: savedSettings,
+            settings: claudeEnabledSettings,
             launchAtLogin: false,
             providerDiscovery: defaultDiscovery,
           });
@@ -1196,11 +1276,17 @@ describe("설정 창", () => {
         lastReceivedAt: null,
       },
     ];
+    const claudeEnabledSettings: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "claude_code" ? { ...entry, enabled: true } : entry,
+      ),
+    };
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "begin_settings_session") {
         return Promise.resolve({
           sessionId: 1,
-          settings: savedSettings,
+          settings: claudeEnabledSettings,
           launchAtLogin: false,
           providerDiscovery: defaultDiscovery,
         });
@@ -1248,11 +1334,17 @@ describe("설정 창", () => {
       lastReceivedAt: receivedAt,
     };
 
+    const claudeEnabledSettings: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "claude_code" ? { ...entry, enabled: true } : entry,
+      ),
+    };
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "begin_settings_session") {
         return Promise.resolve({
           sessionId: 1,
-          settings: savedSettings,
+          settings: claudeEnabledSettings,
           launchAtLogin: false,
           providerDiscovery: defaultDiscovery,
         });
@@ -1306,11 +1398,17 @@ describe("설정 창", () => {
       ipcIssue: "socketDirWrongOwner",
     };
 
+    const claudeEnabledSettings: EditableSettings = {
+      ...savedSettings,
+      providers: savedSettings.providers.map((entry) =>
+        entry.provider === "claude_code" ? { ...entry, enabled: true } : entry,
+      ),
+    };
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "begin_settings_session") {
         return Promise.resolve({
           sessionId: 1,
-          settings: savedSettings,
+          settings: claudeEnabledSettings,
           launchAtLogin: false,
           providerDiscovery: defaultDiscovery,
         });
@@ -1433,7 +1531,11 @@ describe("설정 창", () => {
         entry.provider === "claude_code"
           ? { ...entry, enabled: true, oauthConsent: true }
           : entry.provider === "antigravity"
-            ? { ...entry, hiddenScopes: ["Claude and GPT models"] }
+            ? {
+                ...entry,
+                enabled: true,
+                hiddenScopes: ["Claude and GPT models"],
+              }
             : entry,
       ),
     };

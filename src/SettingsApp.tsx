@@ -34,6 +34,7 @@ import {
 } from "./types";
 import { DEFAULT_LANGUAGE, text } from "./i18n";
 import { formatResetTime, providerDisplayName, shortGroupLabel } from "./usage";
+import { formatClockHour } from "./pace";
 import { ProviderIcon } from "./ProviderIcon";
 import "./base.css";
 import "./SettingsApp.css";
@@ -62,6 +63,7 @@ const DEFAULT_WEEKDAY_WEIGHTS = [5, 5, 5, 5, 5, 5, 5];
 const WEEKDAY_WEIGHT_PRESETS = {
   even: DEFAULT_WEEKDAY_WEIGHTS,
   weekday: [8, 8, 8, 8, 8, 5, 5],
+  weekdayOnly: [8, 8, 8, 8, 8, 0, 0],
   weekend: [4, 4, 4, 4, 4, 10, 10],
 } as const;
 
@@ -495,6 +497,8 @@ function SettingsApp() {
   const [providerDiscovery, setProviderDiscovery] = useState<
     ProviderDiscoveryInfo[]
   >([]);
+  const [overlayVisible, setOverlayVisible] = useState(true);
+  const [weeklyResetAt, setWeeklyResetAt] = useState<number | null>(null);
   const [statusLineProfiles, setStatusLineProfiles] = useState<
     StatusLineProfileView[]
   >([]);
@@ -517,6 +521,7 @@ function SettingsApp() {
   const [saving, setSaving] = useState(false);
   const [requestingPermission, setRequestingPermission] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
+  const [clearHistoryDialogOpen, setClearHistoryDialogOpen] = useState(false);
   const [closeDialogOpen, setCloseDialogOpen] = useState(false);
   const [pendingClose, setPendingClose] = useState(false);
   const [languageListboxOpen, setLanguageListboxOpen] = useState(false);
@@ -632,10 +637,13 @@ function SettingsApp() {
       setPersistedSettings(normalizedSessionSettings);
       setDraftSettings(recoveredSettings);
       setProviderDiscovery(session.providerDiscovery ?? []);
+      setOverlayVisible(session.overlayVisible ?? true);
+      setWeeklyResetAt(session.weeklyResetAt ?? null);
       setInspectedVersions({});
       setPersistedLaunchAtLogin(launchAtLogin);
       setDraftLaunchAtLogin(launchAtLogin);
       setCloseDialogOpen(false);
+      setClearHistoryDialogOpen(false);
       setLanguageListboxOpen(false);
       setActiveLanguageIndex(
         Math.max(
@@ -909,14 +917,30 @@ function SettingsApp() {
     };
   }, []);
 
+  const saveRef = useRef<() => void>(() => undefined);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (
+          !languageListboxOpen &&
+          !pendingStatusLineAction &&
+          !clearHistoryDialogOpen &&
+          !closeDialogOpen
+        ) {
+          saveRef.current();
+        }
+        return;
+      }
       if (event.key !== "Escape") return;
       event.preventDefault();
       if (languageListboxOpen) {
         closeLanguageListbox();
       } else if (pendingStatusLineAction) {
         setPendingStatusLineAction(null);
+      } else if (clearHistoryDialogOpen) {
+        setClearHistoryDialogOpen(false);
       } else if (closeDialogOpen) {
         setCloseDialogOpen(false);
       } else {
@@ -926,6 +950,7 @@ function SettingsApp() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    clearHistoryDialogOpen,
     closeDialogOpen,
     languageListboxOpen,
     pendingStatusLineAction,
@@ -1207,7 +1232,14 @@ function SettingsApp() {
     }
   };
 
+  useEffect(() => {
+    saveRef.current = () => {
+      if (dirty) void save();
+    };
+  });
+
   const clearHistory = async () => {
+    setClearHistoryDialogOpen(false);
     setClearingHistory(true);
     setMessage("");
     try {
@@ -1250,6 +1282,755 @@ function SettingsApp() {
         className="settings-content qp-scroll"
         onScroll={closeLanguageListbox}
       >
+        <section
+          id="settings-section-services"
+          aria-label={text(language, "서비스 연결", "Connected services")}
+        >
+          <div className="services-heading">
+            <h2>{text(language, "서비스 연결", "Connected services")}</h2>
+            <p className="section-help">
+              {text(
+                language,
+                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
+                "Manage connected AI services, CLI paths, and per-service OS notifications.",
+              )}
+            </p>
+          </div>
+          <div className="provider-card-list">
+            {normalizeProviders(draftSettings.providers).map((draftEntry) => {
+              const provider = draftEntry.provider;
+              const name = providerDisplayName(provider);
+              const persistedEntry = normalizeProviders(
+                persistedSettings.providers,
+              ).find((item) => item.provider === provider);
+              const discovery = providerDiscovery.find(
+                (item) => item.provider === provider,
+              );
+              const badge = providerStatusBadge(
+                draftEntry,
+                persistedEntry,
+                discovery,
+                inspectedVersions[provider],
+                language,
+              );
+              const showDetectedHint =
+                !draftEntry.enabled &&
+                Boolean(discovery?.initialScanCompleted) &&
+                Boolean(discovery?.detected) &&
+                Boolean(discovery?.compatible);
+              const observedScopes = normalizeHiddenScopes(
+                discovery?.availableScopes,
+              );
+              const hasBaseWindows = Boolean(discovery?.hasBaseWindows);
+              const persistedHidden = normalizeHiddenScopes(
+                persistedEntry?.hiddenScopes,
+              );
+              const draftHidden = normalizeHiddenScopes(
+                draftEntry.hiddenScopes,
+              );
+              const allScopes = normalizeHiddenScopes([
+                ...observedScopes,
+                ...persistedHidden,
+                ...draftHidden,
+              ]);
+              const showScopes =
+                allScopes.length >= 2 ||
+                (allScopes.length === 1 &&
+                  (hasBaseWindows ||
+                    persistedHidden.length > 0 ||
+                    draftHidden.length > 0));
+              const visibleObservedCount = observedScopes.filter(
+                (scope) => !draftHidden.includes(scope),
+              ).length;
+
+              return (
+                <div
+                  className={`provider-card ${!draftEntry.enabled ? "is-collapsed" : ""}`}
+                  key={provider}
+                >
+                  <div className="provider-card-header">
+                    <div className="provider-card-title">
+                      <h3>
+                        <ProviderIcon provider={provider} size={16} />
+                        {name}
+                      </h3>
+                      <span className={`provider-badge tone-${badge.tone}`}>
+                        {badge.label}
+                      </span>
+                      {showDetectedHint && (
+                        <button
+                          type="button"
+                          className="provider-detected-hint"
+                          disabled={formBusy || sessionId === null}
+                          onClick={() => toggleProviderEnabled(provider, true)}
+                        >
+                          {text(
+                            language,
+                            "발견됨 · 켜기",
+                            "Detected · Turn on",
+                          )}
+                        </button>
+                      )}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        aria-label={text(
+                          language,
+                          `${name} 사용`,
+                          `Enable ${name}`,
+                        )}
+                        checked={draftEntry.enabled}
+                        disabled={formBusy || sessionId === null}
+                        onChange={(event) =>
+                          toggleProviderEnabled(provider, event.target.checked)
+                        }
+                      />
+                      <span />
+                    </label>
+                  </div>
+
+                  {draftEntry.enabled && (
+                    <>
+                      <div className="provider-card-row">
+                        <div className="provider-path-copy">
+                          <span className="provider-row-label">
+                            {text(language, "실행 파일", "Executable")}
+                          </span>
+                          <span className="provider-path-value">
+                            {draftEntry.executablePath ??
+                              (discovery?.detectedPath
+                                ? text(
+                                    language,
+                                    `자동 탐지 (${discovery.detectedPath})`,
+                                    `Auto-detect (${discovery.detectedPath})`,
+                                  )
+                                : text(language, "자동 탐지", "Auto-detect"))}
+                          </span>
+                        </div>
+                        <div className="provider-path-actions">
+                          <button
+                            type="button"
+                            className="secondary-button compact-button"
+                            disabled={formBusy || sessionId === null}
+                            aria-label={text(
+                              language,
+                              `${name} 실행 파일 선택`,
+                              `Choose ${name} executable`,
+                            )}
+                            onClick={() =>
+                              void chooseProviderExecutable(provider)
+                            }
+                          >
+                            {inspectingProvider === provider
+                              ? text(language, "확인 중", "Checking")
+                              : text(language, "선택", "Choose")}
+                          </button>
+                          {draftEntry.executablePath !== null && (
+                            <button
+                              type="button"
+                              className="secondary-button compact-button"
+                              disabled={formBusy || sessionId === null}
+                              onClick={() =>
+                                clearProviderExecutableDraft(provider)
+                              }
+                            >
+                              {text(
+                                language,
+                                "자동 탐지로 되돌리기",
+                                "Reset to auto-detect",
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {provider === "claude_code" && (
+                        <div className="provider-card-row provider-consent-row">
+                          <div className="provider-consent-copy">
+                            <span className="provider-row-label">
+                              {text(
+                                language,
+                                "사용량 조회 동의",
+                                "Usage API consent",
+                              )}
+                            </span>
+                            <p className="provider-consent-help">
+                              {text(
+                                language,
+                                "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
+                                "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
+                              )}
+                            </p>
+                          </div>
+                          <label className="switch">
+                            <input
+                              type="checkbox"
+                              aria-label={text(
+                                language,
+                                "Claude Code 사용량 조회 동의",
+                                "Claude Code usage API consent",
+                              )}
+                              checked={draftEntry.oauthConsent ?? false}
+                              disabled={formBusy || sessionId === null}
+                              onChange={(event) =>
+                                toggleProviderOAuthConsent(
+                                  provider,
+                                  event.target.checked,
+                                )
+                              }
+                            />
+                            <span />
+                          </label>
+                        </div>
+                      )}
+
+                      {provider === "claude_code" &&
+                        statusLineProfiles.length > 0 && (
+                          <div
+                            className="provider-card-row provider-statusline-section"
+                            aria-label={text(
+                              language,
+                              "Claude Code statusLine 연동",
+                              "Claude Code statusLine integration",
+                            )}
+                          >
+                            {statusLineProfiles.map((profile) => {
+                              const slBadge = statusLineBadge(
+                                profile.status,
+                                language,
+                              );
+                              const guidance = statusLineGuidance(
+                                profile,
+                                language,
+                              );
+                              const ipcWarning = ipcIssueMessage(
+                                profile.ipcIssue,
+                                language,
+                              );
+                              const displayedCommand =
+                                profile.decodedOriginalCommand ??
+                                profile.currentCommand;
+                              const isBusy =
+                                statusLineActionPending ===
+                                profile.settingsPath;
+                              const canConnect =
+                                profile.status === "absent" ||
+                                profile.status === "external";
+                              const canReconnect =
+                                profile.status === "displaced" ||
+                                profile.status === "connected-stale";
+                              const canDisconnect =
+                                profile.status === "connected" ||
+                                profile.status === "connected-stale";
+
+                              return (
+                                <div
+                                  className="statusline-profile"
+                                  key={profile.profileId}
+                                >
+                                  <div className="statusline-profile-header">
+                                    <div className="statusline-profile-title">
+                                      <span className="provider-row-label">
+                                        statusLine
+                                      </span>
+                                      <span
+                                        className={`provider-badge tone-${slBadge.tone}`}
+                                      >
+                                        {slBadge.label}
+                                      </span>
+                                    </div>
+                                    <div className="statusline-actions">
+                                      {canConnect && (
+                                        <button
+                                          type="button"
+                                          className="secondary-button compact-button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            setPendingStatusLineAction({
+                                              action: "connect",
+                                              profile,
+                                            })
+                                          }
+                                        >
+                                          {text(
+                                            language,
+                                            "statusLine 연결",
+                                            "Connect statusLine",
+                                          )}
+                                        </button>
+                                      )}
+                                      {canReconnect && (
+                                        <button
+                                          type="button"
+                                          className="secondary-button compact-button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            setPendingStatusLineAction({
+                                              action: "reconnect",
+                                              profile,
+                                            })
+                                          }
+                                        >
+                                          {text(
+                                            language,
+                                            "다시 연결",
+                                            "Reconnect",
+                                          )}
+                                        </button>
+                                      )}
+                                      {canDisconnect && (
+                                        <button
+                                          type="button"
+                                          className="secondary-button compact-button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            setPendingStatusLineAction({
+                                              action: "disconnect",
+                                              profile,
+                                            })
+                                          }
+                                        >
+                                          {text(language, "해제", "Disconnect")}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <p className="provider-consent-help">
+                                    {text(
+                                      language,
+                                      "세션 중 실시간 반영 · 사용량 조회 동의 없이 단독 사용 가능",
+                                      "Updates live during sessions · works without usage API consent",
+                                    )}
+                                  </p>
+
+                                  <div className="statusline-meta">
+                                    <span>
+                                      {text(
+                                        language,
+                                        "마지막 수신:",
+                                        "Last received:",
+                                      )}{" "}
+                                      {formatStatusLineReceivedAt(
+                                        profile.lastReceivedAt,
+                                        language,
+                                      )}
+                                    </span>
+                                    {statusLineProfiles.length > 1 && (
+                                      <span
+                                        className="statusline-path"
+                                        title={profile.settingsPath}
+                                      >
+                                        {profile.settingsPath}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {displayedCommand && (
+                                    <div className="statusline-command-row">
+                                      <span className="statusline-command-label">
+                                        {text(
+                                          language,
+                                          "원래 명령:",
+                                          "Original command:",
+                                        )}
+                                      </span>
+                                      <code
+                                        className="statusline-command-code"
+                                        title={displayedCommand}
+                                      >
+                                        {displayedCommand}
+                                      </code>
+                                    </div>
+                                  )}
+
+                                  {guidance && (
+                                    <p className="statusline-guidance">
+                                      {guidance}
+                                    </p>
+                                  )}
+
+                                  {ipcWarning && (
+                                    <p
+                                      className="statusline-guidance"
+                                      role="status"
+                                    >
+                                      {ipcWarning}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {statusLineFeedback && (
+                              <p className="statusline-feedback" role="status">
+                                {statusLineFeedback}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                      {showScopes && (
+                        <div className="provider-card-row provider-scopes-section">
+                          <div className="provider-scopes-copy">
+                            <span className="provider-row-label">
+                              {text(language, "표시할 모델", "Visible models")}
+                            </span>
+                            <p className="provider-consent-help">
+                              {text(
+                                language,
+                                "숨긴 모델은 오버레이, 페이스 상세, 알림에서 모두 제외됩니다.",
+                                "Hidden models are excluded from the overlay, pace details, and notifications.",
+                              )}
+                            </p>
+                          </div>
+                          <div
+                            className="provider-scope-list"
+                            role="group"
+                            aria-label={text(
+                              language,
+                              `${name} 표시할 모델`,
+                              `${name} visible models`,
+                            )}
+                          >
+                            {allScopes.map((scope) => {
+                              const visible = !draftHidden.includes(scope);
+                              const isObserved = observedScopes.includes(scope);
+                              const locked =
+                                visible &&
+                                isObserved &&
+                                !hasBaseWindows &&
+                                visibleObservedCount <= 1;
+                              const displayLabel =
+                                shortGroupLabel(scope) || scope;
+                              const optionTitle = locked
+                                ? text(
+                                    language,
+                                    "마지막으로 표시 중인 모델은 숨길 수 없습니다.",
+                                    "The last visible model cannot be hidden.",
+                                  )
+                                : scope !== displayLabel
+                                  ? scope
+                                  : undefined;
+                              return (
+                                <label
+                                  key={scope}
+                                  className={`provider-scope-option ${visible ? "is-checked" : ""} ${locked ? "is-locked" : ""}`}
+                                  title={optionTitle}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={visible}
+                                    disabled={
+                                      formBusy || sessionId === null || locked
+                                    }
+                                    aria-label={text(
+                                      language,
+                                      `${name} ${displayLabel} 표시`,
+                                      `Show ${name} ${displayLabel}`,
+                                    )}
+                                    onChange={(event) => {
+                                      if (locked) return;
+                                      toggleProviderScopeVisible(
+                                        provider,
+                                        scope,
+                                        event.target.checked,
+                                      );
+                                    }}
+                                  />
+                                  <span
+                                    className="provider-scope-check"
+                                    aria-hidden="true"
+                                  >
+                                    {visible ? "✓" : ""}
+                                  </span>
+                                  <span className="provider-scope-name">
+                                    {displayLabel}
+                                  </span>
+                                  {!isObserved && (
+                                    <small className="provider-scope-note">
+                                      {text(language, "미관측", "Not observed")}
+                                    </small>
+                                  )}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="provider-card-row">
+                        <span className="provider-row-label">
+                          {text(
+                            language,
+                            "OS 경고 알림",
+                            "OS warning notifications",
+                          )}
+                        </span>
+                        <label className="switch">
+                          <input
+                            type="checkbox"
+                            aria-label={text(
+                              language,
+                              `${name} OS 경고 알림`,
+                              `${name} OS warning notifications`,
+                            )}
+                            checked={draftEntry.notificationsEnabled}
+                            disabled={formBusy || sessionId === null}
+                            onChange={(event) =>
+                              void toggleProviderNotifications(
+                                provider,
+                                event.target.checked,
+                              )
+                            }
+                          />
+                          <span />
+                        </label>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className="permission-state">
+            {text(language, "알림 권한:", "Notification permission:")}{" "}
+            {permission === "checking"
+              ? text(language, "확인 중", "Checking")
+              : permission === "granted"
+                ? text(language, "허용됨", "Granted")
+                : text(language, "허용되지 않음", "Not granted")}
+          </p>
+        </section>
+
+        <section id="settings-section-weekly-plan">
+          <div className="weekly-plan-heading">
+            <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
+            <strong>{text(language, "합계", "Total")} 100.0%</strong>
+            <p className="section-help">
+              {text(
+                language,
+                "요일별 상대 강도를 정하면 실제 배분을 100%로 계산합니다.",
+                "Set a relative intensity for each day; allocation is normalized to 100%.",
+              )}
+            </p>
+          </div>
+
+          <div
+            className="weekday-distribution"
+            role="img"
+            aria-label={`${text(language, "요일별 계산 배분", "Calculated daily allocation")}, ${fullDayLabels
+              .map(
+                (label, index) =>
+                  `${label} ${weekdayAllocations[index].toFixed(1)}%`,
+              )
+              .join(", ")}`}
+          >
+            {weekdayAllocations.map((allocation, index) => (
+              <span
+                key={fullDayLabels[index]}
+                style={{ width: `${allocation}%` }}
+              />
+            ))}
+          </div>
+
+          <div
+            className="weekday-presets"
+            role="group"
+            aria-label={text(
+              language,
+              "빠른 강도 선택",
+              "Quick intensity presets",
+            )}
+          >
+            {(
+              [
+                ["even", text(language, "균등 배분", "Even")],
+                ["weekday", text(language, "평일 중심", "Weekday focused")],
+                ["weekdayOnly", text(language, "평일 전용", "Weekdays only")],
+                ["weekend", text(language, "주말 중심", "Weekend focused")],
+              ] as const
+            ).map(([preset, label]) => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={activeWeightPreset === preset}
+                disabled={formBusy}
+                onClick={() => applyWeightPreset(preset, label)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="weekday-editor">
+            <div className="weekday-editor-heading">
+              <h3>
+                {text(language, "요일별 사용 강도", "Daily usage intensity")}
+              </h3>
+              <span>
+                {text(
+                  language,
+                  "막대는 자동으로 움직이지 않습니다",
+                  "Bars do not move automatically",
+                )}
+              </span>
+            </div>
+            <div
+              className="weekday-equalizer"
+              aria-label={text(
+                language,
+                "요일별 상대 사용 강도",
+                "Relative daily usage intensity",
+              )}
+            >
+              {dayLabels.map((label, index) => {
+                const inputId = `weekday-weight-${index}`;
+                const weight = paceSettings.weekdayWeights[index];
+                const allocation = weekdayAllocations[index];
+                return (
+                  <div className="weekday-weight" key={inputId}>
+                    <span className="weekday-weight-level">
+                      {weekdayWeightLabel(language, weight)}
+                    </span>
+                    <div className="weekday-weight-control">
+                      <span
+                        className="weekday-weight-guides"
+                        aria-hidden="true"
+                      >
+                        {Array.from({ length: 11 }, (_, guideIndex) => (
+                          <i key={guideIndex} />
+                        ))}
+                      </span>
+                      <input
+                        id={inputId}
+                        type="range"
+                        min="0"
+                        max="10"
+                        step="1"
+                        aria-label={text(
+                          language,
+                          `${fullDayLabels[index]} 상대 사용 강도`,
+                          `${fullDayLabels[index]} relative usage intensity`,
+                        )}
+                        aria-valuetext={text(
+                          language,
+                          `${weekdayWeightLabel(language, weight)}, 실제 배분 ${allocation.toFixed(1)}%`,
+                          `${weekdayWeightLabel(language, weight)}, actual allocation ${allocation.toFixed(1)}%`,
+                        )}
+                        disabled={formBusy}
+                        value={weight}
+                        style={
+                          {
+                            "--range-progress": `${weight * 10}%`,
+                          } as CSSProperties
+                        }
+                        onChange={(event) =>
+                          setWeekdayWeight(index, Number(event.target.value))
+                        }
+                      />
+                    </div>
+                    <label htmlFor={inputId}>{label}</label>
+                    <output htmlFor={inputId}>{allocation.toFixed(1)}%</output>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="weekday-weight-status" role="status">
+              {weightMessage}
+            </p>
+          </div>
+
+          <p className="weekday-boundary-help">
+            {text(
+              language,
+              "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
+              "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
+            )}
+            {weeklyResetAt !== null &&
+              text(
+                language,
+                ` (현재 기준: 매일 ${formatClockHour(weeklyResetAt, language)} 시작)`,
+                ` (Currently starts at ${formatClockHour(weeklyResetAt, language)} each day)`,
+              )}
+          </p>
+        </section>
+
+        <section>
+          <div className="opacity-heading">
+            <h2>{text(language, "오버레이 투명도", "Overlay opacity")}</h2>
+            <strong className="opacity-value">{opacity}%</strong>
+            <p className="section-help">
+              {text(
+                language,
+                "낮을수록 배경이 더 많이 비칩니다. 최소 40%입니다.",
+                "Lower values reveal more of the background. The minimum is 40%.",
+              )}
+            </p>
+          </div>
+          <div
+            className="opacity-slider-control"
+            style={
+              {
+                "--opacity-tooltip-position": `${opacityTooltipPosition}%`,
+                "--opacity-tooltip-offset": `${opacityTooltipOffset}px`,
+              } as CSSProperties
+            }
+          >
+            <input
+              id="overlay-opacity"
+              className="opacity-slider"
+              type="range"
+              min={MIN_OVERLAY_OPACITY}
+              max="100"
+              step="1"
+              aria-label={text(language, "오버레이 투명도", "Overlay opacity")}
+              aria-valuetext={text(
+                language,
+                `${opacity}% · 낮을수록 더 투명함`,
+                `${opacity}% · lower is more transparent`,
+              )}
+              disabled={formBusy || sessionId === null}
+              value={opacity}
+              style={
+                {
+                  "--range-progress": `${opacityTooltipPosition}%`,
+                } as CSSProperties
+              }
+              onPointerDown={() => {
+                opacityPointerActiveRef.current = true;
+                showOpacityTooltip(false);
+              }}
+              onPointerUp={hideOpacityTooltip}
+              onPointerCancel={hideOpacityTooltip}
+              onBlur={hideOpacityTooltip}
+              onChange={(event) => {
+                showOpacityTooltip(!opacityPointerActiveRef.current);
+                setOpacity(Number(event.target.value));
+              }}
+            />
+            {opacityTooltipVisible && (
+              <output
+                className="opacity-tooltip"
+                htmlFor="overlay-opacity"
+                aria-hidden="true"
+                data-testid="opacity-tooltip"
+              >
+                {opacity}%
+              </output>
+            )}
+          </div>
+          {!overlayVisible && (
+            <p className="opacity-hidden-help">
+              {text(
+                language,
+                "오버레이가 숨겨져 있어 미리보기가 보이지 않습니다.",
+                "Overlay is hidden, so live preview isn't visible.",
+              )}
+            </p>
+          )}
+        </section>
+
         <section>
           <div className="setting-row language-setting">
             <div>
@@ -1409,715 +2190,6 @@ function SettingsApp() {
           </div>
         </section>
 
-        <section id="settings-section-weekly-plan">
-          <div className="weekly-plan-heading">
-            <h2>{text(language, "주간 사용 계획", "Weekly usage plan")}</h2>
-            <strong>{text(language, "합계", "Total")} 100.0%</strong>
-            <p className="section-help">
-              {text(
-                language,
-                "요일별 상대 강도를 정하면 실제 배분을 100%로 계산합니다.",
-                "Set a relative intensity for each day; allocation is normalized to 100%.",
-              )}
-            </p>
-          </div>
-
-          <div
-            className="weekday-distribution"
-            role="img"
-            aria-label={`${text(language, "요일별 계산 배분", "Calculated daily allocation")}, ${fullDayLabels
-              .map(
-                (label, index) =>
-                  `${label} ${weekdayAllocations[index].toFixed(1)}%`,
-              )
-              .join(", ")}`}
-          >
-            {weekdayAllocations.map((allocation, index) => (
-              <span
-                key={fullDayLabels[index]}
-                style={{ width: `${allocation}%` }}
-              />
-            ))}
-          </div>
-
-          <div
-            className="weekday-presets"
-            role="group"
-            aria-label={text(
-              language,
-              "빠른 강도 선택",
-              "Quick intensity presets",
-            )}
-          >
-            {(
-              [
-                ["even", text(language, "균등 배분", "Even")],
-                ["weekday", text(language, "평일 중심", "Weekday focused")],
-                ["weekend", text(language, "주말 중심", "Weekend focused")],
-              ] as const
-            ).map(([preset, label]) => (
-              <button
-                key={preset}
-                type="button"
-                aria-pressed={activeWeightPreset === preset}
-                disabled={formBusy}
-                onClick={() => applyWeightPreset(preset, label)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="weekday-editor">
-            <div className="weekday-editor-heading">
-              <h3>
-                {text(language, "요일별 사용 강도", "Daily usage intensity")}
-              </h3>
-              <span>
-                {text(
-                  language,
-                  "막대는 자동으로 움직이지 않습니다",
-                  "Bars do not move automatically",
-                )}
-              </span>
-            </div>
-            <div
-              className="weekday-equalizer"
-              aria-label={text(
-                language,
-                "요일별 상대 사용 강도",
-                "Relative daily usage intensity",
-              )}
-            >
-              {dayLabels.map((label, index) => {
-                const inputId = `weekday-weight-${index}`;
-                const weight = paceSettings.weekdayWeights[index];
-                const allocation = weekdayAllocations[index];
-                return (
-                  <div className="weekday-weight" key={inputId}>
-                    <span className="weekday-weight-level">
-                      {weekdayWeightLabel(language, weight)}
-                    </span>
-                    <div className="weekday-weight-control">
-                      <span
-                        className="weekday-weight-guides"
-                        aria-hidden="true"
-                      >
-                        {Array.from({ length: 11 }, (_, guideIndex) => (
-                          <i key={guideIndex} />
-                        ))}
-                      </span>
-                      <input
-                        id={inputId}
-                        type="range"
-                        min="0"
-                        max="10"
-                        step="1"
-                        aria-label={text(
-                          language,
-                          `${fullDayLabels[index]} 상대 사용 강도`,
-                          `${fullDayLabels[index]} relative usage intensity`,
-                        )}
-                        aria-valuetext={text(
-                          language,
-                          `${weekdayWeightLabel(language, weight)}, 실제 배분 ${allocation.toFixed(1)}%`,
-                          `${weekdayWeightLabel(language, weight)}, actual allocation ${allocation.toFixed(1)}%`,
-                        )}
-                        disabled={formBusy}
-                        value={weight}
-                        style={
-                          {
-                            "--range-progress": `${weight * 10}%`,
-                          } as CSSProperties
-                        }
-                        onChange={(event) =>
-                          setWeekdayWeight(index, Number(event.target.value))
-                        }
-                      />
-                    </div>
-                    <label htmlFor={inputId}>{label}</label>
-                    <output htmlFor={inputId}>{allocation.toFixed(1)}%</output>
-                  </div>
-                );
-              })}
-            </div>
-            <p className="weekday-weight-status" role="status">
-              {weightMessage}
-            </p>
-          </div>
-
-          <p className="weekday-boundary-help">
-            {text(
-              language,
-              "각 요일은 주간 제한 창의 초기화 시각부터 시작되는 24시간 구간입니다.",
-              "Each day is a 24-hour segment beginning at the weekly limit's reset time.",
-            )}
-          </p>
-        </section>
-
-        <section>
-          <div className="setting-row opacity-setting">
-            <div>
-              <h2>{text(language, "오버레이 투명도", "Overlay opacity")}</h2>
-              <p className="section-help">
-                {text(
-                  language,
-                  "낮을수록 배경이 더 많이 비칩니다. 최소 40%입니다.",
-                  "Lower values reveal more of the background. The minimum is 40%.",
-                )}
-              </p>
-            </div>
-          </div>
-          <div
-            className="opacity-slider-control"
-            style={
-              {
-                "--opacity-tooltip-position": `${opacityTooltipPosition}%`,
-                "--opacity-tooltip-offset": `${opacityTooltipOffset}px`,
-              } as CSSProperties
-            }
-          >
-            <input
-              id="overlay-opacity"
-              className="opacity-slider"
-              type="range"
-              min={MIN_OVERLAY_OPACITY}
-              max="100"
-              step="1"
-              aria-label={text(language, "오버레이 투명도", "Overlay opacity")}
-              aria-valuetext={text(
-                language,
-                `${opacity}% · 낮을수록 더 투명함`,
-                `${opacity}% · lower is more transparent`,
-              )}
-              disabled={formBusy || sessionId === null}
-              value={opacity}
-              style={
-                {
-                  "--range-progress": `${opacityTooltipPosition}%`,
-                } as CSSProperties
-              }
-              onPointerDown={() => {
-                opacityPointerActiveRef.current = true;
-                showOpacityTooltip(false);
-              }}
-              onPointerUp={hideOpacityTooltip}
-              onPointerCancel={hideOpacityTooltip}
-              onBlur={hideOpacityTooltip}
-              onChange={(event) => {
-                showOpacityTooltip(!opacityPointerActiveRef.current);
-                setOpacity(Number(event.target.value));
-              }}
-            />
-            {opacityTooltipVisible && (
-              <output
-                className="opacity-tooltip"
-                htmlFor="overlay-opacity"
-                aria-hidden="true"
-                data-testid="opacity-tooltip"
-              >
-                {opacity}%
-              </output>
-            )}
-          </div>
-        </section>
-
-        <section
-          id="settings-section-services"
-          aria-label={text(language, "서비스 연결", "Connected services")}
-        >
-          <div className="services-heading">
-            <h2>{text(language, "서비스 연결", "Connected services")}</h2>
-            <p className="section-help">
-              {text(
-                language,
-                "오버레이에 표시할 AI 서비스와 CLI 경로, 서비스별 OS 알림을 관리합니다.",
-                "Manage connected AI services, CLI paths, and per-service OS notifications.",
-              )}
-            </p>
-          </div>
-          <div className="provider-card-list">
-            {normalizeProviders(draftSettings.providers).map((draftEntry) => {
-              const provider = draftEntry.provider;
-              const name = providerDisplayName(provider);
-              const persistedEntry = normalizeProviders(
-                persistedSettings.providers,
-              ).find((item) => item.provider === provider);
-              const discovery = providerDiscovery.find(
-                (item) => item.provider === provider,
-              );
-              const badge = providerStatusBadge(
-                draftEntry,
-                persistedEntry,
-                discovery,
-                inspectedVersions[provider],
-                language,
-              );
-              const showDetectedHint =
-                !draftEntry.enabled &&
-                Boolean(discovery?.initialScanCompleted) &&
-                Boolean(discovery?.detected) &&
-                Boolean(discovery?.compatible);
-              const observedScopes = normalizeHiddenScopes(
-                discovery?.availableScopes,
-              );
-              const hasBaseWindows = Boolean(discovery?.hasBaseWindows);
-              const persistedHidden = normalizeHiddenScopes(
-                persistedEntry?.hiddenScopes,
-              );
-              const draftHidden = normalizeHiddenScopes(
-                draftEntry.hiddenScopes,
-              );
-              const allScopes = normalizeHiddenScopes([
-                ...observedScopes,
-                ...persistedHidden,
-                ...draftHidden,
-              ]);
-              const showScopes =
-                allScopes.length >= 2 ||
-                (allScopes.length === 1 &&
-                  (hasBaseWindows ||
-                    persistedHidden.length > 0 ||
-                    draftHidden.length > 0));
-              const visibleObservedCount = observedScopes.filter(
-                (scope) => !draftHidden.includes(scope),
-              ).length;
-
-              return (
-                <div className="provider-card" key={provider}>
-                  <div className="provider-card-header">
-                    <div className="provider-card-title">
-                      <h3>
-                        <ProviderIcon provider={provider} size={16} />
-                        {name}
-                      </h3>
-                      <span className={`provider-badge tone-${badge.tone}`}>
-                        {badge.label}
-                      </span>
-                      {showDetectedHint && (
-                        <button
-                          type="button"
-                          className="provider-detected-hint"
-                          disabled={formBusy || sessionId === null}
-                          onClick={() => toggleProviderEnabled(provider, true)}
-                        >
-                          {text(
-                            language,
-                            "발견됨 · 켜기",
-                            "Detected · Turn on",
-                          )}
-                        </button>
-                      )}
-                    </div>
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        aria-label={text(
-                          language,
-                          `${name} 사용`,
-                          `Enable ${name}`,
-                        )}
-                        checked={draftEntry.enabled}
-                        disabled={formBusy || sessionId === null}
-                        onChange={(event) =>
-                          toggleProviderEnabled(provider, event.target.checked)
-                        }
-                      />
-                      <span />
-                    </label>
-                  </div>
-
-                  <div className="provider-card-row">
-                    <div className="provider-path-copy">
-                      <span className="provider-row-label">
-                        {text(language, "실행 파일", "Executable")}
-                      </span>
-                      <span className="provider-path-value">
-                        {draftEntry.executablePath ??
-                          (discovery?.detectedPath
-                            ? text(
-                                language,
-                                `자동 탐지 (${discovery.detectedPath})`,
-                                `Auto-detect (${discovery.detectedPath})`,
-                              )
-                            : text(language, "자동 탐지", "Auto-detect"))}
-                      </span>
-                    </div>
-                    <div className="provider-path-actions">
-                      <button
-                        type="button"
-                        className="secondary-button compact-button"
-                        disabled={formBusy || sessionId === null}
-                        aria-label={text(
-                          language,
-                          `${name} 실행 파일 선택`,
-                          `Choose ${name} executable`,
-                        )}
-                        onClick={() => void chooseProviderExecutable(provider)}
-                      >
-                        {inspectingProvider === provider
-                          ? text(language, "확인 중", "Checking")
-                          : text(language, "선택", "Choose")}
-                      </button>
-                      {draftEntry.executablePath !== null && (
-                        <button
-                          type="button"
-                          className="secondary-button compact-button"
-                          disabled={formBusy || sessionId === null}
-                          onClick={() => clearProviderExecutableDraft(provider)}
-                        >
-                          {text(
-                            language,
-                            "자동 탐지로 되돌리기",
-                            "Reset to auto-detect",
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {provider === "claude_code" && (
-                    <div className="provider-card-row provider-consent-row">
-                      <div className="provider-consent-copy">
-                        <span className="provider-row-label">
-                          {text(
-                            language,
-                            "사용량 조회 동의",
-                            "Usage API consent",
-                          )}
-                        </span>
-                        <p className="provider-consent-help">
-                          {text(
-                            language,
-                            "로컬 Claude 로그인 토큰을 조회할 때마다 읽어 Anthropic 사용량 API에만 보냅니다. 토큰을 저장하거나 갱신하지 않습니다.",
-                            "Reads your local Claude login token on each check and sends it only to the Anthropic usage API. Tokens are never stored or refreshed.",
-                          )}
-                        </p>
-                      </div>
-                      <label className="switch">
-                        <input
-                          type="checkbox"
-                          aria-label={text(
-                            language,
-                            "Claude Code 사용량 조회 동의",
-                            "Claude Code usage API consent",
-                          )}
-                          checked={draftEntry.oauthConsent ?? false}
-                          disabled={formBusy || sessionId === null}
-                          onChange={(event) =>
-                            toggleProviderOAuthConsent(
-                              provider,
-                              event.target.checked,
-                            )
-                          }
-                        />
-                        <span />
-                      </label>
-                    </div>
-                  )}
-
-                  {provider === "claude_code" &&
-                    statusLineProfiles.length > 0 && (
-                      <div
-                        className="provider-card-row provider-statusline-section"
-                        aria-label={text(
-                          language,
-                          "Claude Code statusLine 연동",
-                          "Claude Code statusLine integration",
-                        )}
-                      >
-                        {statusLineProfiles.map((profile) => {
-                          const slBadge = statusLineBadge(
-                            profile.status,
-                            language,
-                          );
-                          const guidance = statusLineGuidance(
-                            profile,
-                            language,
-                          );
-                          const ipcWarning = ipcIssueMessage(
-                            profile.ipcIssue,
-                            language,
-                          );
-                          const displayedCommand =
-                            profile.decodedOriginalCommand ??
-                            profile.currentCommand;
-                          const isBusy =
-                            statusLineActionPending === profile.settingsPath;
-                          const canConnect =
-                            profile.status === "absent" ||
-                            profile.status === "external";
-                          const canReconnect =
-                            profile.status === "displaced" ||
-                            profile.status === "connected-stale";
-                          const canDisconnect =
-                            profile.status === "connected" ||
-                            profile.status === "connected-stale";
-
-                          return (
-                            <div
-                              className="statusline-profile"
-                              key={profile.profileId}
-                            >
-                              <div className="statusline-profile-header">
-                                <div className="statusline-profile-title">
-                                  <span className="provider-row-label">
-                                    statusLine
-                                  </span>
-                                  <span
-                                    className={`provider-badge tone-${slBadge.tone}`}
-                                  >
-                                    {slBadge.label}
-                                  </span>
-                                </div>
-                                <div className="statusline-actions">
-                                  {canConnect && (
-                                    <button
-                                      type="button"
-                                      className="secondary-button compact-button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        setPendingStatusLineAction({
-                                          action: "connect",
-                                          profile,
-                                        })
-                                      }
-                                    >
-                                      {text(
-                                        language,
-                                        "statusLine 연결",
-                                        "Connect statusLine",
-                                      )}
-                                    </button>
-                                  )}
-                                  {canReconnect && (
-                                    <button
-                                      type="button"
-                                      className="secondary-button compact-button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        setPendingStatusLineAction({
-                                          action: "reconnect",
-                                          profile,
-                                        })
-                                      }
-                                    >
-                                      {text(language, "다시 연결", "Reconnect")}
-                                    </button>
-                                  )}
-                                  {canDisconnect && (
-                                    <button
-                                      type="button"
-                                      className="secondary-button compact-button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        setPendingStatusLineAction({
-                                          action: "disconnect",
-                                          profile,
-                                        })
-                                      }
-                                    >
-                                      {text(language, "해제", "Disconnect")}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="statusline-meta">
-                                <span>
-                                  {text(
-                                    language,
-                                    "마지막 수신:",
-                                    "Last received:",
-                                  )}{" "}
-                                  {formatStatusLineReceivedAt(
-                                    profile.lastReceivedAt,
-                                    language,
-                                  )}
-                                </span>
-                                {statusLineProfiles.length > 1 && (
-                                  <span
-                                    className="statusline-path"
-                                    title={profile.settingsPath}
-                                  >
-                                    {profile.settingsPath}
-                                  </span>
-                                )}
-                              </div>
-
-                              {displayedCommand && (
-                                <div className="statusline-command-row">
-                                  <span className="statusline-command-label">
-                                    {text(
-                                      language,
-                                      "원래 명령:",
-                                      "Original command:",
-                                    )}
-                                  </span>
-                                  <code
-                                    className="statusline-command-code"
-                                    title={displayedCommand}
-                                  >
-                                    {displayedCommand}
-                                  </code>
-                                </div>
-                              )}
-
-                              {guidance && (
-                                <p className="statusline-guidance">
-                                  {guidance}
-                                </p>
-                              )}
-
-                              {ipcWarning && (
-                                <p
-                                  className="statusline-guidance"
-                                  role="status"
-                                >
-                                  {ipcWarning}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
-                        {statusLineFeedback && (
-                          <p className="statusline-feedback" role="status">
-                            {statusLineFeedback}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                  {showScopes && (
-                    <div className="provider-card-row provider-scopes-section">
-                      <div className="provider-scopes-copy">
-                        <span className="provider-row-label">
-                          {text(language, "표시할 모델", "Visible models")}
-                        </span>
-                        <p className="provider-consent-help">
-                          {text(
-                            language,
-                            "숨긴 모델은 오버레이, 페이스 상세, 알림에서 모두 제외됩니다.",
-                            "Hidden models are excluded from the overlay, pace details, and notifications.",
-                          )}
-                        </p>
-                      </div>
-                      <div
-                        className="provider-scope-list"
-                        role="group"
-                        aria-label={text(
-                          language,
-                          `${name} 표시할 모델`,
-                          `${name} visible models`,
-                        )}
-                      >
-                        {allScopes.map((scope) => {
-                          const visible = !draftHidden.includes(scope);
-                          const isObserved = observedScopes.includes(scope);
-                          const locked =
-                            visible &&
-                            isObserved &&
-                            !hasBaseWindows &&
-                            visibleObservedCount <= 1;
-                          const displayLabel = shortGroupLabel(scope) || scope;
-                          const optionTitle = locked
-                            ? text(
-                                language,
-                                "마지막으로 표시 중인 모델은 숨길 수 없습니다.",
-                                "The last visible model cannot be hidden.",
-                              )
-                            : scope !== displayLabel
-                              ? scope
-                              : undefined;
-                          return (
-                            <label
-                              key={scope}
-                              className={`provider-scope-option ${visible ? "is-checked" : ""} ${locked ? "is-locked" : ""}`}
-                              title={optionTitle}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={visible}
-                                disabled={
-                                  formBusy || sessionId === null || locked
-                                }
-                                aria-label={text(
-                                  language,
-                                  `${name} ${displayLabel} 표시`,
-                                  `Show ${name} ${displayLabel}`,
-                                )}
-                                onChange={(event) => {
-                                  if (locked) return;
-                                  toggleProviderScopeVisible(
-                                    provider,
-                                    scope,
-                                    event.target.checked,
-                                  );
-                                }}
-                              />
-                              <span
-                                className="provider-scope-check"
-                                aria-hidden="true"
-                              >
-                                {visible ? "✓" : ""}
-                              </span>
-                              <span className="provider-scope-name">
-                                {displayLabel}
-                              </span>
-                              {!isObserved && (
-                                <small className="provider-scope-note">
-                                  {text(language, "미관측", "Not observed")}
-                                </small>
-                              )}
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="provider-card-row">
-                    <span className="provider-row-label">
-                      {text(
-                        language,
-                        "OS 경고 알림",
-                        "OS warning notifications",
-                      )}
-                    </span>
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        aria-label={text(
-                          language,
-                          `${name} OS 경고 알림`,
-                          `${name} OS warning notifications`,
-                        )}
-                        checked={draftEntry.notificationsEnabled}
-                        disabled={formBusy || sessionId === null}
-                        onChange={(event) =>
-                          void toggleProviderNotifications(
-                            provider,
-                            event.target.checked,
-                          )
-                        }
-                      />
-                      <span />
-                    </label>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <p className="permission-state">
-            {text(language, "알림 권한:", "Notification permission:")}{" "}
-            {permission === "checking"
-              ? text(language, "확인 중", "Checking")
-              : permission === "granted"
-                ? text(language, "허용됨", "Granted")
-                : text(language, "허용되지 않음", "Not granted")}
-          </p>
-        </section>
-
         <section>
           <div className="setting-row">
             <div>
@@ -2134,7 +2206,7 @@ function SettingsApp() {
               className="secondary-button"
               type="button"
               disabled={clearingHistory || saving}
-              onClick={() => void clearHistory()}
+              onClick={() => setClearHistoryDialogOpen(true)}
             >
               {text(language, "이력 삭제", "Delete history")}
             </button>
@@ -2143,7 +2215,16 @@ function SettingsApp() {
       </div>
 
       <footer>
-        <span role="status">{message}</span>
+        <span role="status">
+          {message ||
+            (dirty
+              ? text(
+                  language,
+                  "저장되지 않은 변경사항이 있습니다.",
+                  "You have unsaved changes.",
+                )
+              : "")}
+        </span>
         <button
           className="primary-button"
           type="button"
@@ -2153,6 +2234,51 @@ function SettingsApp() {
           {text(language, "저장", "Save")}
         </button>
       </footer>
+
+      {clearHistoryDialogOpen && (
+        <div className="confirm-backdrop">
+          <div
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="clear-history-title"
+            aria-describedby="clear-history-description"
+          >
+            <h2 id="clear-history-title">
+              {text(
+                language,
+                "최근 이력을 삭제할까요?",
+                "Delete recent history?",
+              )}
+            </h2>
+            <p id="clear-history-description">
+              {text(
+                language,
+                "최대 25시간의 사용률 이력과 알림 중복 방지 상태가 삭제되며 예측이 다시 관측 중 상태로 돌아갑니다.",
+                "Deletes up to 25 hours of pace history and notification deduplication state. Forecasts will return to observing.",
+              )}
+            </p>
+            <div className="confirm-actions">
+              <button
+                className="danger-button"
+                type="button"
+                disabled={clearingHistory || saving}
+                onClick={() => void clearHistory()}
+              >
+                {text(language, "삭제", "Delete")}
+              </button>
+              <button
+                className="secondary-button"
+                type="button"
+                autoFocus
+                onClick={() => setClearHistoryDialogOpen(false)}
+              >
+                {text(language, "취소", "Cancel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingStatusLineAction && (
         <div className="confirm-backdrop">

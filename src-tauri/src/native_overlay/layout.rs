@@ -29,6 +29,7 @@ pub enum KeyEvent {
     End,
     PageUp,
     PageDown,
+    Save,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +76,7 @@ impl LogicalRect {
 pub enum ControlId {
     Settings(crate::native_settings::Target),
     MoreMenu,
+    HiddenRisk,
     OpenSettings,
     ProviderChip(ProviderId),
     PeekToggle(String),

@@ -180,6 +180,12 @@ define_class!(
                 return;
             }
             let shift = flags.contains(NSEventModifierFlags::Shift);
+            let cmd_or_ctrl = flags.contains(NSEventModifierFlags::Command)
+                || flags.contains(NSEventModifierFlags::Control);
+            if cmd_or_ctrl && event.keyCode() == 1 {
+                self.dispatch(WindowInputEvent::Key(KeyEvent::Save));
+                return;
+            }
             if let Some(key) = map_key_code(event.keyCode(), shift) {
                 self.dispatch(WindowInputEvent::Key(key));
             }

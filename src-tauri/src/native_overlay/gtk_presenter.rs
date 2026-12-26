@@ -354,6 +354,10 @@ impl CursorCache {
 /// Maps a GDK key press event into our platform-independent `KeyEvent`.
 pub fn map_gdk_key(keyval: gdk::keys::Key, state: gdk::ModifierType) -> Option<KeyEvent> {
     let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+    let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+    if ctrl && (keyval == gdk::keys::constants::s || keyval == gdk::keys::constants::S) {
+        return Some(KeyEvent::Save);
+    }
     if keyval == gdk::keys::constants::Tab {
         Some(KeyEvent::Tab { shift })
     } else if keyval == gdk::keys::constants::ISO_Left_Tab {

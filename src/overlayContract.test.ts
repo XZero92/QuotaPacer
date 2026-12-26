@@ -375,7 +375,10 @@ function projectSmall(
   }
   const single = displayed.length === 1;
   const cells = displayed.map((providerState) => {
-    const updatedAt = providerUpdatedAt(providerState, pace.updatedAtByProvider);
+    const updatedAt = providerUpdatedAt(
+      providerState,
+      pace.updatedAtByProvider,
+    );
     const name = providerDisplayName(providerState.provider);
     const stale = providerState.connection === "stale";
     const featured = preferredCompactWindow(providerState);
@@ -383,10 +386,12 @@ function projectSmall(
     if (!featured) {
       const title = statusTitle(providerState, language);
       const detail = statusDetail(providerState, language);
-      const label = `${name} · ${title}`;
-      const sentence = isSpendManagedOnly(providerState)
-        ? `${name} · ${title}. ${detail}`
-        : label;
+      const full =
+        detail && detail !== title
+          ? `${name} · ${title}. ${detail}`
+          : `${name} · ${title}`;
+      const label = full;
+      const sentence = full;
       let action = null;
       if (canRecoverCli(providerState.connection)) {
         action = {
@@ -471,7 +476,11 @@ function projectSmall(
             `, ${Math.round(planned)}% remaining by the current plan`,
           );
     const staleSentence = stale
-      ? text(language, " 업데이트가 지연되고 있습니다.", " Updates are delayed.")
+      ? text(
+          language,
+          " 업데이트가 지연되고 있습니다.",
+          " Updates are delayed.",
+        )
       : "";
     const staleTag = stale
       ? text(language, " · 업데이트 지연", " · update delayed")
@@ -558,21 +567,38 @@ function projectMiddle(
           `Exhaustion risk in a hidden service: ${hiddenRisk.map(providerDisplayName).join(", ")}`,
         );
 
-  const cliAction = (p: ProviderUsageState) =>
-    canRecoverCli(p.connection)
-      ? {
+  const statusAction = (p: ProviderUsageState) => {
+    if (p.connection === "consent_required") {
+      return {
+        actionKind: "grantConsent" as const,
+        action: {
+          label: text(language, "동의", "Agree"),
+          pending: false,
+        },
+      };
+    }
+    if (canRecoverCli(p.connection)) {
+      return {
+        actionKind: "chooseCli" as const,
+        action: {
           label:
             p.connection === "cli_unsupported"
               ? text(language, "다른 CLI", "Other CLI")
               : text(language, "CLI 선택", "Choose CLI"),
           pending: false,
-        }
-      : null;
+        },
+      };
+    }
+    return { actionKind: null, action: null };
+  };
 
   if (displayed.length === 1) {
     const providerState = displayed[0];
     const featured = preferredCompactWindow(providerState);
-    const updatedAt = providerUpdatedAt(providerState, pace.updatedAtByProvider);
+    const updatedAt = providerUpdatedAt(
+      providerState,
+      pace.updatedAtByProvider,
+    );
     const name = providerDisplayName(providerState.provider);
     const isStale = providerState.connection === "stale";
     if (!featured) {
@@ -588,7 +614,7 @@ function projectMiddle(
           windowLabel: null,
           statusTitle: title,
           statusDetail: detail,
-          action: cliAction(providerState),
+          ...statusAction(providerState),
           gauge: null,
           value: null,
           verdict: null,
@@ -653,6 +679,7 @@ function projectMiddle(
         statusTitle: null,
         statusDetail: null,
         action: null,
+        actionKind: null,
         gauge: model,
         value,
         verdict: normalizeVerdict(verdict),
@@ -671,7 +698,10 @@ function projectMiddle(
 
   const strips = displayed.map((providerState) => {
     const featured = preferredCompactWindow(providerState);
-    const updatedAt = providerUpdatedAt(providerState, pace.updatedAtByProvider);
+    const updatedAt = providerUpdatedAt(
+      providerState,
+      pace.updatedAtByProvider,
+    );
     const name = providerDisplayName(providerState.provider);
     const isStale = providerState.connection === "stale";
     if (!featured) {
@@ -683,7 +713,7 @@ function projectMiddle(
         isStatus: true,
         isStale,
         statusTitle: title,
-        action: cliAction(providerState),
+        ...statusAction(providerState),
         period: null,
         gauge: null,
         value: null,
@@ -735,6 +765,7 @@ function projectMiddle(
       isStale,
       statusTitle: null,
       action: null,
+      actionKind: null,
       period: isLunaReserve(featured)
         ? "R"
         : periodTag(featured.windowDurationMins),
@@ -866,7 +897,11 @@ function projectLarge(
                   : null,
               cliChooseButton: canRecoverCli(providerState.connection)
                 ? {
-                    label: text(language, "실행 파일 선택", "Choose executable"),
+                    label: text(
+                      language,
+                      "실행 파일 선택",
+                      "Choose executable",
+                    ),
                     pending: false,
                   }
                 : null,
@@ -931,7 +966,9 @@ function projectLarge(
             w.remainingPercent !== null &&
             w.remainingPercent <= 0;
           const resetAt =
-            w.resetsAt === null ? null : formatWeekdayTime(w.resetsAt, language);
+            w.resetsAt === null
+              ? null
+              : formatWeekdayTime(w.resetsAt, language);
           let verdict: Verdict | null = null;
           let meta: string | null = null;
           let metaTone: "muted" | "warn" | "danger" = "muted";
@@ -1107,8 +1144,7 @@ function projectDrawer(
           window.usedPercent ?? 100 - (window.remainingPercent ?? 100),
         );
         const plannedPercent = pw.plannedUsedPercent ?? 0;
-        const delta =
-          pw.planDeltaPercentPoints ?? usedPercent - plannedPercent;
+        const delta = pw.planDeltaPercentPoints ?? usedPercent - plannedPercent;
         const stage = planColorStage(delta, plannedPercent, breakdown);
         const overrunPieces = allocationOverrunPieces(
           usedPercent,
@@ -1116,7 +1152,12 @@ function projectDrawer(
           breakdown,
         );
         const current = breakdown.segments[breakdown.currentSegmentIndex];
-        const summary = planColorStageLabel(stage, language);
+        const stageLabel = planColorStageLabel(stage, language);
+        const summary = text(
+          language,
+          `누적 사용 · ${stageLabel}`,
+          `Used · ${stageLabel}`,
+        );
         allocation = {
           stage,
           summary,
@@ -1136,8 +1177,8 @@ function projectDrawer(
           overrunPieces,
           ariaLabel: text(
             language,
-            `요일별 계획 배분. ${Math.round(usedPercent)}% 사용, 계획선 ${Math.round(plannedPercent)}%, ${summary}`,
-            `Plan allocation by day. ${Math.round(usedPercent)}% used, plan line ${Math.round(plannedPercent)}%, ${summary}`,
+            `요일별 누적 사용 배분. ${Math.round(usedPercent)}% 사용, 계획선 ${Math.round(plannedPercent)}%, ${stageLabel}`,
+            `Cumulative daily usage allocation. ${Math.round(usedPercent)}% used, plan line ${Math.round(plannedPercent)}%, ${stageLabel}`,
           ),
         };
       } else {
@@ -1304,8 +1345,17 @@ function projectDrawer(
             "Reported by the Claude Code status line, so no forecast is made.",
           )
         : null,
-      legendAriaLabel: text(language, "게이지 읽는 법", "How to read the gauge"),
+      legendAriaLabel: text(
+        language,
+        "게이지 읽는 법",
+        "How to read the gauge",
+      ),
       legendLines: [
+        text(
+          language,
+          "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
+          "Gauge: 0% left → 100% right (remaining)",
+        ),
         text(language, "초록: 리셋 때 남을 몫", "Green: left at reset"),
         text(
           language,

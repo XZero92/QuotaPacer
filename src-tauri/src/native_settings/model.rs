@@ -9,7 +9,12 @@ use crate::{ProviderDiscoveryInfo, SettingsSession};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub const PRESETS: [[u8; 7]; 3] = [[5; 7], [8, 8, 8, 8, 8, 5, 5], [4, 4, 4, 4, 4, 10, 10]];
+pub const PRESETS: [[u8; 7]; 4] = [
+    [5; 7],
+    [8, 8, 8, 8, 8, 5, 5],
+    [8, 8, 8, 8, 8, 0, 0],
+    [4, 4, 4, 4, 4, 10, 10],
+];
 pub const LANGUAGES: [Language; 2] = [Language::Ko, Language::En];
 pub const LANGUAGE_LABELS: [&str; 2] = ["한국어", "English"];
 
@@ -35,6 +40,8 @@ pub(crate) enum Target {
     Scope(ProviderId, String),
     Notifications(ProviderId),
     DeleteHistory,
+    ConfirmClearHistory,
+    CancelClearHistory,
     StatusLine(String, StatusLineAction),
     ConfirmStatusLine,
     CancelStatusLine,
@@ -92,6 +99,8 @@ pub struct Model {
     pub draft: EditableSettings,
     saved: Option<SettingsSession>,
     pub discovery: Vec<ProviderDiscoveryInfo>,
+    pub overlay_visible: bool,
+    pub weekly_reset_at: Option<i64>,
     pub launch: bool,
     pub saving: bool,
     pub inspecting: Option<ProviderId>,
@@ -107,6 +116,7 @@ pub struct Model {
     pub weight_message: String,
     pub list: Option<usize>,
     pub confirm_close: bool,
+    pub confirm_clear_history: bool,
     pub focus: Option<Target>,
     pub focus_ring: FocusRing,
     pub hover: Option<Target>,
@@ -127,6 +137,8 @@ impl Model {
             draft,
             saved: None,
             discovery: Vec::new(),
+            overlay_visible: true,
+            weekly_reset_at: None,
             launch: false,
             saving: false,
             inspecting: None,
@@ -142,6 +154,7 @@ impl Model {
             weight_message: String::new(),
             list: None,
             confirm_close: false,
+            confirm_clear_history: false,
             focus: None,
             focus_ring: FocusRing::default(),
             hover: None,
@@ -184,7 +197,7 @@ impl Model {
     }
 
     pub fn modal(&self) -> bool {
-        self.confirm_close || self.pending_profile.is_some()
+        self.confirm_close || self.confirm_clear_history || self.pending_profile.is_some()
     }
 
     pub fn saved_provider(&self, provider: ProviderId) -> Option<&EditableProviderSettings> {
@@ -284,6 +297,8 @@ impl Model {
         self.opacity_tooltip_until = None;
         self.launch = session.launch_at_login;
         self.discovery = session.provider_discovery.clone();
+        self.overlay_visible = session.overlay_visible;
+        self.weekly_reset_at = session.weekly_reset_at;
         self.inspected_versions.clear();
         self.saved = Some(session);
         self.language_revision = 0;
@@ -323,7 +338,7 @@ impl Model {
             self.close_after_busy = true;
             return None;
         }
-        if self.pending_profile.is_some() {
+        if self.pending_profile.is_some() || self.confirm_clear_history {
             self.dismiss_modal();
         }
         if self.dirty() {
@@ -338,6 +353,7 @@ impl Model {
 
     fn dismiss_modal(&mut self) {
         self.confirm_close = false;
+        self.confirm_clear_history = false;
         self.pending_profile = None;
         self.focus = self.restore_focus.take();
     }
@@ -495,6 +511,13 @@ impl Model {
                 }
             }
             Target::DeleteHistory => {
+                if !self.clearing_history && !self.saving {
+                    self.confirm_clear_history = true;
+                    self.restore_focus = self.focus.replace(Target::CancelClearHistory);
+                }
+            }
+            Target::ConfirmClearHistory => {
+                self.dismiss_modal();
                 self.clearing_history = true;
                 self.message.clear();
                 return Some(Effect::ClearHistory);
@@ -512,7 +535,9 @@ impl Model {
                     return Some(Effect::StatusLine(path, action));
                 }
             }
-            Target::KeepEditing | Target::CancelStatusLine => self.dismiss_modal(),
+            Target::KeepEditing | Target::CancelStatusLine | Target::CancelClearHistory => {
+                self.dismiss_modal()
+            }
             Target::Discard => return Some(Effect::Close(self.session())),
             Target::Save | Target::SaveAndClose => {
                 if let Some(session) = self.session().filter(|_| self.ready() && self.dirty()) {
@@ -658,6 +683,12 @@ impl Model {
     fn key(&mut self, key: KeyEvent, frame: &Frame) -> Option<Effect> {
         if let KeyEvent::Tab { shift } = key {
             self.tab(shift, frame);
+            return None;
+        }
+        if key == KeyEvent::Save {
+            if !self.modal() && self.list.is_none() {
+                return self.activate(&Target::Save);
+            }
             return None;
         }
         if key == KeyEvent::Escape {
@@ -878,6 +909,8 @@ mod tests {
             settings,
             launch_at_login: false,
             provider_discovery: Vec::new(),
+            overlay_visible: true,
+            weekly_reset_at: None,
         });
         model
     }
@@ -898,7 +931,8 @@ mod tests {
             allocations([0, 1, 1, 1, 0, 0, 0]),
             [0, 334, 333, 333, 0, 0, 0]
         );
-        assert_eq!(allocations(PRESETS[2]).into_iter().sum::<u16>(), 1000);
+        assert_eq!(allocations(PRESETS[2]), [200, 200, 200, 200, 200, 0, 0]);
+        assert_eq!(allocations(PRESETS[3]).into_iter().sum::<u16>(), 1000);
     }
 
     #[test]
@@ -961,6 +995,14 @@ mod tests {
     #[test]
     fn refused_zero_week_scrolls_its_message_into_view_and_keeps_the_slider_visible() {
         let mut model = ready();
+        model.draft.providers = vec![EditableProviderSettings {
+            provider: ProviderId::Codex,
+            enabled: true,
+            executable_path: None,
+            notifications_enabled: false,
+            oauth_consent: false,
+            hidden_scopes: Vec::new(),
+        }];
         model.draft.pace_settings.weekday_weights = [0, 0, 0, 0, 0, 0, 5];
         model.scroll = 0.0;
         let before = Frame::build(&mut model);

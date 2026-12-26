@@ -12,9 +12,9 @@ use crate::native_overlay::layout::{
 use crate::native_overlay::transitions::{lerp_rgba, TransitionValues};
 use crate::overlay_model::{
     ExtraUsageChipModel, LaneDrawerModel, LargeOverlayModel, LargeRowModel, MetaTone,
-    MiddleOverlayModel, PaceGaugeModel, PlanColorStage, ProviderMetaModel, SmallActionKind,
-    SmallCellTone, SmallOverlayModel, StatTone, UsageTone, Verdict, VerdictGlyph, VerdictTone,
-    WeeklyChipModel, WeeklyChipState,
+    MiddleActionKind, MiddleOverlayModel, PaceGaugeModel, PlanColorStage, ProviderMetaModel,
+    SmallActionKind, SmallCellTone, SmallOverlayModel, StatTone, UsageTone, Verdict, VerdictGlyph,
+    VerdictTone, WeeklyChipModel, WeeklyChipState,
 };
 use crate::pace::ForecastConfidence;
 use crate::usage::{ConnectionState, ExtraUsageStatus, LargeRowKind, ProviderId};
@@ -73,7 +73,7 @@ pub const HAIRLINE: [u8; 4] = [255, 255, 255, 18];
 pub const HAIRLINE_STRONG: [u8; 4] = [255, 255, 255, 31];
 pub const TEXT_1: [u8; 4] = [0xf2, 0xf4, 0xf7, 255];
 pub const TEXT_2: [u8; 4] = [0xa9, 0xb0, 0xba, 255];
-pub const TEXT_3: [u8; 4] = [0x72, 0x7a, 0x86, 255];
+pub const TEXT_3: [u8; 4] = [0x8a, 0x93, 0xa0, 255];
 pub const SAFE: [u8; 4] = [0x5f, 0xe0, 0xa6, 255];
 pub const SAFE_TINT: [u8; 4] = [0x5f, 0xe0, 0xa6, 36];
 pub const WARN: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
@@ -386,6 +386,13 @@ impl OverlayPainter {
         let ts = Transform::from_scale(scale, scale);
 
         self.draw_card_shell(&mut pixmap, lw, lh, 15.0, ts);
+        self.draw_refresh_pulse(
+            &mut pixmap,
+            lw,
+            15.0,
+            interaction.transitions.refresh_pulse.unwrap_or(0.0),
+            ts,
+        );
 
         let small_menu_opacity = interaction.small_menu_opacity_t();
         let menu_rect = LogicalRect::new(lw - 3.0 - 14.0, (lh - 30.0) * 0.5, 14.0, 30.0);
@@ -781,6 +788,13 @@ impl OverlayPainter {
         let ts = Transform::from_scale(scale, scale);
 
         self.draw_card_shell(&mut pixmap, lw, lh, 14.0, ts);
+        self.draw_refresh_pulse(
+            &mut pixmap,
+            lw,
+            14.0,
+            interaction.transitions.refresh_pulse.unwrap_or(0.0),
+            ts,
+        );
 
         // Board header (40px, bottom 1px hairline)
         self.fill_rect_rgba(&mut pixmap, 1.0, 39.0, lw - 2.0, 1.0, HAIRLINE, ts);
@@ -1237,7 +1251,7 @@ impl OverlayPainter {
                             if lane.peekable {
                                 let peek_id = ControlId::PeekToggle(lane.window_id.clone());
                                 let local_rect =
-                                    LogicalRect::new(right_edge - 18.0, y + 4.5, 18.0, 18.0);
+                                    LogicalRect::new(right_edge - 21.0, y + 1.5, 24.0, 24.0);
                                 let client_rect = LogicalRect::new(
                                     local_rect.x,
                                     body_top + local_rect.y,
@@ -1265,6 +1279,7 @@ impl OverlayPainter {
                                     highlight_t,
                                     rotation_t,
                                     focused,
+                                    interaction.card_hovered,
                                     ts,
                                 );
                                 if client_rect.bottom() > body_top + 2.0
@@ -2984,12 +2999,13 @@ impl OverlayPainter {
         highlight_t: f32,
         rotation_t: f32,
         focused: bool,
+        card_hovered: bool,
         ts: Transform,
     ) {
         let hi = highlight_t.clamp(0.0, 1.0);
         let bg_a = (20.0 * hi).round().clamp(0.0, 255.0) as u8;
         if bg_a > 0 {
-            let bg_path = rounded_rect_path(rect.x, rect.y, rect.w, rect.h, 5.0);
+            let bg_path = rounded_rect_path(rect.x, rect.y, rect.w, rect.h, 6.0);
             let mut bp = Paint {
                 anti_alias: true,
                 ..Default::default()
@@ -2997,7 +3013,8 @@ impl OverlayPainter {
             bp.set_color_rgba8(255, 255, 255, bg_a);
             pixmap.fill_path(&bg_path, &bp, FillRule::Winding, ts, None);
         }
-        let col = lerp_rgba(TEXT_3, TEXT_1, hi);
+        let base_col = if card_hovered { TEXT_2 } else { TEXT_3 };
+        let col = lerp_rgba(base_col, TEXT_1, hi);
         let cx = rect.x + rect.w * 0.5;
         let cy = rect.y + rect.h * 0.5;
         let angle = rotation_t.clamp(0.0, 1.0) * std::f32::consts::PI;
@@ -3289,6 +3306,13 @@ impl OverlayPainter {
         let ts = Transform::from_scale(scale, scale);
 
         self.draw_card_shell(&mut pixmap, lw, lh, 14.0, ts);
+        self.draw_refresh_pulse(
+            &mut pixmap,
+            lw,
+            14.0,
+            interaction.transitions.refresh_pulse.unwrap_or(0.0),
+            ts,
+        );
 
         if let Some(ref guide) = model.empty_guide {
             // Empty guide: padding 9px 30px 9px 13px, flex row center gap 10px
@@ -3395,12 +3419,31 @@ impl OverlayPainter {
         if let Some(ref risk_label) = model.hidden_risk_label {
             let dot_cx = gutter_x + 14.0;
             let dot_cy = menu_top + 24.0 + 6.0 + 4.0;
+            let hit_rect = LogicalRect::new(dot_cx - 10.0, dot_cy - 10.0, 20.0, 20.0);
+            let hovered = interaction.hovered_control.as_ref() == Some(&ControlId::HiddenRisk);
+            let focused = interaction.ring_on(&ControlId::HiddenRisk);
+            if hovered {
+                if let Some(halo) = PathBuilder::from_circle(dot_cx, dot_cy, 9.0) {
+                    let mut hp = Paint {
+                        anti_alias: true,
+                        ..Default::default()
+                    };
+                    hp.set_color_rgba8(DANGER[0], DANGER[1], DANGER[2], 46);
+                    pixmap.fill_path(&halo, &hp, FillRule::Winding, ts, None);
+                }
+            }
             self.draw_risk_dot(&mut pixmap, dot_cx, dot_cy, 4.0, ts);
-            hit_map.push_tooltip(
-                "middle:hidden-risk",
-                LogicalRect::new(dot_cx - 6.0, dot_cy - 6.0, 12.0, 12.0),
-                risk_label.clone(),
-            );
+            if focused {
+                self.draw_focus_ring(&mut pixmap, hit_rect, 10.0, ts);
+            }
+            hit_map.push_control(InteractiveRegion {
+                id: ControlId::HiddenRisk,
+                rect: hit_rect,
+                cursor: CursorKind::Hand,
+                enabled: true,
+                focusable: true,
+                tooltip: Some(risk_label.clone()),
+            });
         }
 
         if let Some(ref single) = model.single {
@@ -3471,12 +3514,18 @@ impl OverlayPainter {
 
                 if let Some(ref action) = single.action {
                     let btn_rect = LogicalRect::new(content_right - action_w, 9.0, action_w, 22.0);
-                    let id = ControlId::CliChoose(single.provider);
+                    let (id, style) = match single.action_kind {
+                        Some(MiddleActionKind::GrantConsent) => (
+                            ControlId::ConsentGrant(single.provider),
+                            ButtonStyle::Primary,
+                        ),
+                        _ => (ControlId::CliChoose(single.provider), ButtonStyle::Soft),
+                    };
                     self.draw_button(
                         &mut pixmap,
                         btn_rect,
                         &action.label,
-                        ButtonStyle::Soft,
+                        style,
                         10.5,
                         interaction.hovered_control.as_ref() == Some(&id),
                         interaction.ring_on(&id),
@@ -3705,12 +3754,18 @@ impl OverlayPainter {
                 }
                 if let Some(ref action) = strip.action {
                     let btn_rect = LogicalRect::new(right_x - action_w, cy - 11.0, action_w, 22.0);
-                    let id = ControlId::CliChoose(strip.provider);
+                    let (id, style) = match strip.action_kind {
+                        Some(MiddleActionKind::GrantConsent) => (
+                            ControlId::ConsentGrant(strip.provider),
+                            ButtonStyle::Primary,
+                        ),
+                        _ => (ControlId::CliChoose(strip.provider), ButtonStyle::Soft),
+                    };
                     self.draw_button(
                         &mut pixmap,
                         btn_rect,
                         &action.label,
-                        ButtonStyle::Soft,
+                        style,
                         10.5,
                         interaction.hovered_control.as_ref() == Some(&id),
                         interaction.ring_on(&id),
@@ -4090,6 +4145,30 @@ impl OverlayPainter {
         if focused {
             self.draw_focus_ring(pixmap, rect, if vertical { 6.0 } else { 8.0 }, ts);
         }
+    }
+
+    fn draw_refresh_pulse(
+        &self,
+        pixmap: &mut Pixmap,
+        lw: f32,
+        radius: f32,
+        pulse: f32,
+        ts: Transform,
+    ) {
+        let p = pulse.clamp(0.0, 1.0);
+        if p <= 0.01 {
+            return;
+        }
+        let inset = radius.max(10.0);
+        let w = (lw - inset * 2.0).max(12.0);
+        let alpha = (p * 190.0).round().clamp(0.0, 255.0) as u8;
+        let path = rounded_rect_path(inset, 1.0, w, 2.0, 1.0);
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(SAFE[0], SAFE[1], SAFE[2], alpha);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);
     }
 
     pub fn draw_risk_dot(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, ts: Transform) {

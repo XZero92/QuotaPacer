@@ -2076,12 +2076,13 @@ pub fn build_small_overlay(
         let Some(featured) = preferred_compact_window(provider) else {
             let title = status_title(provider, language);
             let detail = status_detail(provider, language, None);
-            let label = format!("{name} · {title}");
-            let sentence = if is_spend_managed_only(provider) {
+            let full = if !detail.is_empty() && detail != title {
                 format!("{name} · {title}. {detail}")
             } else {
-                label.clone()
+                format!("{name} · {title}")
             };
+            let label = full.clone();
+            let sentence = full;
             let action = if can_recover_cli(provider.connection) {
                 let pending = ctx.map(|c| c.cli_pending).unwrap_or(false);
                 Some(SmallActionModel {
@@ -2295,6 +2296,13 @@ pub fn build_small_overlay(
 /* Middle Overlay Model                                                */
 /* ------------------------------------------------------------------ */
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MiddleActionKind {
+    ChooseCli,
+    GrantConsent,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiddleActionButton {
@@ -2313,6 +2321,7 @@ pub struct MiddleSingleLaneModel {
     pub status_title: Option<String>,
     pub status_detail: Option<String>,
     pub action: Option<MiddleActionButton>,
+    pub action_kind: Option<MiddleActionKind>,
     pub gauge: Option<PaceGaugeModel>,
     pub value: Option<String>,
     pub verdict: Option<Verdict>,
@@ -2330,6 +2339,7 @@ pub struct MiddleStripModel {
     pub is_stale: bool,
     pub status_title: Option<String>,
     pub action: Option<MiddleActionButton>,
+    pub action_kind: Option<MiddleActionKind>,
     pub period: Option<String>,
     pub gauge: Option<PaceGaugeModel>,
     pub value: Option<String>,
@@ -2352,11 +2362,26 @@ pub struct MiddleOverlayModel {
     pub lane_height: f64,
 }
 
-fn middle_cli_action(
+fn middle_status_action(
     provider: &ProviderUsageState,
     ctx: Option<&ProviderUiContext>,
     language: Language,
-) -> Option<MiddleActionButton> {
+) -> Option<(MiddleActionKind, MiddleActionButton)> {
+    if provider.connection == ConnectionState::ConsentRequired {
+        let pending = ctx.map(|c| c.consent_pending).unwrap_or(false);
+        let label = if pending {
+            text(language, "동의 중", "Saving")
+        } else {
+            text(language, "동의", "Agree")
+        };
+        return Some((
+            MiddleActionKind::GrantConsent,
+            MiddleActionButton {
+                label: label.to_string(),
+                pending,
+            },
+        ));
+    }
     if !can_recover_cli(provider.connection) {
         return None;
     }
@@ -2368,10 +2393,13 @@ fn middle_cli_action(
     } else {
         text(language, "CLI 선택", "Choose CLI")
     };
-    Some(MiddleActionButton {
-        label: label.to_string(),
-        pending,
-    })
+    Some((
+        MiddleActionKind::ChooseCli,
+        MiddleActionButton {
+            label: label.to_string(),
+            pending,
+        },
+    ))
 }
 
 pub fn build_middle_overlay(
@@ -2424,9 +2452,16 @@ pub fn build_middle_overlay(
         let single = match preferred_compact_window(provider) {
             None => {
                 let title = status_title(provider, language);
-                let detail =
-                    status_detail(provider, language, ctx.and_then(|c| c.cli_error.as_deref()));
+                let detail = status_detail(
+                    provider,
+                    language,
+                    ctx.and_then(|c| c.consent_error.as_deref().or(c.cli_error.as_deref())),
+                );
                 let aria_label = format!("{name} · {title}");
+                let (action_kind, action) = match middle_status_action(provider, ctx, language) {
+                    Some((kind, button)) => (Some(kind), Some(button)),
+                    None => (None, None),
+                };
                 MiddleSingleLaneModel {
                     provider: provider.provider,
                     provider_name: name,
@@ -2435,7 +2470,8 @@ pub fn build_middle_overlay(
                     window_label: None,
                     status_title: Some(title),
                     status_detail: Some(detail),
-                    action: middle_cli_action(provider, ctx, language),
+                    action,
+                    action_kind,
                     gauge: None,
                     value: None,
                     verdict: None,
@@ -2495,6 +2531,7 @@ pub fn build_middle_overlay(
                     status_title: None,
                     status_detail: None,
                     action: None,
+                    action_kind: None,
                     gauge: Some(model),
                     value: Some(value),
                     verdict: Some(verdict),
@@ -2524,16 +2561,24 @@ pub fn build_middle_overlay(
         match preferred_compact_window(provider) {
             None => {
                 let title = status_title(provider, language);
-                let detail =
-                    status_detail(provider, language, ctx.and_then(|c| c.cli_error.as_deref()));
+                let detail = status_detail(
+                    provider,
+                    language,
+                    ctx.and_then(|c| c.consent_error.as_deref().or(c.cli_error.as_deref())),
+                );
                 let aria_label = format!("{name} · {title}. {detail}");
+                let (action_kind, action) = match middle_status_action(provider, ctx, language) {
+                    Some((kind, button)) => (Some(kind), Some(button)),
+                    None => (None, None),
+                };
                 strips.push(MiddleStripModel {
                     provider: provider.provider,
                     provider_name: name,
                     is_status: true,
                     is_stale,
                     status_title: Some(title),
-                    action: middle_cli_action(provider, ctx, language),
+                    action,
+                    action_kind,
                     period: None,
                     gauge: None,
                     value: None,
@@ -2597,6 +2642,7 @@ pub fn build_middle_overlay(
                     is_stale,
                     status_title: None,
                     action: None,
+                    action_kind: None,
                     period: Some(period),
                     gauge: Some(model),
                     value: Some(value),
@@ -3614,7 +3660,11 @@ pub fn build_lane_drawer(
                 .segments
                 .get(breakdown.current_segment_index)
                 .map(|seg| format_segment_range(seg.starts_at, seg.ends_at, clock, language));
-            let summary = plan_color_stage_label(stage, language).to_string();
+            let stage_label = plan_color_stage_label(stage, language);
+            let summary = match language {
+                Language::Ko => format!("누적 사용 · {stage_label}"),
+                Language::En => format!("Used · {stage_label}"),
+            };
             let days = breakdown
                 .segments
                 .iter()
@@ -3630,12 +3680,12 @@ pub fn build_lane_drawer(
                 .collect();
             let alloc_aria = match language {
                 Language::Ko => format!(
-                    "요일별 계획 배분. {}% 사용, 계획선 {}%, {summary}",
+                    "요일별 누적 사용 배분. {}% 사용, 계획선 {}%, {stage_label}",
                     js_round(used_percent),
                     js_round(planned_percent)
                 ),
                 Language::En => format!(
-                    "Plan allocation by day. {}% used, plan line {}%, {summary}",
+                    "Cumulative daily usage allocation. {}% used, plan line {}%, {stage_label}",
                     js_round(used_percent),
                     js_round(planned_percent)
                 ),
@@ -3836,6 +3886,12 @@ pub fn build_lane_drawer(
         }),
         legend_aria_label: text(language, "게이지 읽는 법", "How to read the gauge").to_string(),
         legend_lines: vec![
+            text(
+                language,
+                "게이지: 왼쪽 0% → 오른쪽 100% (남은 비율)",
+                "Gauge: 0% left → 100% right (remaining)",
+            )
+            .to_string(),
             text(language, "초록: 리셋 때 남을 몫", "Green: left at reset").to_string(),
             text(
                 language,
@@ -4008,6 +4064,11 @@ mod tests {
         }
 
         let produced_value = Value::Object(produced);
+        if std::env::var_os("QUOTAPACER_UPDATE_CONTRACT_GOLDEN").is_some() {
+            let pretty = serde_json::to_string_pretty(&produced_value).unwrap() + "\n";
+            std::fs::write(dir.join("overlay-contract-golden.json"), pretty).unwrap();
+            return;
+        }
         if produced_value != golden {
             // Find first diverging path for crisp diagnostics.
             fn find_diff(path: &str, a: &Value, b: &Value) -> Option<String> {

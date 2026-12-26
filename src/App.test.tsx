@@ -446,18 +446,22 @@ describe("QuotaPacer 오버레이", () => {
     expect(container.querySelector(".other-provider-risk-dot")).toBeNull();
   });
 
-  it("Middle은 숨긴 provider에 확정 위험이 있을 때만 경고 점을 표시한다", async () => {
+  it("Middle은 숨긴 provider에 확정 위험이 있을 때만 경고 점을 표시하고 클릭하면 바로 드러낸다", async () => {
     mockStartup({
       usage: mainView(["codex"]),
       pace: MAIN_PACE,
       saved: ["codex"],
     });
     render(<App />);
-    expect(
-      await screen.findByRole("img", {
-        name: "숨긴 서비스 소진 위험: Claude Code",
-      }),
-    ).toBeInTheDocument();
+    const riskButton = await screen.findByRole("button", {
+      name: "숨긴 서비스 소진 위험: Claude Code",
+    });
+    expect(riskButton).toBeInTheDocument();
+    fireEvent.click(riskButton);
+    expect(mocks.invoke).toHaveBeenCalledWith("set_display_provider_visible", {
+      provider: "claude_code",
+      visible: true,
+    });
   });
 
   it("7d 창이 없는 provider는 같은 폭의 빈 칩 자리를 유지한다", async () => {
@@ -730,7 +734,7 @@ describe("QuotaPacer 오버레이", () => {
   /* ---------------- Shell behaviour ---------------- */
 
   it.each(["small", "middle", "large"] as const)(
-    "%s는 빈 안내 상태와 더보기 메뉴를 제공한다",
+    "%s는 빈 안내 상태와 더보기 메뉴를 제공하고 설정 열기가 서비스 섹션으로 이동한다",
     async (size) => {
       mockStartup({
         size,
@@ -741,11 +745,43 @@ describe("QuotaPacer 오버레이", () => {
       render(<App />);
       const button = await screen.findByRole("button", { name: "더보기 메뉴" });
       expect(button).toHaveAttribute("aria-haspopup", "menu");
-      expect(
-        screen.getByRole("button", { name: "설정 열기" }),
-      ).toBeInTheDocument();
+      const openSettings = screen.getByRole("button", { name: "설정 열기" });
+      expect(openSettings).toBeInTheDocument();
+      fireEvent.click(openSettings);
+      expect(mocks.invoke).toHaveBeenCalledWith("show_pace_settings", {
+        section: "services",
+      });
     },
   );
+
+  it("Middle 단일·다중 모드에서 Claude 동의 대기 시 바로 동의할 수 있다", async () => {
+    mockStartup({ size: "middle", usage: CONSENT_VIEW, pace: MAIN_PACE });
+    const { unmount } = render(<App />);
+    const singleAgree = await screen.findByRole("button", { name: "동의" });
+    fireEvent.click(singleAgree);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
+        provider: "claude_code",
+        consented: true,
+      }),
+    );
+    unmount();
+
+    const multiConsent = makeUsageView([
+      codex(),
+      CONSENT_VIEW.providers.find((p) => p.provider === "claude_code")!,
+    ]);
+    mockStartup({ size: "middle", usage: multiConsent, pace: MAIN_PACE });
+    render(<App />);
+    const stripAgree = await screen.findByRole("button", { name: "동의" });
+    fireEvent.click(stripAgree);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("set_provider_oauth_consent", {
+        provider: "claude_code",
+        consented: true,
+      }),
+    );
+  });
 
   it("더보기 버튼은 드래그하지 않고 버튼 아래에 네이티브 메뉴를 열며 우클릭도 메뉴를 연다", async () => {
     const { container } = render(<App />);
@@ -784,6 +820,39 @@ describe("QuotaPacer 오버레이", () => {
         size: "small",
       }),
     );
+  });
+
+  it("수동 새로고침 이벤트를 받으면 오버레이에 짧은 갱신 피드백 클래스를 표시한다", async () => {
+    mockStartup({
+      size: "middle",
+      usage: mainView(["codex"]),
+      pace: MAIN_PACE,
+    });
+    const { container } = render(<App />);
+    await screen.findByText("충분");
+    const main = container.querySelector("main") as HTMLElement;
+    expect(main).not.toHaveClass("is-refreshing");
+    emit("ui://refresh-started", null);
+    expect(main).toHaveClass("is-refreshing");
+  });
+
+  it("Small 상태 셀은 로그인 필요 등 복구 안내를 툴팁에 함께 포함한다", async () => {
+    mockStartup({
+      size: "small",
+      usage: makeUsageView([
+        codex({
+          connection: "login_required",
+          issueCode: "loginRequired",
+          windows: [],
+        }),
+      ]),
+    });
+    render(<App />);
+    expect(
+      await screen.findByRole("group", {
+        name: /codex login/,
+      }),
+    ).toBeInTheDocument();
   });
 
   it("초기 get_overlay_size가 준비 전 실패해도 기본 middle로 덮어쓰지 않고 재시도 후 실제 크기를 적용한다", async () => {

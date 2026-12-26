@@ -219,8 +219,10 @@ export function MoreMenuButton({
 
 export function OtherProviderRiskDot({
   providers,
+  onReveal,
 }: {
   providers: ProviderId[];
+  onReveal?: () => void;
 }) {
   const language = useLanguage();
   if (providers.length === 0) return null;
@@ -231,12 +233,16 @@ export function OtherProviderRiskDot({
     `Exhaustion risk in a hidden service: ${names}`,
   );
   return (
-    <span
-      className="other-provider-risk-dot"
-      role="img"
+    <button
+      type="button"
+      className="other-provider-risk-button"
       title={label}
       aria-label={label}
-    />
+      onPointerDown={stopPointer}
+      onClick={onReveal}
+    >
+      <span className="other-provider-risk-dot" aria-hidden="true" />
+    </button>
   );
 }
 
@@ -422,7 +428,7 @@ function EmptyGuide({
             className="cli-recovery-compact"
             aria-label={actionLabel}
             onPointerDown={stopPointer}
-            onClick={actions.openSettings}
+            onClick={() => actions.openSettingsSection("services")}
           >
             {compactAction}
           </button>
@@ -443,7 +449,7 @@ function EmptyGuide({
           type="button"
           className="soft-button"
           onPointerDown={stopPointer}
-          onClick={actions.openSettings}
+          onClick={() => actions.openSettingsSection("services")}
         >
           {actionLabel}
         </button>
@@ -487,7 +493,7 @@ function EmptyGuide({
           type="button"
           className="primary-button"
           onPointerDown={stopPointer}
-          onClick={actions.openSettings}
+          onClick={() => actions.openSettingsSection("services")}
         >
           {actionLabel}
         </button>
@@ -556,6 +562,10 @@ function smallRingModel(
   if (!featured) {
     const title = statusTitle(providerState, language);
     const detail = statusDetail(providerState, language);
+    const full =
+      detail && detail !== title
+        ? `${name} · ${title}. ${detail}`
+        : `${name} · ${title}`;
     return {
       window: null,
       period: "",
@@ -565,10 +575,8 @@ function smallRingModel(
       tone: "muted",
       risk: false,
       stale,
-      label: `${name} · ${title}`,
-      sentence: isSpendManagedOnly(providerState)
-        ? `${name} · ${title}. ${detail}`
-        : `${name} · ${title}`,
+      label: full,
+      sentence: full,
     };
   }
 
@@ -889,10 +897,12 @@ function MiddleLane({
   providerState,
   pace,
   recovery,
+  consent,
 }: {
   providerState: ProviderUsageState;
   pace: PaceViewState;
   recovery?: CliRecoveryActions;
+  consent?: ConsentActions;
 }) {
   const language = useLanguage();
   const featured = preferredCompactWindow(providerState);
@@ -917,7 +927,15 @@ function MiddleLane({
 
   if (!featured) {
     const title = statusTitle(providerState, language);
-    const detail = statusDetail(providerState, language, recovery?.error);
+    const detail = statusDetail(
+      providerState,
+      language,
+      consent?.error ?? recovery?.error,
+    );
+    const consentAction =
+      consent && providerState.connection === "consent_required"
+        ? consent
+        : undefined;
     return (
       <div
         className="middle-lane is-status is-single"
@@ -936,7 +954,19 @@ function MiddleLane({
             {detail}
           </small>
         </div>
-        {recovery ? (
+        {consentAction ? (
+          <button
+            type="button"
+            className="primary-button lane-action"
+            disabled={consentAction.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void consentAction.grant()}
+          >
+            {consentAction.pending
+              ? text(language, "동의 중", "Saving")
+              : text(language, "동의", "Agree")}
+          </button>
+        ) : recovery ? (
           <button
             type="button"
             className="soft-button lane-action"
@@ -1047,10 +1077,12 @@ function MiddleStrip({
   providerState,
   pace,
   recovery,
+  consent,
 }: {
   providerState: ProviderUsageState;
   pace: PaceViewState;
   recovery?: CliRecoveryActions;
+  consent?: ConsentActions;
 }) {
   const language = useLanguage();
   const featured = preferredCompactWindow(providerState);
@@ -1065,8 +1097,16 @@ function MiddleStrip({
 
   if (!featured) {
     const title = statusTitle(providerState, language);
-    const detail = statusDetail(providerState, language, recovery?.error);
+    const detail = statusDetail(
+      providerState,
+      language,
+      consent?.error ?? recovery?.error,
+    );
     const label = `${name} · ${title}. ${detail}`;
+    const consentAction =
+      consent && providerState.connection === "consent_required"
+        ? consent
+        : undefined;
     return (
       <div
         className="middle-strip is-status"
@@ -1076,7 +1116,19 @@ function MiddleStrip({
       >
         {icon}
         <strong className="strip-status">{title}</strong>
-        {recovery ? (
+        {consentAction ? (
+          <button
+            type="button"
+            className="primary-button strip-action"
+            disabled={consentAction.pending}
+            onPointerDown={stopPointer}
+            onClick={() => void consentAction.grant()}
+          >
+            {consentAction.pending
+              ? text(language, "동의 중", "Saving")
+              : text(language, "동의", "Agree")}
+          </button>
+        ) : recovery ? (
           <button
             type="button"
             className="soft-button strip-action"
@@ -1204,6 +1256,7 @@ function MiddleOverlay({
             providerState={providerState}
             pace={pace}
             recovery={actions.recoveryForProvider(providerState)}
+            consent={actions.consentForProvider(providerState)}
           />
         ) : (
           <MiddleStrip
@@ -1211,12 +1264,20 @@ function MiddleOverlay({
             providerState={providerState}
             pace={pace}
             recovery={actions.recoveryForProvider(providerState)}
+            consent={actions.consentForProvider(providerState)}
           />
         ),
       )}
       <div className="middle-gutter">
         <MoreMenuButton onOpen={actions.openMenu} />
-        <OtherProviderRiskDot providers={hiddenRisk} />
+        <OtherProviderRiskDot
+          providers={hiddenRisk}
+          onReveal={() => {
+            for (const provider of hiddenRisk) {
+              actions.toggleProvider(provider, true);
+            }
+          }}
+        />
       </div>
     </div>
   );
